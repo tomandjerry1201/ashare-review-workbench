@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Check, Type } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -26,6 +26,7 @@ export function FontScaleOptions({ value, onPick, horizontal }: { value: FontSca
 export function FontScaleMenu() {
   const { id, option, set } = useFontScale();
   const [open, setOpen] = useState(false);
+  const panelId = useId();
   const boxRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
 
@@ -45,14 +46,14 @@ export function FontScaleMenu() {
   return (
     <div ref={boxRef} className="relative">
       <button ref={buttonRef} type="button" onClick={() => setOpen((v) => !v)}
-        aria-label={`字体大小：${option.label}（${option.pct}%）`} aria-haspopup="menu" aria-expanded={open}
+        aria-label={`字体大小：${option.label}（${option.pct}%）`} aria-expanded={open} aria-controls={panelId}
         title="调整界面字体大小"
-        className={cn("rounded p-1.5 hover:bg-muted", open ? "text-primary" : "text-muted-foreground hover:text-foreground")}>
+        className={cn("inline-flex h-7 w-7 items-center justify-center rounded hover:bg-muted", open ? "text-primary" : "text-muted-foreground hover:text-foreground")}>
         <Type className="h-4 w-4" />
       </button>
       {open && (
-        <div role="menu" aria-label="字体大小" className="absolute right-0 top-full z-50 mt-1 w-44 rounded-lg border border-border bg-card p-1.5 shadow-lg">
-          <FontScaleOptions value={id} onPick={(next) => { set(next); setOpen(false); }} />
+        <div id={panelId} className="absolute right-0 top-full z-50 mt-1 w-44 rounded-lg border border-border bg-card p-1.5 shadow-lg">
+          <FontScaleOptions value={id} onPick={(next) => { set(next); setOpen(false); buttonRef.current?.focus(); }} />
         </div>
       )}
     </div>

@@ -142,6 +142,9 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
     return (
       <div className="glass py-12 text-center text-sm text-muted-foreground">
         还没有记录。记第一笔试试:入场那天的情绪和板位会自动对上。
+        <p className="mt-2 text-[12px]">
+          有券商交割单?<Link to="/my-stocks?tab=hold&import=1" className="text-primary hover:underline">从交割单导入</Link>
+        </p>
         <p className="mt-2 text-[12px]">用过旧版 Vibe AStock?到<Link to="/settings" className="text-primary hover:underline">「接入 AI」</Link>页最下面的「从旧版导入」把以前的记录搬过来。</p>
       </div>
     );
@@ -236,7 +239,7 @@ export function RecordsTab({ v, env, hide, act }: { v: Ready; env: Load<EnvView>
   }, [v.episodes]);
   return (
     <div className="space-y-4">
-      <Panel title="记一笔">
+      <Panel title="记一笔" actions={<Link to="/my-stocks?tab=hold&import=1" className="text-[12px] text-primary hover:underline">从交割单导入</Link>}>
         <RecordForm today={v.today} playbooks={v.playbooks} hide={hide} act={act} openShares={(s) => openBy.get(s)} />
       </Panel>
       <Problems v={v} act={act} />

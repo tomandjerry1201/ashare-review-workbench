@@ -101,7 +101,7 @@ function FillRows({ fills, hide, onChange }: { fills: FillDraft[]; hide: boolean
           <input {...secret(hide)} inputMode="decimal" aria-label={`第 ${i + 1} 笔成交价`} placeholder="成交价" value={f.price} onChange={(e) => set(i, { price: e.target.value })} className={cn(INPUT, "w-24 py-1 text-[12px]")} />
           <input {...secret(hide)} inputMode="numeric" aria-label={`第 ${i + 1} 笔股数`} placeholder="股数" value={f.shares} onChange={(e) => set(i, { shares: e.target.value })} className={cn(INPUT, "w-24 py-1 text-[12px]")} />
           <input {...secret(hide)} inputMode="decimal" aria-label={`第 ${i + 1} 笔费用`} placeholder="费用(不填按费率估)" value={f.fee} onChange={(e) => set(i, { fee: e.target.value })} className={cn(INPUT, "w-36 py-1 text-[12px]")} />
-          <button type="button" aria-label={`删掉第 ${i + 1} 笔`} onClick={() => onChange(fills.filter((_, j) => j !== i))} className="p-1 text-muted-foreground/60 hover:text-destructive">
+          <button type="button" aria-label={`删掉第 ${i + 1} 笔`} title={`删掉第 ${i + 1} 笔`} onClick={() => onChange(fills.filter((_, j) => j !== i))} className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:text-destructive">
             <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>

@@ -5,11 +5,27 @@
  *    部分失败时总条数看着也正常（Codex 审计 2026-10-09 C8）。⇒ 返回没取到的是哪几只，
  *    全部没取到由调用方当错误处理（有存档就保留存档）。
  */
+import { mapLimit } from "./request.ts";
 export interface FeedGather<T> { got: { code: string; items: T[] }[]; failed: string[]; errors: unknown[] }
 
-export async function gatherWatchFeed<T>(codes: readonly string[], fetchOne: (code: string) => Promise<T[]>): Promise<FeedGather<T>> {
-  const res = await Promise.all(codes.map((code) =>
-    fetchOne(code).then((items) => ({ code, items, err: undefined as unknown, ok: true }), (err: unknown) => ({ code, items: [] as T[], err, ok: false }))));
+export interface GatherWatchFeedOptions {
+  /** 同时最多取几只（默认 4），避免自选一多就把后端取数打满 */
+  concurrency?: number;
+  signal?: AbortSignal;
+}
+
+export async function gatherWatchFeed<T>(
+  codes: readonly string[],
+  fetchOne: (code: string) => Promise<T[]>,
+  opts: GatherWatchFeedOptions = {},
+): Promise<FeedGather<T>> {
+  const settled = await mapLimit(codes, opts.concurrency ?? 4, (code) => fetchOne(code), opts.signal);
+  const res = settled.map((r, i) => {
+    const code = codes[i]!;
+    return r.ok
+      ? { code, items: r.value as T[], err: undefined as unknown, ok: true as const }
+      : { code, items: [] as T[], err: r.error, ok: false as const };
+  });
   const bad = res.filter((r) => !r.ok);
   return { got: res.filter((r) => r.ok).map(({ code, items }) => ({ code, items })), failed: bad.map((r) => r.code), errors: bad.map((r) => r.err) };
 }

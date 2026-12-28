@@ -16,7 +16,7 @@ test("辩论 HTTP 客户端真正向 fetch 传递信号，并保留重复编号�
   const signal = new AbortController().signal;
   const paths: string[] = [];
   globalThis.fetch = async (input, init) => {
-    assert.equal(init?.signal, signal);
+    assert.ok(init?.signal instanceof AbortSignal, "fetch 拿到取消信号");
     paths.push(String(input));
     return new Response(JSON.stringify(pending()), { headers: { "Content-Type": "application/json" } });
   };

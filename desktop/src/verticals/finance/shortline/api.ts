@@ -9,7 +9,12 @@ import type { EmotionResult } from "./types";
 /** 一块数据:还在取 / 取完(结果可能为空,原因照实说) */
 export type Panel<T> =
   | { state: "loading" }
-  | { state: "done"; status: PageBlock["status"]; result: T | null; why: string; settled: boolean | null; cached: boolean; fetched_at: string | null };
+  | {
+      state: "done"; status: PageBlock["status"]; result: T | null; why: string; settled: boolean | null;
+      cached: boolean; fetched_at: string | null;
+      /** 后端标记这是上游失败后兜底的过期快照；界面要标出来 */
+      stale?: boolean; stale_reason?: string;
+    };
 
 export const LOADING = { state: "loading" } as const;
 
@@ -34,7 +39,7 @@ export function blockWhy(b: PageBlock | undefined): string {
 
 /** 页面块 → 面板。结果在信封的 extra.result;failed 时结果作废,只留原因 */
 export function panelOf<T>(b: PageBlock | undefined): Panel<T> {
-  if (!b) return { state: "done", status: "missing", result: null, why: "这一块没有返回", settled: null, cached: false, fetched_at: null };
+  if (!b) return { state: "done", status: "missing", result: null, why: "这一块没有返回", settled: null, cached: false, fetched_at: null, stale: false };
   const raw = b.status === "ok" || b.status === "partial" ? (b.envelope?.extra as { result?: unknown } | undefined)?.result : undefined;
   const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as { settled?: unknown }) : null;
   const result = obj ? (obj as T) : null;
@@ -43,6 +48,8 @@ export function panelOf<T>(b: PageBlock | undefined): Panel<T> {
     state: "done", status: b.status, result, settled,
     why: result ? "" : blockWhy(b),
     cached: !!b.cached, fetched_at: b.fetched_at ?? null,
+    stale: !!b.stale,
+    ...(b.stale_reason ? { stale_reason: b.stale_reason } : {}),
   };
 }
 
@@ -52,7 +59,7 @@ export function badDayReason(p: Panel<unknown>): string | null {
 }
 
 const failed = (e: unknown): Panel<never> => ({
-  state: "done", status: "missing", result: null, settled: null, cached: false, fetched_at: null,
+  state: "done", status: "missing", result: null, settled: null, cached: false, fetched_at: null, stale: false,
   why: e instanceof Error ? e.message : String(e),
 });
 

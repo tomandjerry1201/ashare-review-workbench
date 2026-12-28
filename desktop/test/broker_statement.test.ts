@@ -773,3 +773,75 @@ test("🔴 隐私:股东代码不出现在任何输出字段/fee_detail/来源�
   assert.equal(normalizeBrokerDate("2026-03-04"), null);
   assert.equal(normalizeBrokerDate("20260230"), null);
 });
+
+/* ------------------------------------------------------------------ */
+/* 8. 表头名映射与可操作错误提示                                       */
+/* ------------------------------------------------------------------ */
+
+test("表头名映射:列顺序变化仍按表头认列;标准 18 列快速路径不变;重复/缺失表头明确报错", () => {
+  const KEY_TO_NAME: Record<ColKey, string> = {
+    date: "成交日期", business: "业务名称", symbol: "证券代码", name: "证券名称",
+    price: "成交价格", shares: "成交数量", remainShares: "剩余数量", amount: "成交金额",
+    clearing: "清算金额", remainAmount: "剩余金额", commission: "佣金", regulatory: "交易规费",
+    stamp: "印花税", transfer: "过户费", settlement: "结算费", surcharge: "附加费",
+    dealNo: "成交编号", shareholder: "股东代码",
+  };
+  const order: ColKey[] = [
+    "symbol", "date", "name", "business", "price", "shares", "remainShares", "amount", "clearing", "remainAmount",
+    "commission", "regulatory", "stamp", "transfer", "settlement", "surcharge", "dealNo", "shareholder",
+  ];
+  const header = order.map((k) => KEY_TO_NAME[k]).join("\t") + "\t";
+  const buyValues: Partial<Record<ColKey, string>> = {
+    date: "20260304", business: "证券买入", symbol: "000001", name: "合成甲",
+    price: "12.345", shares: "100", remainShares: "100", amount: "1234.50", clearing: "-1239.70",
+    commission: "5.00", regulatory: "0.20", dealNo: "D0001",
+  };
+  const reorderedRow = order.map((k) => `="${(buyValues[k] ?? BASE_ROW[k]).replace(/"/g, '""')}"`).join("\t") + "\t";
+  const res = parseBrokerStatementText([header, reorderedRow].join("\n") + "\n", { fileName: "重排列序.xls" });
+  assert.equal(res.ok, true);
+  assert.equal(res.rows.length, 1);
+  assert.equal(res.records.length, 1);
+  const row = res.rows[0]!;
+  assert.equal(row.status, "importable");
+  assert.deepEqual(
+    [row.date, row.business, row.symbol, row.name, row.price, row.shares, row.amount, row.clearing_amount, row.fee, row.deal_no],
+    ["2026-03-04", "证券买入", "000001", "合成甲", 12.345, 100, 1234.5, -1239.7, 5.2, "D0001"],
+  );
+  assert.equal(JSON.stringify(res).includes(SYNTH_SHAREHOLDER), false, "重排列序后股东代码仍丢弃");
+
+  // 表头重复 → 明确报错,不产出半截记录
+  const dupHeader = header.split("\t").slice(0, 18).map((n, i) => (i === 17 ? "成交日期" : n)).join("\t") + "\t";
+  const dup = parseBrokerStatementText([dupHeader, reorderedRow].join("\n") + "\n");
+  assert.equal(dup.ok, false);
+  assert.match(dup.error!, /表头列重复/);
+  assert.match(dup.error!, /成交日期/);
+  assert.equal(dup.rows.length, 0);
+
+  // 表头缺列 → 明确报错
+  const shortHeader = order.slice(0, 17).map((k) => KEY_TO_NAME[k]).join("\t") + "\t";
+  const shortRow = order.slice(0, 17).map((k) => `="${buyValues[k] ?? BASE_ROW[k]}"`).join("\t") + "\t";
+  const miss = parseBrokerStatementText([shortHeader, shortRow].join("\n") + "\n");
+  assert.equal(miss.ok, false);
+  assert.match(miss.error!, /表头缺少列/);
+  assert.match(miss.error!, /股东代码/);
+  assert.equal(miss.rows.length, 0);
+});
+
+test("二进制 Excel / xlsx 拒绝时给出可操作提示(另存制表符文本/CSV 或重新导出)", () => {
+  const ole = Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00, 0x00, 0x00, 0x00]);
+  const r1 = decodeBrokerStatementFile(ole);
+  assert.equal(r1.ok, false);
+  const e1 = r1.ok ? "" : r1.error;
+  assert.match(e1, /Excel 二进制/);
+  assert.match(e1, /制表符文本/);
+  assert.match(e1, /CSV/);
+  assert.match(e1, /重新导出原始 \.xls/);
+  const zip = Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]);
+  const r2 = decodeBrokerStatementFile(zip);
+  assert.equal(r2.ok, false);
+  const e2 = r2.ok ? "" : r2.error;
+  assert.match(e2, /xlsx\/\.zip/);
+  assert.match(e2, /制表符文本/);
+  assert.match(e2, /CSV/);
+  assert.match(e2, /重新导出原始 \.xls/);
+});

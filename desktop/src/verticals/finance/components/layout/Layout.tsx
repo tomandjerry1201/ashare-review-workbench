@@ -244,10 +244,10 @@ export function Layout() {
                 <PhoenixTreeLogo className="h-7 w-5 shrink-0 text-primary" />
                 {!compact && <span className="workspace-brand text-base font-semibold tracking-tight">{BRAND_MARK[0]}<span className="text-primary">{BRAND_MARK[1]}</span></span>}
               </Link>
-              {mobile && <button aria-label="关闭导航" className="p-1" onClick={closeMobileNav}><X className="h-4 w-4" /></button>}
+              {mobile && <button aria-label="关闭导航" title="关闭导航" className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-muted" onClick={closeMobileNav}><X className="h-4 w-4" /></button>}
             </div>
             {!compact && <div data-ai-identity className="mt-1.5 space-y-0.5">
-              <Link to="/settings" data-testid="ai-runtime-badge" title="查看或更改已保存的 AI 接入" className="flex min-w-0 items-start gap-1 text-[10px] leading-5 text-muted-foreground hover:text-primary">
+              <Link to="/settings" data-testid="ai-runtime-badge" title="查看或更改已保存的 AI 接入" className="flex min-h-6 min-w-0 items-start gap-1 py-0.5 text-[10px] leading-5 text-muted-foreground hover:text-primary">
                 <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-primary" /><span>{aiConnectionLabel(aiRuntime)}</span>
               </Link>
             </div>}
@@ -272,15 +272,18 @@ export function Layout() {
             <div className={cn("flex items-center text-muted-foreground", compact ? "flex-col gap-3" : "justify-between gap-2")}>
               <a href="https://phoenixtree.ai/" target="_blank" rel="noopener noreferrer"
                 aria-label="Phoenix Tree AI 官网（新标签页打开）" title="Phoenix Tree AI 官网（新标签页打开）"
-                className="flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded text-xs text-primary hover:bg-muted/50">
+                className="inline-flex min-h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-1.5 text-xs text-primary hover:bg-muted/50">
                 <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 {!compact && <span>phoenixtree.ai</span>}
               </a>
               <div className={cn("flex gap-2", compact && "flex-col")}>
-                <a href={X_URL} target="_blank" rel="noreferrer" aria-label="联系作者" title="联系作者 · X @linsizhen"><UserRound className="h-3.5 w-3.5" /></a>
-                <a href={REPO_URL} target="_blank" rel="noreferrer" aria-label="GitHub" title="GitHub"><Github className="h-3.5 w-3.5" /></a>
-                {!mobile && <button onClick={() => setCollapsed(!collapsed)} aria-label={compact ? "展开侧栏" : "收起侧栏"} title={compact ? "展开侧栏" : "收起侧栏"}>
-                  {compact ? <ChevronsRight className="h-3.5 w-3.5" /> : <ChevronsLeft className="h-3.5 w-3.5" />}
+                <a href={X_URL} target="_blank" rel="noreferrer" aria-label="联系作者" title="联系作者 · X @linsizhen"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-muted/50"><UserRound className="h-3.5 w-3.5" aria-hidden="true" /></a>
+                <a href={REPO_URL} target="_blank" rel="noreferrer" aria-label="GitHub" title="GitHub"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-muted/50"><Github className="h-3.5 w-3.5" aria-hidden="true" /></a>
+                {!mobile && <button onClick={() => setCollapsed(!collapsed)} aria-label={compact ? "展开侧栏" : "收起侧栏"} title={compact ? "展开侧栏" : "收起侧栏"}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-muted/50">
+                  {compact ? <ChevronsRight className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronsLeft className="h-3.5 w-3.5" aria-hidden="true" />}
                 </button>}
               </div>
             </div>
@@ -289,7 +292,7 @@ export function Layout() {
         <div inert={mobile && mobileOpen} className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <header className="workspace-topbar flex h-11 shrink-0 items-center justify-between gap-3 px-4 md:px-5">
             <div className="flex min-w-0 items-center gap-2 text-[13px]">
-              <button ref={menuRef} aria-label="打开导航" onClick={() => setMobileOpen(true)} className="p-1 md:hidden"><Menu className="h-4 w-4" /></button>
+              <button ref={menuRef} aria-label="打开导航" title="打开导航" onClick={() => setMobileOpen(true)} className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-muted md:hidden"><Menu className="h-4 w-4" /></button>
               <span className="hidden text-muted-foreground sm:inline">工作空间 /</span><strong className="truncate font-semibold">{currentTitle}</strong>
             </div>
             <div className="flex items-center gap-1.5" style={{ marginRight: "var(--ai-trigger-space, 0px)" }}>

@@ -209,13 +209,15 @@ function GroupView({ g, palette }: { g: XrayGroup; palette: ReturnType<typeof us
             {risk && (
               <div>
                 <p className="mb-1 text-xs font-medium">资金占比 vs 风险贡献</p>
-                <EChart option={risk} height={Math.max(160, 48 + g.positions.length * 34)} />
+                <EChart option={risk} height={Math.max(160, 48 + g.positions.length * 34)}
+                  ariaLabel={`${g.label}资金占比与风险贡献图`} />
               </div>
             )}
             {corr && (
               <div>
                 <p className="mb-1 text-xs font-medium">两两相关系数</p>
-                <EChart option={corr} height={Math.max(220, 90 + g.positions.length * 30)} />
+                <EChart option={corr} height={Math.max(220, 90 + g.positions.length * 30)}
+                  ariaLabel={`${g.label}持仓两两相关系数热力图`} />
               </div>
             )}
           </div>

@@ -157,6 +157,14 @@ test("远程访问:启动器给的公网地址(VRA_PUBLIC_URL)是 https 时,哪�
     const link = await raw(port, { path: `/?access=${TOKEN}`, headers: { Host: "10.0.0.7:5930" } });
     assert.equal(link.status, 303);
     assert.match(String(link.headers["set-cookie"]), /; Secure/);
+    // Vite preview 也带统一安全头(生产严格 CSP,而不是开发放宽版)
+    assert.equal(link.headers["x-frame-options"], "DENY");
+    assert.equal(link.headers["referrer-policy"], "no-referrer");
+    assert.equal(link.headers["x-content-type-options"], "nosniff");
+    const csp = String(link.headers["content-security-policy"] ?? "");
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /script-src 'self'(?:;|$)/);
+    assert.doesNotMatch(csp, /script-src[^;]*'unsafe-inline'/);
   } finally {
     await new Promise<void>((resolve, reject) => server.httpServer.close((err) => err ? reject(err) : resolve()));
     fs.rmSync(outDir, { recursive: true, force: true });
@@ -192,12 +200,19 @@ test("远程访问:没口令什么都拿不到;分享链接换 HttpOnly cookie �
     const page = await raw(port, { path: "/" });
     assert.equal(page.status, 401);
     assert.match(String(page.headers["content-type"]), /text\/html/);
+    assert.equal(page.headers["x-frame-options"], "DENY");
+    assert.equal(page.headers["referrer-policy"], "no-referrer");
     assert.match(page.body, /需要访问链接/);
     assert.doesNotMatch(page.body, /remote-ok/);
+    assert.equal(page.headers["x-content-type-options"], "nosniff");
+    assert.match(String(page.headers["content-security-policy"]), /frame-ancestors 'none'/);
+    assert.doesNotMatch(page.body, new RegExp(TOKEN));
     assert.equal((await raw(port, { path: "/index.html" })).status, 401);
     const api = await raw(port, { path: "/api/health" });
     assert.equal(api.status, 401);
     assert.equal(JSON.parse(api.body).error, "access_required");
+    assert.equal(api.headers["x-frame-options"], "DENY");
+    assert.equal(api.headers["referrer-policy"], "no-referrer");
     assert.equal(seen, 0);
     assert.equal((await raw(port, { path: "/", headers: { Cookie: `${ACCESS_COOKIE}=wrong-token-wrong-token-wrong-token-00` } })).status, 401);
     assert.equal((await raw(port, { path: "/?access=wrong-token-wrong-token-wrong-token-00" })).status, 401);
@@ -207,6 +222,10 @@ test("远程访问:没口令什么都拿不到;分享链接换 HttpOnly cookie �
     const link = await raw(port, { path: `/research/abc?x=1&access=${TOKEN}` });
     assert.equal(link.status, 303);
     assert.equal(link.headers.location, "/research/abc?x=1");
+    assert.doesNotMatch(String(link.headers.location), new RegExp(TOKEN), "口令不能出现在跳转 Location 里");
+    assert.equal(link.headers["referrer-policy"], "no-referrer");
+    assert.equal(link.headers["x-frame-options"], "DENY");
+    assert.equal(link.headers["x-content-type-options"], "nosniff");
     const setCookie = String(link.headers["set-cookie"]);
     assert.match(setCookie, new RegExp(`^${ACCESS_COOKIE}=${TOKEN};`));
     assert.match(setCookie, /HttpOnly/);

@@ -53,7 +53,20 @@ export function useLiveQuotes(codes: string[], enabled: boolean): LiveQuotesStat
   const failuresRef = useRef(0);
   const inFlightRef = useRef(false);
   const staleRef = useRef(false);          // 请求飞行途中自选变过 / 有请求被跳过
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const fetchRef = useRef<(() => Promise<boolean>) | null>(null);
+
+  // 卸载时取消在途行情请求并复位锁，避免迟到结果再 setState / 重挂后被旧请求挡住
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, []);
 
   const fetchOnce = useCallback(async (onlyCodes?: string[]): Promise<boolean> => {
     const cs = onlyCodes ?? codesRef.current;
@@ -70,30 +83,41 @@ export function useLiveQuotes(codes: string[], enabled: boolean): LiveQuotesStat
     }
     inFlightRef.current = true;
     const requested = cs.join(",");
+    const ctl = new AbortController();
+    abortRef.current = ctl;
     setLoading(true);
     try {
-      const data = await api.quote(requested, true);
+      const data = await api.quote(requested, true, ctl.signal);
+      if (ctl.signal.aborted || !mountedRef.current) return false;
       // 自动轮询只拉开盘市场，必须与休市市场已有快照合并（这一轮问了却没返回的不留旧价）；首次 / 手动刷新才整体替换。
       setQuotes((prev) => mergePolledQuotes(prev, data, onlyCodes));
       setError(null);
       failuresRef.current = 0;
       return true;
     } catch {
+      if (ctl.signal.aborted || !mountedRef.current) return false;
       failuresRef.current += 1;
       // 旧价不留着当现价：手动 / 首次取数失败马上撤价提示，自动轮询连续失败才撤（见 quoteFailure）
       const failed = quoteFailure(failuresRef.current, onlyCodes);
       if (failed) { setQuotes(failed.drop); setError(failed.error); }
       return false;
     } finally {
-      inFlightRef.current = false;
-      setLoading(false);
-      if (!onlyCodes) setSettled(requested);
-      // 这一趟拉的是不是已经过期的名单？过期就立刻补一次（只补一次，不会滚雪球：
-      // 补拉时 staleRef 已复位，只有再次发生变动才会再补）。
-      const changed = !onlyCodes && codesRef.current.join(",") !== requested;
-      if (staleRef.current || changed) {
-        staleRef.current = false;
-        void fetchRef.current?.();
+      const current = abortRef.current === ctl;
+      if (current) abortRef.current = null;
+      // 已被卸载/取消的旧请求：状态已由 cleanup 复位，别碰新请求的锁或迟到 setState
+      if (current) {
+        inFlightRef.current = false;
+        if (!ctl.signal.aborted && mountedRef.current) {
+          setLoading(false);
+          if (!onlyCodes) setSettled(requested);
+          // 这一趟拉的是不是已经过期的名单？过期就立刻补一次（只补一次，不会滚雪球：
+          // 补拉时 staleRef 已复位，只有再次发生变动才会再补）。
+          const changed = !onlyCodes && codesRef.current.join(",") !== requested;
+          if (staleRef.current || changed) {
+            staleRef.current = false;
+            void fetchRef.current?.();
+          }
+        }
       }
     }
   }, []);

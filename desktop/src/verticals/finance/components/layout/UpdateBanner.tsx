@@ -45,7 +45,7 @@ export function UpdateBanner() {
         <button disabled={busy} onClick={() => void act("disable")} title="关掉后不再联网检查；可在「接入 AI」页的「新版提示」里重新打开"
           className="rounded-md border border-border px-2.5 py-1 hover:bg-muted disabled:opacity-50">关掉新版提示</button>
         <button onClick={() => setHidden(true)} aria-label="这次先不提示" title="这次先不提示（下次打开还会提示）"
-          className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
+          className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
       </div>
     </div>
   );

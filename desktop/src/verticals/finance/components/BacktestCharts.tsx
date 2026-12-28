@@ -48,21 +48,22 @@ export function BacktestCharts({ view }: { view: BacktestView }) {
 
       {equity && <Section title={`累计收益：策略对${view.benchmarkLabel}`}
         note={view.benchmarkIsSelf ? "没有取到指数，对照是标的等权买入持有" : "对照是价格序列，不含分红再投资"}>
-        <EChart option={equity} height={300} />
+        <EChart option={equity} height={300} ariaLabel={`回测累计收益：策略对${view.benchmarkLabel}`} />
       </Section>}
 
       {underwater && <Section title="水下回撤" note="离上一个高点跌了多少；高点从初始资金起算">
-        <EChart option={underwater} height={170} />
+        <EChart option={underwater} height={170} ariaLabel="回测水下回撤" />
       </Section>}
 
       {(monthly || yearly) && <div className="grid gap-6 xl:grid-cols-2">
         {monthly && <Section title="月度收益">
           {view.monthly?.bench && <Toggle value={monthWhich} onChange={setMonthWhich}
             options={[{ key: "ret", label: "策略" }, { key: "bench", label: view.benchmarkLabel }]} />}
-          <EChart option={monthly} height={Math.max(180, years * 24 + 72)} />
+          <EChart option={monthly} height={Math.max(180, years * 24 + 72)}
+            ariaLabel={`回测月度收益：${monthWhich === "bench" ? view.benchmarkLabel : "策略"}`} />
         </Section>}
         {yearly && <Section title="年度收益" note={view.yearly.some((r) => r.partial) ? "* 该年不完整（回测区间只覆盖了一部分）" : undefined}>
-          <EChart option={yearly} height={Math.max(180, Math.min(years * 24 + 72, 420))} />
+          <EChart option={yearly} height={Math.max(180, Math.min(years * 24 + 72, 420))} ariaLabel="回测年度收益" />
         </Section>}
       </div>}
 
@@ -149,7 +150,8 @@ export function BacktestCharts({ view }: { view: BacktestView }) {
             {!s.complete && <span className="text-warning"> 超过时间上限，网格没有跑完。</span>}
           </p>
         </div>
-        <EChart option={sens} height={Math.max(300, s.y.values.length * 40 + 110)} />
+        <EChart option={sens} height={Math.max(300, s.y.values.length * 40 + 110)}
+          ariaLabel={`回测参数敏感度：${SENSITIVITY_METRICS.find((m) => m.key === metric)?.label ?? "指标"}`} />
       </Section>}
     </GlassCard>
   );

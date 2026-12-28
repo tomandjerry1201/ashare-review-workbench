@@ -4,6 +4,7 @@
  * 🔴 某天没取到画成「—」,不画成 0:那天可能这个题材照样有涨停。
  */
 import { Grid3x3 } from "lucide-react";
+import { StaleBadge } from "@/components/ui/StaleBadge";
 import { cn } from "@/lib/utils";
 import type { Panel } from "./api";
 import { Section } from "./FactsPanels";
@@ -126,7 +127,10 @@ export function ThemeRotationSection({ p }: { p: Panel<ThemeRotationResult> }) {
     <Section icon={Grid3x3} title="题材轮动 · 近 5 天哪些题材在前排" caliber={ROTATION_CALIBER}>
       {p.state === "loading" ? <p role="status" className="text-[13px] text-muted-foreground">题材轮动加载中…</p>
         : !p.result ? <p role="status" className="text-[13px] text-muted-foreground">这次没取到:{p.why || "原因不明"}。不代表没有,可点右上角刷新重试。</p>
-        : <ThemeRotationView r={p.result} />}
+        : <>
+            {p.stale && <div className="mb-2"><StaleBadge at={p.fetched_at} reason={p.stale_reason} /></div>}
+            <ThemeRotationView r={p.result} />
+          </>}
     </Section>
   );
 }

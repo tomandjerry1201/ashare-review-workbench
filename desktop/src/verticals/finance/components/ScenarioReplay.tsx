@@ -121,7 +121,7 @@ function ScenarioDetail({ s, g, hide, now, palette }: { s: ReplayScenario; g: Re
       {p && s.portfolioNote && <p className="mb-2 text-[11px] text-muted-foreground">{s.portfolioNote}</p>}
       {option && (
         <div className="mb-3">
-          <EChart option={option} height={240} />
+          <EChart option={option} height={240} ariaLabel={`${s.label}组合与${g.benchmarkLabel}走势对照图`} />
             </div>
       )}
       {s.holdings.length > 0 && (

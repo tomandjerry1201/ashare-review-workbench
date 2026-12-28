@@ -36,7 +36,7 @@ test("自动取数要求 fresh，时间跟随价格证据，不把缓存收到�
     assert.equal(quoteSnapshotTime(quotes), Date.parse(stamp));
     assert.deepEqual(seen, [{ endpoint: "tx_quotes_batch", opts: { args: { codes: ["600519"] }, refresh: true } }]);
     const hook = readFileSync(new URL("../src/verticals/finance/hooks/useLiveQuotes.ts", import.meta.url), "utf8");
-    assert.match(hook, /api\.quote\(requested, true\)/);
+    assert.match(hook, /api\.quote\(requested, true, ctl\.signal\)/);
     assert.doesNotMatch(hook, /setUpdatedAt\(Date\.now\(\)\)/);
   } finally { backend.fetch = original; }
 });

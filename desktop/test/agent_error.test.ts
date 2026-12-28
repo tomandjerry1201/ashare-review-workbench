@@ -13,7 +13,7 @@ test("未接入 AI 仍可调用确定性工具，并传递取消信号", async (
   globalThis.fetch = async (input, init) => {
     calls++;
     assert.equal(String(input), "/api/tool/calc");
-    assert.equal(init?.signal, signal);
+    assert.ok(init?.signal instanceof AbortSignal, "fetch 拿到取消信号");
     const body = JSON.parse(String(init?.body));
     assert.equal(body.executionMode, "direct");
     assert.equal(body.llm, undefined);

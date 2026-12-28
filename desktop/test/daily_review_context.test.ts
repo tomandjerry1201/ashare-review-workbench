@@ -28,10 +28,13 @@ test("全球指数失败进入可见状态与 AI 摘要，不静默消失", asyn
   let releasePage!: (v: { blocks: never[] }) => void;
   const pagePromise = new Promise<{ blocks: never[] }>(resolve => { releasePage = resolve; });
   const fetchingRef = { current: false };
+  const pageSeq = { current: 0 };
+  const pageCtlRef: { current: AbortController | null } = { current: null };
+  const mountedRef = { current: true };
   const noop = () => {};
   const load = vm.runInNewContext(compile("loadPage"), {
-    Error, String, Promise,
-    fetchingRef, reviewLoading: false, mode: "live",
+    Error, String, Promise, AbortController,
+    fetchingRef, pageSeq, pageCtlRef, mountedRef, reviewLoading: false, mode: "live",
     api: { globalIndices: async () => { throw new Error("全球指数未接入"); } },
     backend: { page: (_q: string, opts: unknown) => { requests++; pageOpts.push(opts); return pagePromise; } },
     setGlobalIdx: noop,
@@ -39,15 +42,18 @@ test("全球指数失败进入可见状态与 AI 摘要，不静默消失", asyn
     setPageErr: noop, setPageMeta: (v: unknown) => { pageMeta = v; }, setOvDone: noop,
   }) as (refresh?: boolean, view?: string) => Promise<void>;
   const first = load();
-  assert.equal(pageMeta, null, "刷新开始必须撤下旧业务日，不能等新请求返回才清理");
+  assert.deepEqual(pageMeta, { business_date: "2026-09-03" }, "刷新开始保留旧内容，等新结果回来再换（不清空旧业务日）");
+  assert.ok((pageOpts[0] as { signal?: unknown }).signal instanceof AbortSignal, "取数带取消信号");
   await load();
   assert.equal(requests, 1, "前一轮尚未结束时重复刷新不能叠加请求");
   releasePage({ blocks: [] });
   await first;
   assert.equal(fetchingRef.current, false, "各请求结束后可以重新刷新");
-  assert.equal(JSON.stringify(pageOpts[0]), JSON.stringify({ mode: "live" }), "默认看今天:盘中打开就是此刻的市场");
+  const opts0 = pageOpts[0] as Record<string, unknown>;
+  assert.equal(JSON.stringify({ ...opts0, signal: undefined }), JSON.stringify({ mode: "live" }), "默认看今天:盘中打开就是此刻的市场");
   await load(true, "close");
-  assert.equal(JSON.stringify(pageOpts[1]), JSON.stringify({ refresh: true }), "切到上一个交易日 = 不带 mode;刷新带 refresh");
+  const opts1 = pageOpts[1] as Record<string, unknown>;
+  assert.equal(JSON.stringify({ ...opts1, signal: undefined }), JSON.stringify({ refresh: true }), "切到上一个交易日 = 不带 mode;刷新带 refresh");
   assert.equal(globalDone, true);
   assert.match(globalErr!, /全球指数未接入/);
   const summaryCtx = {

@@ -16,6 +16,7 @@ import { api, ApiError, type GlobalIndex } from "@/lib/api";
 import { hasLlm, chatStream } from "@/lib/llm";
 import { SaveNoteButton } from "@/components/ui/SaveNoteButton";
 import { ReviewTiersCard } from "@/components/ReviewTiersCard";
+import { StaleBadge } from "@/components/ui/StaleBadge";
 import { TIER_PROMPT_RULES, tiersSummary, type ReviewTiersResult } from "@/lib/reviewTiers";
 import { BREADTH_RULE, SPECULATION_RULE, aboveMa, blockOf, parseReview, reviewLines, staleNote, yiText, type ReviewBlockId } from "@/lib/marketReview";
 import { cn } from "@/lib/utils";
@@ -24,7 +25,7 @@ import { cn } from "@/lib/utils";
 // 对中国用户最不易看错（Simon 2026-07-05 确认；非国际绿涨惯例，是有意选择，勿改）。
 // 容 null:行情缺项时显示灰色的「—」,不套涨跌色
 const pctColor = (p: number | null | undefined) =>
-  p == null ? "text-muted-foreground/40" : p > 0 ? "text-danger" : p < 0 ? "text-success" : "text-muted-foreground";
+  p == null ? "text-muted-foreground" : p > 0 ? "text-danger" : p < 0 ? "text-success" : "text-muted-foreground";
 const fmt = (v: number | null, digits = 2) => v == null ? "—" : v.toLocaleString("zh-CN", { maximumFractionDigits: digits });
 const pctText = (v: number | null | undefined, digits = 2) => v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(digits)}%`;
 const shareText = (v: number | null | undefined) => v == null ? "—" : `${(v * 100).toFixed(1)}%`;
@@ -63,6 +64,7 @@ function BlockHead({ title, page, id, date, extra }: { title: string; page: Page
       <h3 className="text-sm font-semibold">{title}</h3>
       {date && !stale && <span className="text-[11px] text-muted-foreground">{date}</span>}
       {stale && <span className="rounded border border-warning/40 px-1.5 text-[11px] text-warning">{stale}</span>}
+      {b?.stale && <span className="rounded border border-warning/40 px-1.5 text-[11px] text-warning" title={b.stale_reason ?? undefined}>旧快照{b.fetched_at ? ` ${b.fetched_at.slice(0, 16).replace("T", " ")}` : ""}</span>}
       {extra}
     </div>
     {b?.via_fallback && <p className="mt-0.5 text-[11px] text-warning">{b.via_fallback.note}</p>}
@@ -71,7 +73,7 @@ function BlockHead({ title, page, id, date, extra }: { title: string; page: Page
 
 /** 块没取到 / 还在取 */
 function Pending({ page, id, done }: { page: PageResult | null; id: ReviewBlockId; done: boolean }) {
-  if (!done) return <p className="py-4 text-center text-sm text-muted-foreground/60">加载中…</p>;
+  if (!done) return <p className="py-4 text-center text-sm text-muted-foreground">加载中…</p>;
   return <p role="status" className="py-4 text-center text-sm text-muted-foreground">这次没取到:{blockWhy(blockOf(page, id))}。不代表没有,可点右上角刷新重试。</p>;
 }
 
@@ -85,6 +87,13 @@ function Stat({ k, v, sub, tone, title }: { k: string; v: ReactNode; sub?: React
 
 export function DailyReview() {
   const fetchingRef = useRef(false);
+  const pageSeq = useRef(0);
+  const pageCtlRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const tiersSeq = useRef(0);
+  /** 同一业务日的分档请求在飞时去重(StrictMode 双挂 / 连点刷新不叠加请求) */
+  const tiersReqRef = useRef<string | null>(null);
+  const tiersCtlRef = useRef<AbortController | null>(null);
   const [mode, setMode] = useState<ViewMode>("live");
   const [review, setReview] = useState("");
   /** 这份复盘是按哪个业务日的数据写的：刷新后业务日可能变，保存和显示都按写的那天（审计第三轮 C4） */
@@ -110,22 +119,57 @@ export function DailyReview() {
   const loadPage = async (refresh = false, view: ViewMode = mode) => {
     if (fetchingRef.current || reviewLoading) return;
     fetchingRef.current = true;
-    setOvDone(false); setPageMeta(null); setPageErr(null);
-    setGlobalDone(false); setGlobalErr(null); setGlobalIdx([]);
-    const globalTask = api.globalIndices(refresh).then(setGlobalIdx)
-      .catch((e) => setGlobalErr(e instanceof Error ? e.message : "全球指数获取失败"))
-      .finally(() => setGlobalDone(true));
-    // 默认要「今天·盘中」:盘中打开就是此刻的市场;盘前 / 收盘后 / 休市日后端不理会 live,照常给完整的一天
-    const pageTask = backend.page("review", { ...(refresh ? { refresh: true } : {}), ...(view === "live" ? { mode: "live" as const } : {}) })
-      .then(setPageMeta)
-      // 🔴 不吞:取不到这一屏 = 业务日与缺口保护都没了,必须让用户看见
-      .catch((e) => { setPageMeta(null); setPageErr(e instanceof Error ? e.message : String(e)); })
-      .finally(() => setOvDone(true));
-    await Promise.allSettled([globalTask, pageTask]);
-    fetchingRef.current = false;
+    const my = ++pageSeq.current;
+    pageCtlRef.current?.abort();
+    const ctl = new AbortController();
+    pageCtlRef.current = ctl;
+    const isCurrent = () => !ctl.signal.aborted && my === pageSeq.current && mountedRef.current;
+    // 刷新时保留旧内容（不清空 pageMeta / globalIdx），只进入「加载中」状态；失败再如实显示错误
+    setOvDone(false); setPageErr(null);
+    setGlobalDone(false); setGlobalErr(null);
+    try {
+      // 默认要「今天·盘中」:盘中打开就是此刻的市场;盘前 / 收盘后 / 休市日后端不理会 live,照常给完整的一天
+      const pageTask = backend.page("review", {
+        ...(refresh ? { refresh: true } : {}),
+        ...(view === "live" ? { mode: "live" as const } : {}),
+        signal: ctl.signal,
+      })
+        .then((p) => { if (isCurrent()) setPageMeta(p); })
+        // 🔴 不吞:取不到这一屏 = 业务日与缺口保护都没了,必须让用户看见
+        .catch((e) => { if (isCurrent()) setPageErr(e instanceof Error ? e.message : String(e)); })
+        .finally(() => { if (isCurrent()) setOvDone(true); });
+      await pageTask;
+      if (!isCurrent()) return;
+      // 先让复盘屏返回再取全球指数行情:两个入口同时打后端会争抢取数进程,且它们不共享缓存
+      const globalTask = api.globalIndices(refresh, ctl.signal)
+        .then((g) => { if (isCurrent()) setGlobalIdx(g); })
+        .catch((e) => { if (isCurrent()) setGlobalErr(e instanceof Error ? e.message : "全球指数获取失败"); })
+        .finally(() => { if (isCurrent()) setGlobalDone(true); });
+      await globalTask;
+    } finally {
+      if (pageCtlRef.current === ctl) {
+        pageCtlRef.current = null;
+        fetchingRef.current = false;
+      }
+    }
   };
 
-  useEffect(() => { void loadPage(); }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    void loadPage();
+    return () => {
+      mountedRef.current = false;
+      pageSeq.current++;
+      pageCtlRef.current?.abort();
+      pageCtlRef.current = null;
+      fetchingRef.current = false;
+      tiersSeq.current++;
+      tiersCtlRef.current?.abort();
+      tiersCtlRef.current = null;
+      tiersReqRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const switchMode = (m: ViewMode) => {
     if (m === mode || fetchingRef.current || reviewLoading) return;
@@ -135,7 +179,7 @@ export function DailyReview() {
   };
 
   /** 这一屏在看哪一天 —— **只认 Core 给的业务日**（拿不到就是 null，不拿本地日期顶上） */
-  const bizDay = pageMeta ? pageMeta.context.review_date ?? pageMeta.context.last_trading_day : null;
+  const bizDay = pageMeta ? (pageMeta.context.review_date ?? pageMeta.context.last_trading_day ?? null) : null;
   const ctx = pageMeta?.context;
   const R = useMemo(() => parseReview(pageMeta), [pageMeta]);
   const palette = usePalette();
@@ -148,19 +192,33 @@ export function DailyReview() {
   const [tiersErr, setTiersErr] = useState("");
   const [tiersLoading, setTiersLoading] = useState(false);
   const [tiersFor, setTiersFor] = useState<string | null>(null);
-  const tiersSeq = useRef(0);
   const loadTiers = async (day: string, refresh: boolean) => {
+    if (tiersReqRef.current === day) return;
+    tiersReqRef.current = day;
     const my = ++tiersSeq.current;
+    tiersCtlRef.current?.abort();
+    const ctl = new AbortController();
+    tiersCtlRef.current = ctl;
+    const isCurrent = () => !ctl.signal.aborted && my === tiersSeq.current && mountedRef.current;
     setTiersLoading(true);
     setTiersErr("");
     setTiersFor(null);
     try {
-      const r = await backend.reviewTiers({ date: day, refresh });
-      if (my === tiersSeq.current) setTiers(r);
+      const r = await backend.reviewTiers({ date: day, refresh, signal: ctl.signal });
+      if (isCurrent()) setTiers(r);
     } catch (e) {
-      if (my === tiersSeq.current) { setTiers(null); setTiersErr(e instanceof Error ? e.message : String(e)); }
+      if (isCurrent()) {
+        // 刷新失败保留同一天的旧分档，只把错误显示出来；没有旧内容才清空
+        setTiers((prev) => (prev && prev.date === day ? prev : null));
+        setTiersErr(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      if (my === tiersSeq.current) { setTiersLoading(false); setTiersFor(day); }
+      if (tiersReqRef.current === day) tiersReqRef.current = null;
+      if (tiersCtlRef.current === ctl) tiersCtlRef.current = null;
+      if (isCurrent()) {
+        setTiersLoading(false);
+        setTiersFor(day);
+      }
     }
   };
   useEffect(() => {
@@ -206,7 +264,16 @@ export function DailyReview() {
   const dataSummary = (() => {
     const lines: string[] = [];
     if (!dataReady) lines.push("【加载中】本轮数据尚未全部返回。不要据此作整屏复盘，等待加载结束。");
-    if (ovDone && (pageErr || !pageMeta)) lines.push(`【缺口】这一屏没取到${pageErr ? `（${pageErr}）` : ""}，业务日和各块数据都不可用，不要下结论。`);
+    if (ovDone && pageErr) {
+      lines.push(pageMeta
+        ? `【缺口】这一次刷新没取到（${pageErr}），下面仍是上一次取到的内容，不要当最新数据。`
+        : `【缺口】这一屏没取到（${pageErr}），业务日和各块数据都不可用，不要下结论。`);
+    } else if (ovDone && !pageMeta) {
+      lines.push("【缺口】这一屏没取到，业务日和各块数据都不可用，不要下结论。");
+    }
+    const ctxErr = pageMeta?.context_error ?? ctx?.context_error;
+    if (ctxErr) lines.push(`【上下文降级】${ctxErr}${ctx?.context_partial ? "（业务日按本地数据与北京时间保守推算）" : ""}`);
+    if (!ctx?.review_date && (ctxErr || ctx?.error)) lines.push(`【缺口】业务日未能确定（${ctx?.error ?? ctxErr}），不要按默认日期猜`);
     if (ctx?.review_date) lines.push(`【业务日】${ctx.review_date}（${ctx.review_reason ?? ctx.session_phase}）`);
     if (pageMeta?.mixed_ages) {
       // 🔴 只说"跨了业务日"是**不可操作**的 —— 把各块的取数时刻一并给出，模型才能限定"这条是几点的"。
@@ -231,6 +298,7 @@ export function DailyReview() {
     for (const b of pageMeta?.blocks ?? []) {
       if (b.note) lines.push(`【读法·${b.title}】${b.note}`);
       if (b.via_fallback) lines.push(`【备用来源·${b.title}】${b.via_fallback.note}`);
+      if (b.stale) lines.push(`【旧快照·${b.title}】本次上游没取到，数据来自 ${b.fetched_at ?? "未知时间"}${b.stale_reason ? `（${b.stale_reason}）` : ""}，不要当最新数据`);
       if (b.status === "failed" || b.status === "missing") lines.push(`【缺口】${b.title} 这次没取到，不要就它下结论`);
       else if (b.status === "partial") lines.push(`【不完整】${b.title} 只取到一部分`);
     }
@@ -317,7 +385,7 @@ export function DailyReview() {
 
       {pageErr && (
         <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          这一屏没取到：{pageErr}
+          {pageMeta ? "刷新没取到" : "这一屏没取到"}：{pageErr}{pageMeta ? "（下面仍是上一次取到的内容）" : ""}
         </div>
       )}
 
@@ -330,18 +398,22 @@ export function DailyReview() {
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span className="text-muted-foreground">
               业务日 <span className="font-medium text-foreground">{bizDay}</span>
-              {ctx?.review_reason && <span className="ml-1 text-muted-foreground/70">（{ctx.review_reason}）</span>}
+              {ctx?.review_reason && <span className="ml-1 text-muted-foreground">（{ctx.review_reason}）</span>}
             </span>
             {pageMeta.mixed_ages && <span className="text-warning">⚠️ 这一屏的数据来自不同业务日，跨日比较要当心</span>}
             {ctx?.realtime_matches_review_day === false && <span className="text-warning">涨跌分布、板块资金、成交额榜三个源只给当天：现在显示的是今天此刻的快照，和业务日不是同一天</span>}
           </div>
-          {pageMeta.blocks.some((b) => b.status !== "ok" || b.via_fallback) && (
+          {(pageMeta.context_error ?? ctx?.context_error) && (
+            <div className="text-warning">上下文降级：{pageMeta.context_error ?? ctx?.context_error}{(pageMeta.context_partial ?? ctx?.context_partial) ? "（业务日按本地数据与北京时间保守推算）" : ""}</div>
+          )}
+          {pageMeta.blocks.some((b) => b.status !== "ok" || b.via_fallback || b.stale) && (
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
               {pageMeta.blocks.filter((b) => b.status === "failed" || b.status === "missing").map((b) => (
                 <span key={b.id}><span className="text-warning">缺</span> {b.title}（{blockWhy(b).slice(0, 40)}）</span>
               ))}
               {pageMeta.blocks.filter((b) => b.status === "partial").map((b) => <span key={b.id}>{b.title} 只取到一部分</span>)}
               {pageMeta.blocks.filter((b) => b.via_fallback).map((b) => <span key={b.id}>{b.title} 换了备用来源</span>)}
+              {pageMeta.blocks.filter((b) => b.stale).map((b) => <span key={b.id} className="text-warning">旧快照 {b.title}{b.fetched_at ? `（${b.fetched_at.slice(0, 16).replace("T", " ")}）` : ""}</span>)}
             </div>
           )}
         </div>
@@ -380,7 +452,7 @@ export function DailyReview() {
             ? [1, 2, 3, 4].map((i) => (
                 <GlassCard key={i} className="p-3">
                   <p className="text-xs text-muted-foreground">{ovDone ? "指数没取到" : "加载中…"}</p>
-                  <p className="mt-1 font-mono text-lg font-bold text-muted-foreground/40">—</p>
+                  <p className="mt-1 font-mono text-lg font-bold text-muted-foreground">—</p>
                 </GlassCard>
               ))
             : idx.map((i) => (
@@ -398,10 +470,12 @@ export function DailyReview() {
         {globalIdx.length === 0 && <p role="status" className="mb-2 text-sm text-muted-foreground">
           {globalErr ?? (globalDone ? "全球指数未取得可用数据，不代表市场没有变化。" : "全球指数加载中…")}
         </p>}
+        {globalIdx.length > 0 && globalErr && <p role="status" className="mb-2 text-xs text-warning">海外指数刷新失败：{globalErr}（显示上次取到的数据）</p>}
+        {globalIdx.some((g) => g.stale) && <p role="status" className="mb-2"><StaleBadge at={globalIdx.find((g) => g.stale)?.fetched_at} reason={globalIdx.find((g) => g.stale)?.stale_reason} /></p>}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           {globalIdx.map((g) => (
             <GlassCard key={g.key} className="p-3">
-              <p className="truncate text-xs text-muted-foreground">{g.name} <span className="text-muted-foreground/40">{g.region}</span></p>
+              <p className="truncate text-xs text-muted-foreground">{g.name} <span className="text-muted-foreground">{g.region}</span>{g.stale && <> <StaleBadge reason={g.stale_reason} /></>}</p>
               <p title={`取数时间：${g.fetched_at ?? "未知"}；价格证据：${g.evidence_id ?? "未取得"}`} className={cn("mt-1 font-mono text-lg font-bold", g.change_pct == null ? "text-foreground" : pctColor(g.change_pct))}>{g.price ?? "—"}</p>
               <p className={cn("text-xs", g.change_pct == null ? "text-muted-foreground" : pctColor(g.change_pct))}>
                 {g.change_pct == null ? "—" : `${g.change_pct > 0 ? "+" : ""}${g.change_pct}%`}
@@ -451,7 +525,7 @@ export function DailyReview() {
           <BlockHead title="涨跌分布" page={pageMeta} id="breadth" date={B?.date ?? null}
             extra={B && <span className="text-[11px] text-muted-foreground">上涨 {B.up ?? "—"} · 平盘 {B.flat ?? "—"} · 下跌 {B.down ?? "—"} · 涨 5% 以上 {B.up5 ?? "—"} · 跌 5% 以上 {B.down5 ?? "—"}</span>} />
           {!distOption ? <Pending page={pageMeta} id="breadth" done={ovDone} /> : <>
-            <EChart option={distOption} height={220} />
+            <EChart option={distOption} height={220} ariaLabel="全市场涨跌分布图" />
             <div className="mt-2 overflow-x-auto">
               <table className="w-full text-xs">
                 <thead><tr className="border-b border-border/50 text-left text-muted-foreground">{["", "上涨", "下跌", "平盘", "成交额"].map((h) => <th key={h} className="px-2 py-1.5 font-medium">{h}</th>)}</tr></thead>
@@ -504,7 +578,7 @@ export function DailyReview() {
               </div>
             ) : <p className="mb-3 text-xs text-muted-foreground">{S.promotionGap}</p>}
             <p className="mb-1.5 text-[11px] text-muted-foreground" title="价格与成交额是业务日那天的；题材来自同花顺市场叙事，非推荐 / 非预测">连板股（2 板以上）</p>
-            {lianban.length === 0 ? <p className="text-xs text-muted-foreground/70">{S.stocks.length ? "这一天没有 2 板以上的个股" : "涨停池没取到"}</p> : (
+            {lianban.length === 0 ? <p className="text-xs text-muted-foreground">{S.stocks.length ? "这一天没有 2 板以上的个股" : "涨停池没取到"}</p> : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
@@ -515,7 +589,7 @@ export function DailyReview() {
                   <tbody>
                     {lianban.slice(0, 40).map((s) => (
                       <tr key={s.code} className="border-b border-border/30">
-                        <td className="whitespace-nowrap px-2 py-2"><span className="font-medium">{s.name || s.code}</span> <span className="text-xs text-muted-foreground/60">{s.code}</span></td>
+                        <td className="whitespace-nowrap px-2 py-2"><span className="font-medium">{s.name || s.code}</span> <span className="text-xs text-muted-foreground">{s.code}</span></td>
                         <td className="whitespace-nowrap px-2 py-2 font-mono font-bold text-primary">{s.boards} 板</td>
                         <td className="px-2 py-2 font-mono text-xs">{s.firstSeal ?? "—"}</td>
                         <td className="px-2 py-2 font-mono">{fmt(s.price)}</td>
@@ -559,7 +633,7 @@ export function DailyReview() {
                       <td className="whitespace-nowrap px-2 py-2 text-xs">
                         {([["20", i.ma20], ["60", i.ma60], ["250", i.ma250]] as const).map(([n, ma]) => {
                           const a = aboveMa(i.close, ma);
-                          return <span key={n} title={ma == null ? `${n} 日均线没算出来(日线不够)` : `${n} 日均线 ${fmt(ma)}`} className={cn("mr-1.5", a === null ? "text-muted-foreground/50" : a ? "text-danger" : "text-success")}>{a === null ? "—" : a ? "上" : "下"}</span>;
+                          return <span key={n} title={ma == null ? `${n} 日均线没算出来(日线不够)` : `${n} 日均线 ${fmt(ma)}`} className={cn("mr-1.5", a === null ? "text-muted-foreground" : a ? "text-danger" : "text-success")}>{a === null ? "—" : a ? "上" : "下"}</span>;
                         })}
                       </td>
                     </tr>
@@ -575,13 +649,13 @@ export function DailyReview() {
           <GlassCard className="min-w-0">
             <BlockHead title="两市成交额(亿元)" page={pageMeta} id="trend" date={T?.amountDate ?? null}
               extra={T?.lastAmount != null && <span className="text-[11px] text-muted-foreground">{T.partial ? `今天盘中累计 ${yiText(T.lastAmount)}(灰色那根,还没收完)` : `最新 ${yiText(T.lastAmount)}`} · 20 日均 {yiText(T.ma20)} · 60 日均 {yiText(T.ma60)}</span>} />
-            {!amountOption ? <Pending page={pageMeta} id="trend" done={ovDone} /> : <EChart option={amountOption} height={220} />}
+            {!amountOption ? <Pending page={pageMeta} id="trend" done={ovDone} /> : <EChart option={amountOption} height={220} ariaLabel="两市成交额趋势图" />}
           </GlassCard>
           <GlassCard className="min-w-0">
             <BlockHead title="两融余额(亿元)" page={pageMeta} id="margin" date={M?.date ?? null}
               extra={<span className="text-[11px] text-muted-foreground">T 日数据 T+1 发布</span>} />
             {!marginOption || !M ? <Pending page={pageMeta} id="margin" done={ovDone} /> : <>
-              <EChart option={marginOption} height={160} />
+              <EChart option={marginOption} height={160} ariaLabel="两融余额趋势图" />
               <div className="mt-2 grid grid-cols-3 gap-2">
                 <Stat k="比 5 个交易日前" v={<span className={pctColor(M.chg5)}>{signedYi(M.chg5)}</span>} />
                 <Stat k="比 20 个交易日前" v={<span className={pctColor(M.chg20)}>{signedYi(M.chg20)}</span>} />
@@ -621,7 +695,7 @@ export function DailyReview() {
                     <div className="space-y-1.5">
                       {col.rows.map((s, i) => (
                         <div key={s.name} className="flex items-center gap-3 border-b border-border/30 pb-1.5 text-sm last:border-0">
-                          <span className="w-5 text-xs text-muted-foreground/50">{i + 1}</span>
+                          <span className="w-5 text-xs text-muted-foreground">{i + 1}</span>
                           <span className="flex-1 truncate" title={s.leader ? `领涨 ${s.leader}` : undefined}>{s.name}</span>
                           <span className={cn("font-mono text-xs", pctColor(s.pct))}>{pctText(s.pct)}</span>
                           <span className={cn("w-24 text-right font-mono text-xs", pctColor(s.net))}>{signedYi(s.net)}</span>
@@ -648,8 +722,8 @@ export function DailyReview() {
                 <tbody>
                   {TV.rows.map((s, i) => (
                     <tr key={s.code} className="border-b border-border/30">
-                      <td className="px-2 py-2 font-mono text-xs text-muted-foreground/50">{i + 1}</td>
-                      <td className="whitespace-nowrap px-2 py-2"><span className="font-medium">{s.name || s.code}</span> <span className="text-xs text-muted-foreground/60">{s.code}</span></td>
+                      <td className="px-2 py-2 font-mono text-xs text-muted-foreground">{i + 1}</td>
+                      <td className="whitespace-nowrap px-2 py-2"><span className="font-medium">{s.name || s.code}</span> <span className="text-xs text-muted-foreground">{s.code}</span></td>
                       <td className="px-2 py-2 font-mono">{fmt(s.price)}</td>
                       <td className={cn("px-2 py-2 font-mono", pctColor(s.pct))}>{pctText(s.pct)}</td>
                       <td className="whitespace-nowrap px-2 py-2 font-mono">{yiText(s.amount)}</td>
@@ -678,7 +752,7 @@ export function DailyReview() {
                     {col.rows.map((x) => (
                       <div key={x.code} className="border-b border-border/30 pb-1.5 text-sm last:border-0">
                         <div className="flex items-center gap-2">
-                          <span className="flex-1 truncate"><span className="font-medium">{x.name || x.code}</span> <span className="text-xs text-muted-foreground/60">{x.code}</span></span>
+                          <span className="flex-1 truncate"><span className="font-medium">{x.name || x.code}</span> <span className="text-xs text-muted-foreground">{x.code}</span></span>
                           <span className={cn("font-mono text-xs", pctColor(x.pct))}>{pctText(x.pct)}</span>
                           <span className={cn("w-24 text-right font-mono text-xs", pctColor(x.net))}>{signedYi(x.net)}</span>
                         </div>

@@ -84,7 +84,8 @@ export function KlineCard({ symbol, title, action }: { symbol: string; title?: s
             <span className="text-muted-foreground">低 <span className="font-mono text-foreground">{fmtPrice(s.low[last] ?? null)}</span></span>
             {view.volumeUnit && <span className="text-muted-foreground">量 <span className="font-mono text-foreground">{fmtVolume(s.volume[last] ?? null)}</span> {view.volumeUnit}</span>}
           </div>
-          <EChart option={option} height={420} />
+          <EChart option={option} height={420} ariaLabel={`${view.symbol} ${view.periodLabel} K 线图`}
+            description={`${view.symbol} ${view.periodLabel} K 线图，${view.bars} 根（${view.first} 至 ${view.last}），含均线与成交量。`} />
           <div className="mt-2 space-y-0.5 text-[11px] leading-5 text-muted-foreground">
             {view.notes.map((n) => <p key={n}>{n}</p>)}
             <p>

@@ -9,7 +9,7 @@
  *    所以缓存必须在 React 挂载**之前**灌好（见 `main.tsx` 的 hydrate）。
  *    写则必须异步——写失败要让调用方看得见，不能默默"保存成功"。
  */
-import { backend, type LedgerRecord } from "./backend";
+import { backend, type LedgerData, type LedgerRecord } from "./backend.ts";
 
 export interface Note {
   id: string;
@@ -70,12 +70,22 @@ const toNote = (r: LedgerRecord): Note => {
  *    ⇒ 用序号把过期结果丢掉。写入也 ++seq,这样写完之后在途的旧 hydrate 一律作废。
  */
 let seq = 0;
-export async function hydrateNotes(): Promise<void> {
-  const mine = ++seq;
-  const led = await backend.ledger();
-  if (mine !== seq) return;
-  enumLabels = led.labels.enums ?? {};
-  cache = (led.records.note ?? []).map(toNote).sort((a, b) => b.ts - a.ts);
+/** 取数前占一个号；写入会 ++seq，使在途的旧 hydrate 结果作废。 */
+export function beginNotesHydrate(): number {
+  return ++seq;
+}
+
+/** 用已经取到的台账快照提交研究记录缓存（ticket 过期则丢弃）。 */
+export function applyNotesHydrate(ticket: number, led: LedgerData): void {
+  if (ticket !== seq) return;
+  enumLabels = led.labels?.enums ?? {};
+  cache = (led.records?.note ?? []).map(toNote).sort((a, b) => b.ts - a.ts);
+}
+
+export async function hydrateNotes(timeoutMs?: number): Promise<void> {
+  const ticket = beginNotesHydrate();
+  const led = await backend.ledger(timeoutMs === undefined ? undefined : { timeoutMs });
+  applyNotesHydrate(ticket, led);
 }
 
 /** ⚠️ 返回**副本**:直接交出内部数组的话,调用方一个 `sort()` 就改了缓存而没写台账 */

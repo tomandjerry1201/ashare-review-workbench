@@ -75,7 +75,7 @@ function CardView({ c, minPer, onEdit, onDelete }: { c: ModeCardPerf; minPer: nu
         <span className="text-muted-foreground">{c.version_count} 个版本 · 对上 {c.matched_trades} 笔</span>
         <span className="ml-auto flex items-center gap-1.5">
           <button type="button" onClick={onEdit} className={BTN_GHOST}>编辑</button>
-          <button type="button" onClick={onDelete} aria-label={`删除模式卡「${c.name}」`} title="删除这张模式卡" className="p-1 text-muted-foreground/60 hover:text-destructive"><Trash2 className="h-3.5 w-3.5" /></button>
+          <button type="button" onClick={onDelete} aria-label={`删除模式卡「${c.name}」`} title="删除这张模式卡" className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:text-destructive"><Trash2 className="h-3.5 w-3.5" /></button>
         </span>
       </div>
       <div className="mt-2 overflow-x-auto">

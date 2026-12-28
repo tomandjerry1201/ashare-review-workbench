@@ -10,19 +10,27 @@
  *    这个组件只管自己那一块高度。
  * 🔴 这是 Core：不认识任何行业，文案与后端都由垂类注入。
  */
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, MessageSquarePlus, Sparkles, Trash2, X } from "lucide-react";
 
 import { cn } from "../lib/cn";
 import { AiComposer, AiMessages } from "./AiMessages";
+import {
+  CONSOLE_DEFAULT_H, CONSOLE_MIN_H, clampConsoleHeight, maxConsoleHeight, stepConsoleHeight,
+} from "./consoleHeight";
 import { useCurrentAiPage } from "./pageContext";
 import { type AiThread, directoryReadable, listThreads, newThreadId, removeThread, touchThread, whenLabel } from "./threads";
 import { type AiSend, useAiChat } from "./useAiChat";
 
-const MIN_H = 220;
-const MAX_H_RATIO = 0.8;
-const DEFAULT_H = 340;
 const HEIGHT_KEY = "vr-ai-console-h";
+const viewportHeight = () => (typeof window === "undefined" ? 900 : window.innerHeight);
+const persistHeight = (value: number) => {
+  try {
+    localStorage.setItem(HEIGHT_KEY, String(value));
+  } catch {
+    /* 存不下就下次回默认高度，不影响用 */
+  }
+};
 
 export interface AiConsoleCopy {
   title: string;
@@ -51,9 +59,9 @@ export interface AiConsoleProps {
 const readH = (): number => {
   try {
     const v = Number(localStorage.getItem(HEIGHT_KEY));
-    return Number.isFinite(v) && v >= MIN_H ? v : DEFAULT_H;
+    return Number.isFinite(v) && v >= CONSOLE_MIN_H ? v : CONSOLE_DEFAULT_H;
   } catch {
-    return DEFAULT_H;
+    return CONSOLE_DEFAULT_H;
   }
 };
 
@@ -99,18 +107,14 @@ export function AiConsole({ open, onClose, send, configured, copy, renderReplyAc
     const move = (e: MouseEvent) => {
       const d = dragRef.current;
       if (!d) return;
-      const next = Math.min(Math.max(d.h + (d.y - e.clientY), MIN_H), window.innerHeight * MAX_H_RATIO);
+      const next = clampConsoleHeight(d.h + (d.y - e.clientY), window.innerHeight);
       hRef.current = next;
       setHeight(next);
     };
     const up = () => {
       if (!dragRef.current) return;
       dragRef.current = null;
-      try {
-        localStorage.setItem(HEIGHT_KEY, String(hRef.current));
-      } catch {
-        /* 存不下就下次回默认高度，不影响用 */
-      }
+      persistHeight(hRef.current);
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
@@ -120,6 +124,15 @@ export function AiConsole({ open, onClose, send, configured, copy, renderReplyAc
     };
     // 高度经 hRef 读，不放依赖 —— 放了会每帧重挂监听
   }, []);
+
+  const onHandleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const next = stepConsoleHeight(hRef.current, e.key, viewportHeight());
+    if (next === null) return;
+    e.preventDefault();
+    hRef.current = next;
+    setHeight(next);
+    persistHeight(next);
+  };
 
   const { abort } = chat;
   const close = useCallback(() => {
@@ -148,19 +161,29 @@ export function AiConsole({ open, onClose, send, configured, copy, renderReplyAc
    * 要就着页面数据问，右上角那个入口才是干这个的。
    */
   const decorate = (q: string) => (page ? `（我正在看「${page.title}」这一页）\n${q}` : q);
+  const maxH = maxConsoleHeight(viewportHeight());
+  const nowH = Math.min(Math.max(Math.round(height), CONSOLE_MIN_H), maxH);
 
   return (
     <section
       style={{ height }}
       className="ai-surface relative z-30 flex shrink-0 flex-col overflow-hidden rounded-t-2xl border-t border-primary/30"
     >
-      {/* 拖拽把手 */}
+      {/* 高度调整把手：鼠标拖动之外，键盘聚焦后用上下方向键 / Home / End 也能改 */}
       <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="调整对话面板高度"
+        aria-valuemin={CONSOLE_MIN_H}
+        aria-valuemax={maxH}
+        aria-valuenow={nowH}
+        tabIndex={0}
+        title="拖动或按上下方向键调整高度"
+        onKeyDown={onHandleKeyDown}
         onMouseDown={(e) => {
           dragRef.current = { y: e.clientY, h: height };
         }}
-        title="拖动改变高度"
-        className="absolute inset-x-0 top-0 h-1.5 cursor-ns-resize hover:bg-primary/30"
+        className="absolute inset-x-0 top-0 z-10 h-2 cursor-ns-resize touch-none rounded-t-2xl hover:bg-primary/30 focus-visible:bg-primary/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
       />
       <div className="ai-surface-header flex items-center justify-between gap-2 border-b border-border/60 px-4 py-2.5">
         <span className="flex min-w-0 items-center gap-2 text-sm font-semibold">
@@ -179,12 +202,12 @@ export function AiConsole({ open, onClose, send, configured, copy, renderReplyAc
         <div className="flex shrink-0 items-center gap-1">
           {inSync && chat.msgs.length > 0 && (
             <button onClick={chat.clear} title="清空当前这条对话" aria-label="清空当前这条对话"
-              className="text-muted-foreground hover:text-foreground">
+              className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted/50 hover:text-foreground">
               <Trash2 className="h-4 w-4" />
             </button>
           )}
           <button onClick={close} aria-label="收起" title="收起"
-            className="text-muted-foreground hover:text-foreground">
+            className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted/50 hover:text-foreground">
             <ChevronDown className="h-4 w-4" />
           </button>
         </div>
@@ -210,7 +233,7 @@ export function AiConsole({ open, onClose, send, configured, copy, renderReplyAc
             <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
               {/* 目录读不出来（存储里的数据坏了）≠ 没聊过：别说「还没有记录」，之前的对话内容还在（第四轮审计 D3） */}
               {threads.length === 0 && (
-                <p className="px-1 py-2 text-[11px] leading-relaxed text-muted-foreground/60">
+                <p className="px-1 py-2 text-[11px] leading-relaxed text-muted-foreground">
                   {directoryReadable()
                     ? "还没有记录"
                     : "聊天记录目录暂时读不出来；已保存的对话没有删。"}
@@ -226,13 +249,13 @@ export function AiConsole({ open, onClose, send, configured, copy, renderReplyAc
                 >
                   <button onClick={() => setThreadId(t.id)} className="min-w-0 flex-1 text-left">
                     <span className="block truncate">{t.title ? (displayText ? displayText(t.title) : t.title) : "（空对话）"}</span>
-                    <span className="block text-[10px] text-muted-foreground/60">{whenLabel(t.updatedAt)}</span>
+                    <span className="block text-[10px] text-muted-foreground">{whenLabel(t.updatedAt)}</span>
                   </button>
                   <button
                     onClick={() => dropThread(t.id)}
                     title="删掉这条记录"
                     aria-label="删掉这条记录"
-                    className="shrink-0 text-muted-foreground/40 opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-destructive focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
                   >
                     <X className="h-3 w-3" />
                   </button>

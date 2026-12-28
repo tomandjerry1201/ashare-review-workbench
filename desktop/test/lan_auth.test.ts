@@ -7,7 +7,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { createLanLoginGate, safeNextPath, type LanAuthOptions } from "../lan-auth.ts";
+import { createLanLoginGate, rateLimitClientKey, safeNextPath, trustProxy, type LanAuthOptions } from "../lan-auth.ts";
 import { saveUserAuth } from "../../orchestrator/src/user_auth.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -58,6 +58,14 @@ test("单用户登录门:未登录页面跳 /login、接口 401、静态资源 4
     const nav = await request(srv.port, { path: "/settings", headers: { Accept: "text/html", Host: `127.0.0.1:${srv.port}` } });
     assert.equal(nav.status, 302);
     assert.equal(nav.headers.location, "/login?next=%2Fsettings");
+    assert.equal(nav.headers["referrer-policy"], "no-referrer");
+    assert.equal(nav.headers["x-frame-options"], "DENY");
+    assert.equal(nav.headers["x-content-type-options"], "nosniff");
+    // 未登录访问带 token 查询参数的地址:next 里必须把 token 剥掉,不能进跳转 Location
+    const tokenNav = await request(srv.port, { path: "/settings?token=leak-me&tab=2", headers: { Accept: "text/html", Host: `127.0.0.1:${srv.port}` } });
+    assert.equal(tokenNav.status, 302);
+    assert.equal(tokenNav.headers.location, "/login?next=%2Fsettings%3Ftab%3D2");
+    assert.doesNotMatch(String(tokenNav.headers.location), /leak-me/);
 
     const api = await request(srv.port, { path: "/api/health" });
     assert.equal(api.status, 401);
@@ -134,6 +142,31 @@ test("单用户登录门:没设置密码时拒绝放行;登录跳转地址只认
   assert.equal(safeNextPath("/settings", "/a/"), "/a/");
   assert.equal(safeNextPath("//evil.example", "/a/"), "/a/");
   assert.equal(safeNextPath("/a/login?next=/a/", "/a/"), "/a/");
+  // next 里夹带 token/access 查询参数时剥离,避免进重定向 Location / 浏览器地址 / 访问日志
+  assert.equal(safeNextPath("/research/abc?token=secret&x=1"), "/research/abc?x=1");
+  assert.equal(safeNextPath("/a/settings?access=secret&tab=2", "/a/"), "/a/settings?tab=2");
+  assert.equal(safeNextPath("/a/settings?token=secret", "/a/"), "/a/settings");
+});
+
+test("登录限速客户端键:直连只认 socket;仅回环受信代理才取 XFF 最右合法 IP", () => {
+  const req = (remoteAddress: string, headers: Record<string, string> = {}) =>
+    ({ socket: { remoteAddress }, headers }) as unknown as http.IncomingMessage;
+
+  assert.equal(trustProxy({}), false);
+  assert.equal(trustProxy({ VRA_LAN_HOST: "0.0.0.0" }), false);
+  assert.equal(trustProxy({ VRA_LAN_HOST: "127.0.0.1" }), true);
+  assert.equal(trustProxy({ VRA_LAN_HOST: "127.0.0.1", VRA_TRUST_PROXY: "0" }), false);
+  assert.equal(trustProxy({ VRA_TRUST_PROXY: "1" }), true);
+
+  // 直连(或非回环对端)伪造 XFF 一律忽略
+  assert.equal(rateLimitClientKey(req("127.0.0.1", { "x-forwarded-for": "203.0.113.9" }), {}), "127.0.0.1");
+  assert.equal(rateLimitClientKey(req("::ffff:127.0.0.1", { "x-forwarded-for": "203.0.113.9" }), { VRA_LAN_HOST: "127.0.0.1" }), "203.0.113.9");
+  assert.equal(rateLimitClientKey(req("192.168.1.50", { "x-forwarded-for": "203.0.113.9" }), { VRA_LAN_HOST: "127.0.0.1" }), "192.168.1.50");
+
+  // 受信代理:客户端伪造的左前缀无效,取 nginx 追加的最右真实地址;非法值回退 socket
+  assert.equal(rateLimitClientKey(req("127.0.0.1", { "x-forwarded-for": "192.0.2.7, 203.0.113.9" }), { VRA_LAN_HOST: "127.0.0.1" }), "203.0.113.9");
+  assert.equal(rateLimitClientKey(req("::1", { "x-forwarded-for": "not-an-ip, 2001:db8::5" }), { VRA_LAN_HOST: "127.0.0.1" }), "2001:db8::5");
+  assert.equal(rateLimitClientKey(req("::1", { "x-forwarded-for": "not-an-ip" }), { VRA_LAN_HOST: "127.0.0.1" }), "::1");
 });
 
 test("单用户登录门:子路径部署(/a/)时登录页、Cookie 路径与接口前缀都在 /a 下", async () => {

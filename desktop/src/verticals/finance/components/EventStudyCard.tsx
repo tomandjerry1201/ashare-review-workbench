@@ -143,7 +143,7 @@ function Result({ v }: { v: EventView }) {
       {v.events.length > 0 && <Summary v={v} />}
       {option && v.path && (
         <div className="mb-4">
-          <EChart option={option} height={220} />
+          <EChart option={option} height={220} ariaLabel={`${v.symbol}${v.kindLabel}前后累计超额收益图`} />
         </div>
       )}
       {v.events.length > 0 && <EventTable key={`${v.symbol}|${v.kind}`} v={v} />}

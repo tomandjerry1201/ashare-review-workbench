@@ -10,9 +10,10 @@
  * 对话本身的正确性（半截回答 / 换页竞态 / 后端 session 归属）在 `useAiChat` 里，
  * **与底部控制台共用同一份** —— 那些坑复制两遍必然有一份先坏，而且坏了看不出来。
  */
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Sparkles, Trash2, X } from "lucide-react";
 
+import { ModalDialog } from "../a11y/ModalDialog";
 import { cn } from "../lib/cn";
 import { AiComposer, AiMessages } from "./AiMessages";
 import { draftFor, useAiDraftInbox, useAiWired, useCurrentAiPage } from "./pageContext";
@@ -59,6 +60,8 @@ export function AiDock({ send, configured, copy, renderReplyActions, renderReply
   const wired = useAiWired();
   const page = useCurrentAiPage();
   const [open, setOpen] = useState(false);
+  const titleId = useId();
+  const descId = useId();
   // 按钮浮在外壳顶栏的右上角。外壳按 `--ai-trigger-space`（按钮实际宽度 + 间隔）给它让位，按钮不在就是 0。
   // 原来外壳写死让 112px:手机系统字体放大 1.3 倍时只剩 1px,再大就压住旁边的按钮;文案改长也一样。
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -96,16 +99,6 @@ export function AiDock({ send, configured, copy, renderReplyActions, renderReply
     setOpen(false);
   }, [abort]);
 
-  // 面板开着时 Esc 关掉（弹层的基本预期）
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, close]);
-
   // 每轮都把本页内容带上：后端那条线程是进程内的，服务重启后它什么都不记得，
   // 而用户不会知道服务重启过 —— 带着上下文问，重启前后都答得上来。
   // 🔴 登记了页面但上下文是空串时,**要说出来**,不能发一个裸问题:
@@ -124,6 +117,8 @@ export function AiDock({ send, configured, copy, renderReplyActions, renderReply
         ref={triggerRef}
         onClick={() => setOpen(true)}
         disabled={!page}
+        aria-haspopup="dialog"
+        aria-expanded={open && !!page}
         title={
           !wired ? "AI 入口没接上（AiPageProvider 未挂载）"
             : page ? `${copy.trigger} · ${page.title}${page.context ? "" : "（本页数据还没取到）"}`
@@ -140,14 +135,21 @@ export function AiDock({ send, configured, copy, renderReplyActions, renderReply
       </button>
 
       {open && page && (
-        <div className="fixed inset-0 z-50 flex justify-end">
-          <div className="absolute inset-0 bg-black/50" onClick={close} />
-          <aside className="ai-surface relative m-3 flex w-full max-w-md flex-col rounded-2xl overflow-hidden">
+        <ModalDialog
+          open
+          onClose={close}
+          labelledBy={titleId}
+          describedBy={descId}
+          restoreFocusRef={triggerRef}
+          overlayClassName="fixed inset-0 z-50 flex justify-end"
+          panelClassName="ai-surface relative m-3 flex w-full max-w-md flex-col rounded-2xl overflow-hidden"
+        >
+            <p id={descId} className="sr-only">{copy.notice} 按 Escape 关闭。</p>
             <div className="ai-surface-header flex items-center justify-between gap-2 border-b border-border/60 p-4">
               <div className="min-w-0">
                 <span className="flex min-w-0 items-center gap-2 font-semibold">
-                  <Sparkles className="h-4 w-4 shrink-0 text-primary" />
-                  <span className="truncate">{copy.panel} · {page.title}</span>
+                  <Sparkles className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                  <span id={titleId} className="truncate">{copy.panel} · {page.title}</span>
                 </span>
                 {copy.runtime && (
                   <span data-agent-runtime className="mt-1 flex items-center gap-1.5 pl-6 text-[10px] font-medium tracking-wide text-muted-foreground">
@@ -159,11 +161,12 @@ export function AiDock({ send, configured, copy, renderReplyActions, renderReply
               <div className="flex shrink-0 items-center gap-1">
                 {chat.msgs.length > 0 && (
                   <button onClick={chat.clear} title="清空本页对话" aria-label="清空本页对话"
-                    className="text-muted-foreground hover:text-foreground">
+                    className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted/50 hover:text-foreground">
                     <Trash2 className="h-4 w-4" />
                   </button>
                 )}
-                <button onClick={close} aria-label="关闭" className="text-muted-foreground hover:text-foreground">
+                <button onClick={close} aria-label="关闭" title="关闭"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted/50 hover:text-foreground">
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -206,8 +209,7 @@ export function AiDock({ send, configured, copy, renderReplyActions, renderReply
                 />
               </>
             )}
-          </aside>
-        </div>
+        </ModalDialog>
       )}
     </>
   );

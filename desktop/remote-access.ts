@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { isValidAccessToken } from "../orchestrator/src/access_token.ts";
 import { ACCESS_COOKIE } from "../orchestrator/src/brand.ts";
+import { PERMISSIONS_POLICY } from "./security-headers.ts";
 
 /**
  * 远程访问模式(`scripts/start --remote`)的两道门,只装在对外的页面服务器上;本机模式与 VRA_LAN 不受影响。
@@ -39,7 +40,14 @@ function firstValue(value: string | string[] | undefined): string {
   return (raw.split(",")[0] ?? "").trim();
 }
 
-const NO_STORE = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
+const NO_STORE = {
+  "Cache-Control": "no-store",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Permissions-Policy": PERMISSIONS_POLICY,
+};
+const DENY_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 const DENY_HTML = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
   + '<meta name="viewport" content="width=device-width,initial-scale=1"><title>需要访问链接</title>'
@@ -54,7 +62,7 @@ function deny(req: IncomingMessage, res: ServerResponse): void {
     res.end(JSON.stringify({ error: "access_required", message: "访问链接无效或已失效:请用部署者发给你的完整链接重新打开页面。" }));
     return;
   }
-  res.writeHead(401, { ...NO_STORE, "Content-Type": "text/html; charset=utf-8" });
+  res.writeHead(401, { ...NO_STORE, "Content-Security-Policy": DENY_CSP, "Content-Type": "text/html; charset=utf-8" });
   res.end(DENY_HTML);
 }
 

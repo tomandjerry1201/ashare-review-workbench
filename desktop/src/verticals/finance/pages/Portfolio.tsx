@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { Plus, ShieldCheck, RefreshCw, Loader2, Trash2, AlertCircle, Archive, ChevronDown } from "lucide-react";
+import { Plus, ShieldCheck, RefreshCw, Loader2, Trash2, AlertCircle, Archive, ChevronDown, FileUp } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { PageTabs } from "@/components/ui/PageTabs";
 import { useAiPage } from "../../../core/ai/pageContext";
@@ -98,14 +98,14 @@ export function BackupNotice({ when, backup, extra }: { when: "改动前" | "导
   );
 }
 
-export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
+export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode; openImport?: boolean; initialData?: PortfolioData } = {}) {
   // 隐私模式：自己的金额、股数、成交价显示成 ••••；现价是公开行情、百分比推不出本金，照常显示
   const { on: hide } = usePrivacyMode();
   const p = (text: string) => hideIf(hide, text);
   // 说明文字里夹着的股数、金额(「卖出 100 股,超过…」)按措辞遮
   const show = (text: string) => (hide ? maskPrivateText(text) : text);
   const [method, setMethod] = useState<CostMethod>(readCostMethod);
-  const [data, setData] = useState<PortfolioData | null>(null);
+  const [data, setData] = useState<PortfolioData | null>(initialData ?? null);
   const [err, setErr] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [form, setForm] = useState<TradeForm>(() => emptyTradeForm());
@@ -115,37 +115,56 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
   const [allTrades, setAllTrades] = useState(false);
   /** 「记一笔 / 导入」面板：没点过就跟着数据走 —— 一笔流水都没有时展开，有了就收起，省得每次打开先翻过一大块表单 */
   const [entryOpen, setEntryOpen] = useState<boolean | null>(null);
+  /** 「导入交割单」独立入口:有流水时也能一键展开,不依赖先展开「记一笔 / 导入」 */
+  const [brokerOpen, setBrokerOpen] = useState(!!openImport);
   const [subPick, setSub] = useState<Sub>("perf");
   const set = (patch: Partial<TradeForm>) => setForm((f) => ({ ...f, ...patch }));
   const [notice, setNotice] = useState<MigrationResult | null>(null);
   const [imported, setImported] = useState<TradeImportDone | null>(null);
   const seq = useRef(0);
+  const loadCtl = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
   /** 后发出的请求说了算:先发的晚回来不覆盖。迁移 / 备份提示只被下一次真有内容的结果替换 ——
    *  两次加载撞在一起时,后一次看到的旧记录已经迁完,结果是空的,不能把前一次的提示冲掉 */
   const accept = async (job: Promise<PortfolioData>) => {
     const mine = ++seq.current;
     const d = await job;
     const m = d.migration;
-    if (m && (m.backup || m.migrated.length || m.removed_stale.length || m.failed.length)) setNotice(m);
-    if (mine === seq.current) setData(d);
+    if (mounted.current && m && (m.backup || m.migrated.length || m.removed_stale.length || m.failed.length)) setNotice(m);
+    if (mounted.current && mine === seq.current) setData(d);
   };
 
   const load = useCallback(async (manual = false) => {
+    // 自动轮询撞上手动 / 在途请求时让路，避免两份行情/持仓请求互相竞争
+    if (!manual && loadCtl.current) return;
+    loadCtl.current?.abort();
+    const ctl = new AbortController();
+    loadCtl.current = ctl;
     if (manual) setRefreshing(true);
     try {
-      await accept(manual ? api.refreshPortfolio(method) : api.portfolio(method));
-      setErr(null);
+      await accept(manual ? api.refreshPortfolio(method, { signal: ctl.signal }) : api.portfolio(method, { signal: ctl.signal }));
+      if (mounted.current && !ctl.signal.aborted) setErr(null);
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "加载失败");
+      if (ctl.signal.aborted) return;
+      if (mounted.current) setErr(e instanceof ApiError ? e.message : "加载失败");
     } finally {
-      if (manual) setRefreshing(false);
+      if (loadCtl.current === ctl) {
+        loadCtl.current = null;
+        if (manual && mounted.current) setRefreshing(false);
+      }
     }
   }, [method]);
 
   useEffect(() => {
-    load();
-    const t = setInterval(() => load(), REFRESH_MS); // 每半小时自动刷新
-    return () => clearInterval(t);
+    mounted.current = true;
+    void load();
+    const t = setInterval(() => { void load(); }, REFRESH_MS); // 每半小时自动刷新
+    return () => {
+      mounted.current = false;
+      clearInterval(t);
+      loadCtl.current?.abort();
+      loadCtl.current = null;
+    };
   }, [load]);
 
   const pickMethod = (m: CostMethod) => { saveMethod(m); setMethod(m); };
@@ -215,11 +234,14 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
   const nameOf = (code: string) => holdings.find((h) => h.code === code)?.name || closed.find((c) => c.code === code)?.name || trades.find((t) => t.symbol === code && t.name)?.name || "";
   const shownTrades = [...trades].reverse().slice(0, allTrades ? undefined : TRADES_SHOWN);
   const entryShown = entryOpen ?? (data !== null && trades.length === 0 && legacy.length === 0);
+  const brokerShown = entryShown || brokerOpen;
   // 自动展开与否只在第一次拿到数据时定：记下第一笔、导入完成后不能自己收起来（截图转写和 CSV 导入还要接着用）
   useEffect(() => {
     if (entryOpen === null && data !== null) setEntryOpen(trades.length === 0 && legacy.length === 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
+  // 深链再次带 import=1 进来时保持导入卡片展开
+  useEffect(() => { if (openImport) setBrokerOpen(true); }, [openImport]);
   // 持仓明细下面的四块分页显示；没有的那块（没流水就没收益表现，没持仓就没体检和回放）不给分页
   const subs = ([
     trades.length > 0 && { key: "perf", label: "收益表现" },
@@ -256,6 +278,10 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
         title="我的持仓"
         actions={
           <div className="flex items-center gap-2">
+            <button type="button" onClick={() => setBrokerOpen(true)} aria-expanded={brokerShown} aria-controls="broker-import-entry"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary hover:bg-primary/20">
+              <FileUp className="h-4 w-4" /> 导入交割单
+            </button>
             <button onClick={() => setEntryOpen(!entryShown)} aria-expanded={entryShown} aria-controls="portfolio-entry"
               className={cn("inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium",
                 entryShown ? "border border-border text-muted-foreground hover:text-foreground" : "bg-primary/15 text-primary shadow-glow hover:bg-primary/25")}>
@@ -471,7 +497,10 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
         </label>
       </GlassCard>
       <TradeCsvImport method={method} hide={hide} onDone={(d, r) => { setErr(null); setImported(r); void accept(Promise.resolve(d)); }} />
-      <BrokerStatementImport method={method} hide={hide} onDone={(d, r) => { setErr(null); setImported(r); void accept(Promise.resolve(d)); }} />
+      </div>
+      {/* 交割单导入独立卡片:首屏「导入交割单」按钮或深链可展开;空台账时随录入面板一起默认显示 */}
+      <div id="broker-import-entry" hidden={!brokerShown}>
+        <BrokerStatementImport method={method} hide={hide} onDone={(d) => { setErr(null); void accept(Promise.resolve(d)); }} />
       </div>
 
       {err && (

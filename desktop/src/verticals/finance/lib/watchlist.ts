@@ -4,7 +4,7 @@
  *
  * ⚠️ 读同步 / 写异步，缓存在 React 挂载前灌好（见 `main.tsx`）。
  */
-import { backend, type LedgerRecord } from "./backend.ts";
+import { backend, type LedgerData, type LedgerRecord } from "./backend.ts";
 import { normalizeMarketSymbol } from "./marketSymbol.ts";
 
 let cache: string[] = [];
@@ -16,9 +16,8 @@ const pending = new Set<string>();
 
 /** 台账里当前的 代码 → 记录 id / 名称。同一代码有多条时保留第一条，其余当重复处理。
  *  纯查询：不碰任何模块级状态（names 的提交只发生在 hydrateWatch）。 */
-async function currentIds(): Promise<{ ids: Map<string, string>; dupes: string[]; names: Map<string, string> }> {
-  const led = await backend.ledger();
-  const rows: LedgerRecord[] = led.records.watch ?? [];
+function parseWatchLedger(led: LedgerData): { ids: Map<string, string>; dupes: string[]; names: Map<string, string> } {
+  const rows: LedgerRecord[] = led.records?.watch ?? [];
   const ids = new Map<string, string>();
   const dupes: string[] = [];
   const fresh = new Map<string, string>();
@@ -31,6 +30,10 @@ async function currentIds(): Promise<{ ids: Map<string, string>; dupes: string[]
     else ids.set(c, r.id);
   }
   return { ids, dupes, names: fresh };
+}
+
+async function currentIds(): Promise<{ ids: Map<string, string>; dupes: string[]; names: Map<string, string> }> {
+  return parseWatchLedger(await backend.ledger());
 }
 
 /** 台账里该代码的名称；没有则 null（调用方再往代码兜底） */
@@ -48,12 +51,23 @@ export function watchDisplayName(code: string, quoteName?: string | null): strin
  *    **不含新记录的旧快照**,落地后表现为"刚存的东西不见了"。用序号丢弃过期结果。
  */
 let seq = 0;
-export async function hydrateWatch(): Promise<void> {
-  const mine = ++seq;
-  const { ids, names: fresh } = await currentIds();
-  if (mine !== seq) return;   // 期间又发生了一次 hydrate,以更晚那次为准
+/** 取数前占一个号；写入会 ++seq，使在途的旧 hydrate 结果作废。 */
+export function beginWatchHydrate(): number {
+  return ++seq;
+}
+
+/** 用已经取到的台账快照提交自选缓存（ticket 过期则丢弃，期间又发生了一次 hydrate 以更晚那次为准）。 */
+export function applyWatchHydrate(ticket: number, led: LedgerData): void {
+  const { ids, names: fresh } = parseWatchLedger(led);
+  if (ticket !== seq) return;
   cache = [...ids.keys(), ...[...pending].filter((c) => !ids.has(c))];
   names = fresh;
+}
+
+export async function hydrateWatch(timeoutMs?: number): Promise<void> {
+  const ticket = beginWatchHydrate();
+  const led = await backend.ledger(timeoutMs === undefined ? undefined : { timeoutMs });
+  applyWatchHydrate(ticket, led);
 }
 
 /** ⚠️ 返回**副本**:直接交出内部数组的话,调用方一个 `sort()` / `push()` 就改了缓存而没写台账 */

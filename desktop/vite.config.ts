@@ -6,7 +6,9 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, type ProxyOptions } from "vite";
 import { apiTokenPath } from "./vite-token";
 import { lanLoginMiddlewares } from "./lan-auth";
+import { createLanOriginGuard } from "./lan-origin-guard";
 import { remoteAccessMiddlewares } from "./remote-access";
+import { APP_CSP, DEV_CSP, applySecurityHeaders } from "./security-headers.ts";
 import { API_PORT, UI_PORT } from "./src/verticals/finance/lib/brand";
 import { basePathFromEnv } from "../orchestrator/src/base_path.ts";
 
@@ -79,7 +81,7 @@ const apiProxy: Record<string, ProxyOptions> = {
           ? "本机服务没有启动或已经关闭。请按页面提示重新启动。"
           : `代理失败:${err.message}`;
         if ("writeHead" in res && !res.headersSent) {
-          res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+          res.writeHead(502, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
           res.end(JSON.stringify({ error: "api_unreachable", message: msg }));
         }
       });
@@ -88,7 +90,30 @@ const apiProxy: Record<string, ProxyOptions> = {
 };
 
 export default defineConfig({
-  plugins: [react(), {
+  plugins: [{
+    name: "vra-security-headers",
+    // 放在最前面:静态资源、鉴权拒绝页、代理错误响应都先带上安全头。
+    // dev 用放宽的 DEV_CSP(Vite HMR 需要),preview 用与生产静态服务一致的严格 APP_CSP。
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        applySecurityHeaders(req, res, process.env, DEV_CSP);
+        next();
+      });
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use((req, res, next) => {
+        applySecurityHeaders(req, res, process.env, APP_CSP);
+        next();
+      });
+    },
+    // index.html 里用根绝对路径引用 public/theme-init.js;子路径部署(VRA_BASE_PATH=/a/)时补上 base。
+    transformIndexHtml: {
+      order: "post",
+      handler(html) {
+        return html.replace(/(<script\b[^>]*\bsrc=)"\/theme-init\.js"/, `$1"${basePath}theme-init.js"`);
+      },
+    },
+  }, react(), {
     name: "vra-remote-access",
     // 直接在钩子里 use 的中间件排在 Vite 自己的静态文件与代理之前：没过口令什么都拿不到。
     configurePreviewServer(server) { for (const m of remoteGate) server.middlewares.use(m); },
@@ -99,38 +124,7 @@ export default defineConfig({
       if (!lan) return;
       // 在 Vite 代理（自动附加后端 token）之前拒绝跨站浏览器请求。
       // 不能无条件改 Origin：非安全 HTTP 上浏览器可能不发送 Sec-Fetch-Site。
-      server.middlewares.use((req, res, next) => {
-        const origin = req.headers.origin;
-        const site = req.headers["sec-fetch-site"];
-        // 经 nginx 反代时外面是 https(X-Forwarded-Proto),浏览器 Origin 也是 https;不能按本地 http 比。
-        // 浏览器给了 Fetch Metadata 就按它判(同源 / 直接输入放行,跨站拒),避免 Safari 默认端口写法差异误拒。
-        if (site !== undefined) {
-          if (site !== "same-origin" && site !== "none") {
-            res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
-            res.end(JSON.stringify({ error: "forbidden_origin", message: "请从工作台自身页面发起请求。" }));
-            return;
-          }
-          next();
-          return;
-        }
-        if (origin !== undefined) {
-          const proto = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]?.trim()
-            || (server.config.server.https ? "https" : "http");
-          const key = (u: URL) => `${u.protocol}//${u.hostname.toLowerCase()}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
-          let ok = false;
-          try {
-            const own = new URL(`${proto}://${req.headers.host ?? ""}`);
-            const o = new URL(origin);
-            ok = o.pathname === "/" && !o.search && !o.hash && !o.username && !o.password && key(o) === key(own);
-          } catch { ok = false; }
-          if (!ok) {
-            res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
-            res.end(JSON.stringify({ error: "forbidden_origin", message: "请从工作台自身页面发起请求。" }));
-            return;
-          }
-        }
-        next();
-      });
+      server.middlewares.use(createLanOriginGuard(() => server.config.server.https ? "https" : "http"));
     },
   }],
   // 🔴 `@` 指向**垂类包**而不是 src:上游 UI 里写的是 `@/components`、`@/lib`、`@/data`,

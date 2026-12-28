@@ -11,6 +11,7 @@
  *    抹掉用户本来能看的东西 —— 而且他不会知道刚才那些去哪了。
  * 🔴 **第一次打开可能连存档都没有**（新机器）。那种情况下确实要等，界面要照实说在取，
  *    而不是显示"暂无数据"（那是把"还没取"说成"没有"）。
+ * 🔴 组件卸载 / deps 变化时取消在途的存档与刷新请求；旧请求的结果一律丢弃。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -29,14 +30,25 @@ export interface ArchiveThenRefresh<T> {
   refresh: () => void;
 }
 
+export interface ArchiveThenRefreshOptions {
+  /** 打开/换 deps 后是否自动后台刷新（默认 true；false 时只看存档，用户点刷新再取） */
+  autoRefresh?: boolean;
+  /** 读完存档后延迟多少毫秒再自动刷新（默认 0；避免重页面一打开就立刻全量抓取） */
+  autoRefreshDelayMs?: number;
+}
+
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export function useArchiveThenRefresh<T>(
-  /** `load(false)` = 读存档；`load(true)` = 真取一次 */
-  load: (refresh: boolean) => Promise<T>,
+  /** `load(false)` = 读存档；`load(true)` = 真取一次。`signal` 用于卸载/换 deps 时取消 */
+  load: (refresh: boolean, signal?: AbortSignal) => Promise<T>,
   /** 这些变了就重来一遍（比如换了查询对象、换了栏目） */
   deps: readonly unknown[] = [],
+  options: ArchiveThenRefreshOptions = {},
 ): ArchiveThenRefresh<T> {
+  const autoRefresh = options.autoRefresh ?? true;
+  const autoRefreshDelayMs = Math.max(0, options.autoRefreshDelayMs ?? 0);
+
   const [data, setData] = useState<T | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -48,6 +60,8 @@ export function useArchiveThenRefresh<T>(
   loadRef.current = load;
   // 卸载 / 换 deps 之后到达的结果一律丢弃：否则会写进已经不属于它的那一屏
   const runRef = useRef(0);
+  const ctlRef = useRef<AbortController | null>(null);
+  const delayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /**
    * 谁占着刷新。
    * 🔴 存的是 **run 号**不是布尔:布尔会让"切到新查询"被上一次的在途请求锁死 ——
@@ -57,18 +71,18 @@ export function useArchiveThenRefresh<T>(
    */
   const busyRun = useRef<number | null>(null);
 
-  const doRefresh = useCallback(async (run: number) => {
-    if (busyRun.current === run) return;   // 只拦同一 run 的重入(狂点刷新)
+  const doRefresh = useCallback(async (run: number, signal: AbortSignal) => {
+    if (busyRun.current === run || signal.aborted) return;   // 只拦同一 run 的重入(狂点刷新)
     busyRun.current = run;
     setRefreshing(true);
     try {
-      const fresh = await loadRef.current(true);
-      if (runRef.current !== run) return;
+      const fresh = await loadRef.current(true, signal);
+      if (runRef.current !== run || signal.aborted) return;
       setData(fresh);
       setErr(null);
       setStaleNote(null);
     } catch (e) {
-      if (runRef.current !== run) return;
+      if (runRef.current !== run || signal.aborted) return;
       // 🔴 有存档就**留着**，只把失败说出来；一个字都没有时才算真错
       setData((prev) => {
         if (prev === null) setErr(msg(e));
@@ -78,7 +92,7 @@ export function useArchiveThenRefresh<T>(
     } finally {
       // 只放**自己**那把锁:新 run 已经接管时别把它的锁一起清了
       if (busyRun.current === run) busyRun.current = null;
-      if (runRef.current === run) {
+      if (runRef.current === run && !signal.aborted) {
         setRefreshing(false);
         setLoading(false);
       }
@@ -87,26 +101,65 @@ export function useArchiveThenRefresh<T>(
 
   useEffect(() => {
     const run = ++runRef.current;
+    const ctl = new AbortController();
+    ctlRef.current = ctl;
+    busyRun.current = null;
     setLoading(true);
     setErr(null);
     setStaleNote(null);
+    setRefreshing(false);
     setData(null);
     void (async () => {
       try {
-        const archived = await loadRef.current(false);
-        if (runRef.current !== run) return;
+        const archived = await loadRef.current(false, ctl.signal);
+        if (runRef.current !== run || ctl.signal.aborted) return;
         setData(archived);
         setLoading(false); // 存档已经能看了，剩下的在后台刷
-      } catch {
+      } catch (e) {
         // 没有存档（新机器 / 上游从没成功过）：继续走下面那次真取，界面保持"正在取"
-        if (runRef.current !== run) return;
+        if (runRef.current !== run || ctl.signal.aborted) return;
+        if (!autoRefresh) {
+          setErr(msg(e));
+          setLoading(false);
+          return;
+        }
       }
-      await doRefresh(run);
+      if (runRef.current !== run || ctl.signal.aborted) return;
+      if (!autoRefresh) {
+        setLoading(false);
+        return;
+      }
+      const kick = () => {
+        if (runRef.current === run && !ctl.signal.aborted) void doRefresh(run, ctl.signal);
+      };
+      // 首次自动刷新可延迟：严格模式下双挂、或用户只是扫一眼存档时，不必立刻全量抓取
+      if (autoRefreshDelayMs > 0) delayTimerRef.current = setTimeout(kick, autoRefreshDelayMs);
+      else void doRefresh(run, ctl.signal);
     })();
+    return () => {
+      if (delayTimerRef.current !== null) {
+        clearTimeout(delayTimerRef.current);
+        delayTimerRef.current = null;
+      }
+      if (ctlRef.current === ctl) ctlRef.current = null;
+      ctl.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 
-  const refresh = useCallback(() => void doRefresh(runRef.current), [doRefresh]);
+  const refresh = useCallback(() => {
+    const run = runRef.current;
+    if (delayTimerRef.current !== null) {
+      clearTimeout(delayTimerRef.current);
+      delayTimerRef.current = null;
+    }
+    let ctl = ctlRef.current;
+    if (!ctl || ctl.signal.aborted) {
+      ctl = new AbortController();
+      ctlRef.current = ctl;
+    }
+    void doRefresh(run, ctl.signal);
+  }, [doRefresh]);
 
   return { data, err, loading, refreshing, staleNote, refresh };
 }

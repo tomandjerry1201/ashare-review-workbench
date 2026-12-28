@@ -12,6 +12,9 @@
  *    随请求发给本机后端、用完即弃(见 llmStore.ts 与「接入 AI」页)。
  */
 import { readAiRuntime, type ExecutionMode, type LlmConfig } from "./llmStore.ts";
+import {
+  REQUEST_TIMEOUT_MS, inFlightRequests, linkAbortSignal, timeoutText,
+} from "./request.ts";
 import { apiUrl } from "./base.ts";
 import { aiSourceName } from "./aiConnection.ts";
 import type { ImportResult } from "./importPositions.ts";
@@ -187,6 +190,10 @@ export interface FetchResult {
   duration_ms: number;
   cached: boolean;
   fetched_at: string;
+  /** true = 本次上游失败/超时/熔断，返回的是过期旧快照；界面要显示旧快照标记与原因 */
+  stale?: boolean;
+  /** 为什么用了旧快照（上游错误摘要，已脱敏） */
+  stale_reason?: string;
 }
 
 export type GuidedToolReply =
@@ -212,48 +219,82 @@ function requestRuntime(llm?: unknown): { llm: unknown; executionMode: Execution
   return { llm: r.config.source, executionMode: "agent" };
 }
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const agentPath = isAgentPath(path);
-  let res: Response;
-  try {
-    res = await fetch(apiUrl(path), {
-      ...init,
-      headers: {
-        Accept: "application/json",
-        ...(init?.body ? { "Content-Type": "application/json" } : {}),
-        ...init?.headers,
-      },
-    });
-  } catch (e) {
-    // 用户取消/切换模式不是连接故障，保留 AbortError 给界面识别。
-    init?.signal?.throwIfAborted();
-    // fetch 只在网络层失败时抛。这里不能静默成空数据,否则页面把"连不上"渲染成"没有数据"
-    if (agentPath) {
-      throw new ApiError("当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。", 0, "network");
-    }
-    throw new ApiError(`连接不到编排器 API:${e instanceof Error ? e.message : String(e)}`, 0, "network");
-  }
-  const text = await res.text();
-  let body: unknown = null;
-  try {
-    body = text ? JSON.parse(text) : null;
-  } catch {
-    // 代理错误页是 HTML,直接 res.json() 会炸在 "Unexpected token <",把真正原因埋掉
-    if (agentPath) {
-      throw new ApiError("当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。", res.status, "bad_response");
-    }
-    throw new ApiError(`返回不是 JSON:${text.slice(0, 120)}`, res.status, "bad_response");
-  }
-  if (!res.ok) {
-    const b = body as { error?: string; message?: string } | null;
-    const code = b?.error ?? String(res.status);
-    const raw = b?.message ?? b?.error ?? `HTTP ${res.status}`;
-    const message = agentPath ? friendlyAgentError(new ApiError(raw, res.status, code)) : raw;
-    throw new ApiError(message, res.status, code === "turn_failed" && AGENT_AUTH_ERROR.test(raw) ? "agent_not_ready" : code);
-  }
-  return body as T;
+interface CallOptions {
+  /** 覆盖默认超时（毫秒）；不同请求类型在下方方法里显式传入 */
+  timeoutMs?: number;
+  /** true = 只读幂等请求与同 key 在途请求共享一个 Promise（写请求/刷新请求不合并） */
+  dedupe?: boolean;
 }
 
+function timeoutError(agentPath: boolean, timeoutMs: number): ApiError {
+  if (agentPath) return new ApiError("当前 AI 请求超时，请到「接入 AI」检查后重试。", 0, "timeout");
+  return new ApiError(`请求超时（${timeoutText(timeoutMs)}），请重试`, 0, "timeout");
+}
+
+async function rawCall<T>(path: string, init: RequestInit | undefined, timeoutMs: number): Promise<T> {
+  const agentPath = isAgentPath(path);
+  if (init?.signal?.aborted) init.signal.throwIfAborted();
+  const linked = linkAbortSignal(init?.signal ?? undefined, timeoutMs);
+  try {
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetch(apiUrl(path), {
+        ...init,
+        signal: linked.signal,
+        headers: {
+          Accept: "application/json",
+          ...(init?.body ? { "Content-Type": "application/json" } : {}),
+          ...init?.headers,
+        },
+      });
+      text = await res.text();
+    } catch (e) {
+      // 用户取消/切换模式不是连接故障，保留 AbortError 给界面识别。
+      if (init?.signal?.aborted) init.signal.throwIfAborted();
+      if (linked.didTimeout()) throw timeoutError(agentPath, timeoutMs);
+      // fetch 只在网络层失败时抛。这里不能静默成空数据,否则页面把"连不上"渲染成"没有数据"
+      if (agentPath) {
+        throw new ApiError("当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。", 0, "network");
+      }
+      throw new ApiError(`连接不到编排器 API:${e instanceof Error ? e.message : String(e)}`, 0, "network");
+    }
+    let body: unknown = null;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      // 代理错误页是 HTML,直接 res.json() 会炸在 "Unexpected token <",把真正原因埋掉
+      if (agentPath) {
+        throw new ApiError("当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。", res.status, "bad_response");
+      }
+      throw new ApiError(`返回不是 JSON:${text.slice(0, 120)}`, res.status, "bad_response");
+    }
+    if (!res.ok) {
+      const b = body as { error?: string; message?: string } | null;
+      const code = b?.error ?? String(res.status);
+      const raw = b?.message ?? b?.error ?? `HTTP ${res.status}`;
+      const message = agentPath ? friendlyAgentError(new ApiError(raw, res.status, code)) : raw;
+      throw new ApiError(message, res.status, code === "turn_failed" && AGENT_AUTH_ERROR.test(raw) ? "agent_not_ready" : code);
+    }
+    return body as T;
+  } finally {
+    linked.cleanup();
+  }
+}
+
+async function call<T>(path: string, init?: RequestInit, opts: CallOptions = {}): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase();
+  const timeoutMs =
+    opts.timeoutMs ?? (isAgentPath(path) ? REQUEST_TIMEOUT_MS.ai : REQUEST_TIMEOUT_MS.default);
+  const run = () => rawCall<T>(path, init, timeoutMs);
+  // 只读幂等请求的在途去重：默认 GET；POST 只读端点(/fetch /page)显式传 dedupe。
+  // 写请求、刷新请求不合并；带 signal 的调用不共享，避免一个调用方取消时误伤别的调用方。
+  const isRefresh = /[?&]refresh=1(?:&|$)/.test(path);
+  const dedupe = (opts.dedupe ?? (method === "GET" && !isRefresh)) && !init?.signal;
+  if (!dedupe) return run();
+  const key = `${method} ${path}\n${typeof init?.body === "string" ? init.body : ""}`;
+  return inFlightRequests.run(key, run);
+}
 async function ensureSelectedLocalAgentReady(llm: unknown, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   if (!llm || typeof llm !== "object" || Array.isArray(llm)) return;
@@ -291,7 +332,8 @@ export const backend = {
   importPositions: (files: { name: string; content_base64: string }[], signal?: AbortSignal) => {
     const runtime = requestRuntime();
     return call<ImportResult>("/import", { method: "POST", signal,
-      body: JSON.stringify({ kind: "position", files, llm: runtime.llm, executionMode: runtime.executionMode }) });
+      body: JSON.stringify({ kind: "position", files, llm: runtime.llm, executionMode: runtime.executionMode }) },
+      { timeoutMs: REQUEST_TIMEOUT_MS.upload });
   },
   health: () => call<{ ok: boolean; version: string }>("/health"),
   product: () => call<ProductInfo>("/product"),
@@ -334,7 +376,7 @@ export const backend = {
   reportUpload: (name: string, content: string) => call<{
     id: string; name: string; size: number; ext: string; ts: number; uploaded_at: string;
     chars: number; pages: number | null; truncated: boolean; symbols: string[];
-  }>("/reports", { method: "POST", body: JSON.stringify({ name, content }) }),
+  }>("/reports", { method: "POST", body: JSON.stringify({ name, content }) }, { timeoutMs: REQUEST_TIMEOUT_MS.upload }),
   reportDelete: (id: string) => call<{ removed: boolean }>(`/reports/${encodeURIComponent(id)}/delete`, {
     method: "POST", body: JSON.stringify({ id }),
   }),
@@ -355,7 +397,7 @@ export const backend = {
       method: "POST",
       body: JSON.stringify({ task, execute: true, expectedRouteFingerprint, executionMode: runtime.executionMode, llm: runtime.llm }),
       signal,
-    });
+    }, { timeoutMs: REQUEST_TIMEOUT_MS.longTask });
   },
 
   resumeTask: (runId: string, routeFingerprint: string, signal?: AbortSignal) =>
@@ -367,24 +409,22 @@ export const backend = {
    * 取一个端点。**默认读上次的快照**(见 service.fetchEndpoint):
    * 打开页面不重跑上游,真取数只发生在用户点刷新时。
    */
-  fetch: (endpoint: string, opts: { symbol?: string; args?: Record<string, unknown>; refresh?: boolean } = {}) =>
+  fetch: (endpoint: string, opts: {
+    symbol?: string; args?: Record<string, unknown>; refresh?: boolean; signal?: AbortSignal; timeoutMs?: number;
+  } = {}) =>
     call<FetchResult>("/fetch", {
       method: "POST",
+      signal: opts.signal,
       body: JSON.stringify({
         endpoint,
         ...(opts.symbol ? { symbol: opts.symbol } : {}),
         ...(opts.args ? { args: opts.args } : {}),
         ...(opts.refresh ? { refresh: true } : {}),
       }),
-    }),
+    }, { dedupe: !opts.refresh, timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS.fetch }),
 
-  ledger: () =>
-    call<{
-      kinds: Record<string, { label: string; properties: Record<string, unknown>; required: string[] }>;
-      labels: { fields: Record<string, string>; enums: Record<string, string> };
-      records: Record<string, LedgerRecord[]>;
-      issues: Record<string, { id: string; why: string }[]>;
-    }>("/ledger"),
+  ledger: (opts: { signal?: AbortSignal; timeoutMs?: number } = {}) =>
+    call<LedgerData>("/ledger", { signal: opts.signal }, { timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS.default }),
   ledgerSave: (kind: string, record: Record<string, unknown>) =>
     call<LedgerRecord>(`/ledger/${encodeURIComponent(kind)}`, { method: "POST", body: JSON.stringify(record) }),
   ledgerDelete: (kind: string, id: string) =>
@@ -401,7 +441,8 @@ export const backend = {
     call<HeadCheck>("/audit/check-head", { method: "POST", body: JSON.stringify({ head }) }),
 
   /** 定时提醒:设置、任务、收件箱一次取全(机器人地址已打码) */
-  notify: () => call<NotifyOverview>("/notify"),
+  notify: (opts: { signal?: AbortSignal; timeoutMs?: number } = {}) =>
+    call<NotifyOverview>("/notify", { signal: opts.signal }, { timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS.poll }),
   /** 写操作:settings / webhooks/add|update|remove / jobs/run / inbox/read|clear,都回新的全貌 */
   notifyAction: (action: string, body: Record<string, unknown>) =>
     call<NotifyOverview>(`/notify/${action}`, { method: "POST", body: JSON.stringify(body) }),
@@ -432,7 +473,7 @@ export const backend = {
     const qs = new URLSearchParams({ date: query.date });
     if (query.days !== undefined) qs.set("days", String(query.days));
     if (query.refresh) qs.set("refresh", "1");
-    return call<T>(`/view/${id}?${qs}`, { signal });
+    return call<T>(`/view/${id}?${qs}`, { signal }, { dedupe: !query.refresh, timeoutMs: REQUEST_TIMEOUT_MS.fetch });
   },
   /** 明日验证:整晚的条件一起替换(没变的条目不重写) */
   shortlineVerifySave: (date: string, items: { metric: string; direction: string; reason: string }[]) =>
@@ -453,7 +494,8 @@ export const backend = {
    * 下一次隔多久听后端回的 `poll_ms`。类型见 shortline/watchTypes.ts。
    */
   shortlineWatchPoll: <T>(signal?: AbortSignal) =>
-    call<T>("/view/shortline_watch", { method: "POST", signal, body: JSON.stringify({ action: "poll" }) }),
+    call<T>("/view/shortline_watch", { method: "POST", signal, body: JSON.stringify({ action: "poll" }) },
+      { timeoutMs: REQUEST_TIMEOUT_MS.poll }),
   /** 盯盘 · 竞价与盘中路径:某天的时点快照、09:25 竞价、昨晚验证条件的盘中读数(不给日期 = 今天) */
   shortlineIntraday: <T>(date: string | null, signal?: AbortSignal) =>
     call<T>(`/view/shortline_intraday${date ? `?date=${encodeURIComponent(date)}` : ""}`, { signal }),
@@ -471,15 +513,18 @@ export const backend = {
     call<{ result: unknown; view: JournalView }>("/view/journal", { method: "POST", body: JSON.stringify(body) }),
   journalExtra: <T>(id: "journal_excursion" | "journal_attribution" | "journal_env", signal?: AbortSignal) => call<T>(`/view/${id}`, { signal }),
 
-  reviewTiers: (opts: { date: string; refresh?: boolean }) =>
-    call<ReviewTiersResult>(`/view/review_tiers?date=${encodeURIComponent(opts.date)}${opts.refresh ? "&refresh=1" : ""}`),
+  reviewTiers: (opts: { date: string; refresh?: boolean; signal?: AbortSignal; timeoutMs?: number }) =>
+    call<ReviewTiersResult>(`/view/review_tiers?date=${encodeURIComponent(opts.date)}${opts.refresh ? "&refresh=1" : ""}`,
+      { signal: opts.signal }, { dedupe: !opts.refresh, timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS.fetch }),
   /** 财报前瞻与复盘:A 股 6 位代码 / 港股 / 美股代码;refresh=true 全部重取 */
   earningsBrief: (opts: { symbol: string; refresh?: boolean }) =>
     call<EarningsBriefResult>(`/view/earnings_brief?symbol=${encodeURIComponent(opts.symbol)}${opts.refresh ? "&refresh=1" : ""}`),
   /** 研究分享卡:报告通过最终校验后才有;只含事实原值、数量、缺口 */
   shareCard: (runId: string) => call<ShareCardResult>(`/view/share_card?run_id=${encodeURIComponent(runId)}`),
   /** 持仓:交易流水按成本法重放的结果 + 还没迁移的旧持有记录(行情由 api.ts 另取) */
-  holdings: (method: CostMethod) => call<HoldingsView>(`/view/holdings?method=${encodeURIComponent(method)}`),
+  holdings: (method: CostMethod, opts: { signal?: AbortSignal; timeoutMs?: number } = {}) =>
+    call<HoldingsView>(`/view/holdings?method=${encodeURIComponent(method)}`,
+      { signal: opts.signal }, { timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS.default }),
   /** 持仓写动作:migrate = 旧持有记录转成期初流水;adopt / discard = 用户处理冲突的那条。都先备份 */
   holdingsAct: (body: { action: "migrate" | "adopt" | "discard"; id?: string; method: CostMethod }) =>
     call<{ result: MigrationResult; view: HoldingsView }>("/view/holdings", { method: "POST", body: JSON.stringify(body) }),
@@ -488,9 +533,11 @@ export const backend = {
     call<{ preview: ImportPreviewRow[]; existing_issues?: TradeIssue[] }>("/view/holdings", { method: "POST", body: JSON.stringify({ action: "import_preview", rows, selected }), signal }),
   /** 把这些行一次写进台账:要么全写、要么全不写;先备份 */
   holdingsImport: (rows: Record<string, unknown>[], method: CostMethod) =>
-    call<{ imported: { backup: string; imported: number; ids: string[] }; view: HoldingsView }>("/view/holdings", { method: "POST", body: JSON.stringify({ action: "import", rows, method }) }),
+    call<{ imported: { backup: string; imported: number; ids: string[] }; view: HoldingsView }>("/view/holdings", { method: "POST", body: JSON.stringify({ action: "import", rows, method }) },
+      { timeoutMs: REQUEST_TIMEOUT_MS.upload }),
   /** 收益率:服务端读台账流水、取历史日线逐日估值(慢,持仓多时十几秒);结果交给 perfView.parsePerf */
-  holdingsPerf: (signal?: AbortSignal) => call<unknown>("/view/holdings_perf", { signal }),
+  holdingsPerf: (signal?: AbortSignal) => call<unknown>("/view/holdings_perf", { signal },
+    { timeoutMs: REQUEST_TIMEOUT_MS.fetch }),
 
   /** 从旧版导入:旧版默认的数据目录和它在不在 */
   vaImportInfo: (signal?: AbortSignal) => call<VaImportInfo>("/view/va_import", { signal }),
@@ -499,7 +546,8 @@ export const backend = {
     call<VaImportPreview>("/view/va_import", { method: "POST", signal, body: JSON.stringify({ action: "preview", dir }) }),
   /** 导入:先备份涉及的台账文件再写;已经导过的跳过 */
   vaImportRun: (dir: string) =>
-    call<VaImportResult>("/view/va_import", { method: "POST", body: JSON.stringify({ action: "import", dir }) }),
+    call<VaImportResult>("/view/va_import", { method: "POST", body: JSON.stringify({ action: "import", dir }) },
+      { timeoutMs: REQUEST_TIMEOUT_MS.upload }),
 
   /**
    * 一轮对话。
@@ -574,7 +622,7 @@ export const backend = {
         method: "POST",
         body: JSON.stringify({ input: body, executionMode: runtime.executionMode, llm: runtime.llm }),
         signal,
-      });
+      }, { timeoutMs: REQUEST_TIMEOUT_MS.ai });
     } catch (e) {
       // 这个工具确实要 AI：报本机配置的具体原因（读不懂 / 读不了），而不是笼统的「请先接入」
       if (direct && ai !== "none" && e instanceof ApiError && e.code === "agent_required") requestRuntime();
@@ -619,16 +667,20 @@ export const backend = {
    * `mode`:这一屏的看法(页面声明过的才收,见后端 pageContext.modes)。每日复盘的 `live` = 盘中看今天(进行中);
    * 不给 = 后端默认(盘中看上一个交易日)。盘前 / 休市 / 收盘后给 live 也不起作用 —— 是否生效看回来的 `context.live`。
    */
-  page: (query: string, opts: { symbol?: string; refresh?: boolean; mode?: "live"; blockArgs?: Record<string, Record<string, unknown>> } = {}) =>
+  page: (query: string, opts: {
+    symbol?: string; refresh?: boolean; mode?: "live"; blockArgs?: Record<string, Record<string, unknown>>;
+    signal?: AbortSignal; timeoutMs?: number;
+  } = {}) =>
     call<PageResult>(`/page/${encodeURIComponent(query)}`, {
       method: "POST",
+      signal: opts.signal,
       body: JSON.stringify({
         ...(opts.symbol ? { symbol: opts.symbol } : {}),
         ...(opts.refresh ? { refresh: true } : {}),
         ...(opts.mode ? { mode: opts.mode } : {}),
         ...(opts.blockArgs ? { blockArgs: opts.blockArgs } : {}),
       }),
-    }),
+    }, { dedupe: !opts.refresh, timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS.page }),
 
   /**
    * 发起一次**六阶段个股研究**（公司画像 → 财务 → 一致预期 → 估值 → 风险 → 成稿）。
@@ -683,6 +735,14 @@ export interface LedgerRecord {
   created_at: string;
   updated_at: string;
   [field: string]: unknown;
+}
+
+/** `/ledger` 的完整返回：研究记录、自选等所有台账种类一次取全 */
+export interface LedgerData {
+  kinds: Record<string, { label: string; properties: Record<string, unknown>; required: string[] }>;
+  labels: { fields: Record<string, string>; enums: Record<string, string> };
+  records: Record<string, LedgerRecord[]>;
+  issues: Record<string, { id: string; why: string }[]>;
 }
 
 /** 模板自己声明的实测状态:verified = 实测可用 / unsupported = 实测不可用 / untested = 没测过 */
@@ -817,6 +877,10 @@ export interface PageBlock {
   status: "ok" | "partial" | "failed" | "missing";
   fetched_at: string | null;
   cached?: boolean;
+  /** true = 本次上游失败/超时/熔断，展示的是过期旧快照；界面要显式标出 */
+  stale?: boolean;
+  /** 为什么用了旧快照（上游失败摘要） */
+  stale_reason?: string;
   envelope: { status?: string; evidence?: unknown[]; extra?: Record<string, unknown>; degraded?: string } & Record<string, unknown>;
   /** 主源取数直接抛错(missing)时的原因 */
   error?: string;
@@ -851,6 +915,12 @@ export interface PageContext {
    * 为假时(盘中看上一个交易日)那几块是**今天此刻**的快照,要在界面上标出来。
    */
   realtime_matches_review_day?: boolean;
+  /** 上下文降级/失败时的明确原因 */
+  context_error?: string;
+  /** true = 业务日是按本地缓存/本地日历 + 北京时间推算的 */
+  context_partial?: boolean;
+  /** 上下文完全不可用时的错误说明 */
+  error?: string;
 }
 
 export interface PageResult {
@@ -859,6 +929,9 @@ export interface PageResult {
   intent: string;
   context: PageContext;
   blocks: PageBlock[];
+  /** 上下文探针/本地回退失败或降级时的原因（与 context.context_error 同步） */
+  context_error?: string;
+  context_partial?: boolean;
   oldest_fetched_at: string | null;
   /** 这一屏里的数据来自不同业务日 —— 要在界面上说出来，不能让用户以为是同一天的 */
   mixed_ages: boolean;

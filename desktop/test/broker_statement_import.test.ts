@@ -7,6 +7,7 @@ import { createElement } from "react";
 import test from "node:test";
 
 import { backend } from "../src/verticals/finance/lib/backend.ts";
+import type { PortfolioData } from "../src/verticals/finance/lib/api.ts";
 import type { HoldingsView, ImportPreviewRow, TradeIssue } from "../src/verticals/finance/lib/holdings.ts";
 import {
   parseBrokerStatementFiles,
@@ -556,4 +557,122 @@ test("挂在持仓页「记一笔 / 导入」面板内;个人交易不交给 AI�
   const src = fs.readFileSync(new URL("../src/verticals/finance/components/BrokerStatementImport.tsx", import.meta.url), "utf8");
   // 「绝不能出现」类规则:不接 AI 页面/对话、不写本地存储、不打日志、不自己发网络请求、不调用截图转写
   assert.doesNotMatch(src, /useAiPage|api\.chat|importPositions|localStorage|sessionStorage|console\.|XMLHttpRequest|WebSocket|\bfetch\(/);
+});
+
+/* ------------------------------------------------------------------ */
+/* 6. 入口可发现 / 深链 / 跨分片前缀 / 记录页链接                        */
+/* ------------------------------------------------------------------ */
+
+const emptyPortfolio = (patch: Partial<PortfolioData> = {}) =>
+  ({
+    method: "average", method_label: "移动加权平均",
+    methods: [{ id: "fifo", label: "先进先出" }, { id: "average", label: "移动加权平均" }],
+    holdings: [], totals: [], realized_totals: [], cny: null,
+    trades: [], issues: [], closed: [], legacy: [], migration: null, migration_error: null,
+    unquoted: [], legacy_closed: [], legacy_closed_invalid: 0, legacy_realized_totals: [],
+    updated: "2026-12-24T00:00:00Z", last_refresh: null,
+    ...patch,
+  }) as unknown as PortfolioData;
+
+const existingTrade = {
+  id: "t1", symbol: "000001", name: "合成甲", account: "世纪证券", type: "buy", date: "2026-03-04",
+  shares: 100, price: 12.345, fee: 5.2, amount: null, ratio: null, note: "", migrated_from: "",
+  created_at: "2026-03-04T00:00:00Z",
+};
+
+test("持仓页:有流水时首屏仍可见「导入交割单」入口;深链/展开后能直接看到交割单文件选择", async () => {
+  await withRenderer(async (r) => {
+    const { Portfolio } = await r.load("/src/verticals/finance/pages/Portfolio.tsx");
+    const { MemoryRouter } = await r.load("react-router-dom");
+    const { AiPageProvider } = await r.load("/src/core/ai/pageContext.tsx");
+    const page = (props: Record<string, unknown>) => () =>
+      createElement(AiPageProvider, null, createElement(MemoryRouter, null, createElement(Portfolio, props as never)));
+    const data = emptyPortfolio({ trades: [existingTrade] });
+
+    // 有流水:录入面板默认收起,但页头「导入交割单」入口仍在首屏,交割单卡片初始隐藏
+    const closed = r.html(page({ initialData: data }), {});
+    const closedText = textOf(closed);
+    assert.match(closedText, /导入交割单/);
+    assert.match(closed, /aria-controls="broker-import-entry"/);
+    assert.match(closed, /<div id="broker-import-entry" hidden=""/);
+    assert.match(closed, /世纪证券交割单导入/);
+
+    // 深链/点击展开后:卡片不隐藏,文件选择框可直接看到
+    const opened = r.html(page({ initialData: data, openImport: true }), {});
+    assert.doesNotMatch(opened, /<div id="broker-import-entry" hidden=""/);
+    assert.match(opened, /<div id="broker-import-entry">/);
+    assert.match(opened, /aria-label="选择世纪证券交割单文件"/);
+    assert.match(opened, /type="file"/);
+    assert.match(textOf(opened), /费用与清算金额不符的行会拦下/);
+    assert.match(textOf(opened), /银证转账、回购、利息、指定交易不进入交易流水/);
+  });
+});
+
+test("MyStocks:?tab=hold&import=1 和 #import 深链直接进持仓页并展开交割单导入", async () => {
+  await withRenderer(async (r) => {
+    const { MyStocks } = await r.load("/src/verticals/finance/pages/MyStocks.tsx");
+    const { MemoryRouter } = await r.load("react-router-dom");
+    const { AiPageProvider } = await r.load("/src/core/ai/pageContext.tsx");
+    for (const entry of ["/my-stocks?tab=hold&import=1", "/my-stocks#import"]) {
+      const html = r.html(
+        () => createElement(AiPageProvider, null, createElement(MemoryRouter, { initialEntries: [entry] }, createElement(MyStocks))),
+        {},
+      );
+      const t = textOf(html);
+      assert.match(t, /我的持仓/, entry);
+      assert.match(t, /世纪证券交割单导入/, entry);
+      assert.doesNotMatch(html, /<div id="broker-import-entry" hidden=""/, entry);
+    }
+  });
+});
+
+test("交易日志空态/入口:有「从交割单导入」链接指向 /my-stocks?tab=hold&import=1", async () => {
+  const fs = await import("node:fs");
+  const VIEW = JSON.parse(fs.readFileSync(new URL("./fixtures/journal-view.json", import.meta.url), "utf8")) as Record<string, unknown>;
+  await withRenderer(async (r) => {
+    const { RecordsTab } = await r.load("/src/verticals/finance/journal/RecordsTab.tsx");
+    const { MemoryRouter } = await r.load("react-router-dom");
+    const empty = { ...VIEW, rows: [], episodes: [] };
+    const env = { state: "done", data: { available: false, reason: "测试", gaps: [] } };
+    const html = r.html(
+      () => createElement(MemoryRouter, null, createElement(RecordsTab, { v: empty as never, env: env as never, hide: false, act: async () => undefined })),
+      {},
+    );
+    const t = textOf(html);
+    assert.match(t, /从交割单导入/);
+    assert.match(html, /href="\/my-stocks\?tab=hold&amp;import=1"/);
+    // 原有「从旧版导入」提示仍在
+    assert.match(t, /用过旧版 Vibe AStock/);
+  });
+});
+
+test("跨分片前缀:只带已选前片同代码买卖;默认成本法无前缀时保持旧预览请求数组", async () => {
+  await withRenderer(async (r) => {
+    const { brokerPriorPayload, brokerPreviewPayload } = await r.load("/src/verticals/finance/components/BrokerStatementImport.tsx");
+    const rec = (symbol: string, type: "buy" | "sell" | "dividend", date: string, shares?: number): BrokerTradeRecord => ({
+      symbol, type, date, ...(shares !== undefined ? { shares } : {}),
+      name: "合成甲", fee: 5, account: "世纪证券", broker: "世纪证券",
+      source_ref: `sjzq1:${symbol}${date}`, fee_detail: FEE_DETAIL,
+    });
+    const records = [
+      rec("000001", "buy", "2026-03-04", 100),
+      rec("600123", "sell", "2026-03-05", 200),
+      rec("000001", "dividend", "2026-03-06"),
+      rec("000001", "buy", "2026-03-07", 300),
+    ];
+    const selected = [true, true, true, false];
+    assert.deepEqual(brokerPriorPayload(records, selected, 2, new Set(["000001"])), ["000001|2026-03-04|b|100"]);
+    assert.deepEqual(brokerPriorPayload(records, selected, 3), ["000001|2026-03-04|b|100", "600123|2026-03-05|s|200"]);
+    assert.deepEqual(brokerPriorPayload(records, selected, 0), []);
+
+    assert.deepEqual(brokerPreviewPayload([true, false], "average", []), [true, false]);
+    assert.deepEqual(
+      brokerPreviewPayload([true], "fifo", []),
+      { selected: [true], method: "fifo", prior: [] },
+    );
+    assert.deepEqual(
+      brokerPreviewPayload(undefined, "average", ["000001|2026-03-04|b|100"]),
+      { selected: undefined, method: "average", prior: ["000001|2026-03-04|b|100"] },
+    );
+  });
 });

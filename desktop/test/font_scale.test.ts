@@ -24,7 +24,9 @@ test("顶栏字体按钮：显示当前档位，菜单列出四档并标出当�
     const { FontScaleMenu, FontScaleOptions } = await r.load("/src/verticals/finance/components/ui/FontScaleMenu.tsx");
     const menu = r.html(FontScaleMenu, {});
     assert.match(menu, /aria-label="字体大小：标准（100%）"/);
-    assert.match(menu, /aria-haspopup="menu"/);
+    assert.match(menu, /aria-expanded="false"/);
+    assert.match(menu, /aria-controls="[^"]+"/);
+    assert.doesNotMatch(menu, /aria-haspopup="menu"|role="menu"/);
     assert.match(menu, /title="调整界面字体大小"/);
 
     const html = r.html(FontScaleOptions, { value: "xlarge", onPick: () => {} });

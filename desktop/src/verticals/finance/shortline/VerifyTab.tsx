@@ -147,8 +147,8 @@ export function PlanEditor({ r, onSaved }: { r: VerifyResult; onSaved: () => voi
                 <input aria-label={`第 ${i + 1} 条的理由`} value={it.reason} maxLength={REASON_MAX} placeholder="为什么(可选)"
                   onChange={(e) => put(i, { reason: e.target.value })}
                   className="min-w-[12rem] flex-1 rounded border border-border bg-card px-2 py-1 text-[12px]" />
-                <button type="button" aria-label={`删掉第 ${i + 1} 条`} onClick={() => setItems(items.filter((_, j) => j !== i))}
-                  className="rounded p-1 text-muted-foreground/60 hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
+                <button type="button" aria-label={`删掉第 ${i + 1} 条`} title={`删掉第 ${i + 1} 条`} onClick={() => setItems(items.filter((_, j) => j !== i))}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
               </div>
               {m && (
                 <p className="mt-1 text-[11px] text-muted-foreground">

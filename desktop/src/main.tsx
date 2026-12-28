@@ -4,8 +4,7 @@ import { RouterProvider } from "react-router-dom";
 
 import "./index.css";
 import { router } from "./verticals/finance/router";
-import { hydrateNotes } from "./verticals/finance/lib/notes";
-import { hydrateWatch } from "./verticals/finance/lib/watchlist";
+import { hydrateCaches } from "./verticals/finance/lib/hydration";
 import { initFontScale } from "./verticals/finance/lib/fontScale";
 import { PRODUCT_NAME } from "./verticals/finance/lib/brand";
 
@@ -60,7 +59,7 @@ function fatal(message: string, detail: string) {
   root!.append(box);
 }
 
-Promise.all([hydrateNotes(), hydrateWatch()])
+hydrateCaches()
   .then(() => {
     createRoot(root).render(
       <StrictMode>

@@ -93,7 +93,7 @@ function EquityPanel({ eq, hide }: { eq: Equity; hide: boolean }) {
       </div>
       {hide
         ? <p className="mt-3 text-[12px] text-muted-foreground">隐私模式下不画曲线:曲线的高低就是每笔盈亏的大小。</p>
-        : option && <div className="mt-3"><EChart option={option} height={240} /></div>}
+        : option && <div className="mt-3"><EChart option={option} height={240} ariaLabel="交易日志权益曲线" /></div>}
       <p className="mt-3 border-t border-border pt-2.5 text-[12px] tabular-nums">
         <span className="text-muted-foreground">去掉最好 1 笔:</span>
         <b className={tone(eq.net_without_best1)}>{hideIf(hide, moneySigned(eq.net_without_best1))}</b>

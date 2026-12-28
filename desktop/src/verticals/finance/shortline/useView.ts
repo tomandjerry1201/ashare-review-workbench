@@ -6,8 +6,24 @@ import { useEffect, useRef, useState } from "react";
 import { backend, type ShortlineViewId } from "@/lib/backend";
 import { cleanReason } from "./api";
 
-/** `stale`:静默重读没取到,`data` 是上一次取到的内容 */
-export type ViewState<T> = { state: "loading" } | { state: "done"; data: T; stale?: string } | { state: "failed"; why: string };
+/** `stale`:静默重读没取到或后端明确返回旧快照,`data` 是取到的内容 */
+export type ViewState<T> =
+  | { state: "loading" }
+  | { state: "done"; data: T; stale?: string; stale_reason?: string; cached?: boolean; fetched_at?: string | null }
+  | { state: "failed"; why: string };
+
+/** 视图返回里带的缓存/旧快照元数据原样带回，不丢在状态之外 */
+function viewMeta(data: unknown): { stale?: string; stale_reason?: string; cached?: boolean; fetched_at?: string | null } {
+  if (!data || typeof data !== "object") return {};
+  const o = data as Record<string, unknown>;
+  const meta: { stale?: string; stale_reason?: string; cached?: boolean; fetched_at?: string | null } = {};
+  if (typeof o.stale === "string" && o.stale) meta.stale = o.stale;
+  if (typeof o.stale_reason === "string" && o.stale_reason) meta.stale_reason = o.stale_reason;
+  if (o.stale === true) meta.stale = meta.stale_reason ?? "上游返回的是旧快照";
+  if (typeof o.cached === "boolean") meta.cached = o.cached;
+  if (typeof o.fetched_at === "string" || o.fetched_at === null) meta.fetched_at = o.fetched_at as string | null;
+  return meta;
+}
 
 /**
  * 重读失败怎么落。静默重读(保存后重读、AI 复盘写作中每 3 秒一次)已有内容就留着,只另记一句这次没取到:
@@ -33,7 +49,7 @@ export function useShortlineView<T>(id: ShortlineViewId, day: string | null, day
     if (!quiet) setSt({ state: "loading" });
     onBusy?.(true);
     backend.shortlineView<T>(id, { date: day, days, refresh }, ctl.signal)
-      .then((data) => { if (!ctl.signal.aborted) setSt({ state: "done", data }); })
+      .then((data) => { if (!ctl.signal.aborted) setSt({ state: "done", data, ...viewMeta(data) }); })
       .catch((e: unknown) => {
         if (ctl.signal.aborted) return;
         const why = cleanReason(e instanceof Error ? e.message : String(e));

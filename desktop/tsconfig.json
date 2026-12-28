@@ -35,6 +35,10 @@
     "src",
     "vite.config.ts",
     "vite-token.ts",
-    "remote-access.ts"
+    "remote-access.ts",
+    "lan-auth.ts",
+    "lan-origin-guard.ts",
+    "security-headers.ts",
+    "static-server.ts"
   ]
 }

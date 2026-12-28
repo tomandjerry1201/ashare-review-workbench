@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { useArchiveThenRefresh } from "../../../core/data/useArchiveThenRefresh";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StaleBadge as OldSnapshotBadge } from "@/components/ui/StaleBadge";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { EChart } from "@/components/ui/EChart";
 import { api, type GpuRentData, type GpuSpot, type ForwardMonth } from "@/lib/api";
@@ -138,8 +139,8 @@ function ForwardMonthPanel({ m }: { m: ForwardMonth }) {
           按 Ornn 跨平台指数的整月平均结算——是「整月均价」，与上方「此刻」的现货挂单价口径不同，数值不能直接对比。
         </span>
       </div>
-      <EChart option={option} height={230} />
-      <p className="mt-1 text-center text-[11px] text-muted-foreground/60">
+      <EChart option={option} height={230} ariaLabel={`${m.month} 月均租金概率分布图`} />
+      <p className="mt-1 text-center text-[11px] text-muted-foreground">
         {m.month} 月均租金落在各价位区间的预期概率 · {m.close_date} 结算
       </p>
     </div>
@@ -152,7 +153,9 @@ function GpuRentPanel() {
   // 打开先给存档、后台再刷（见 core/data/useArchiveThenRefresh）：
   // 这一页要拉一年曲线 + 三张卡的挂单数 + 十几个远期合约，干等好几十秒没有必要。
   const { data, err, loading, refreshing, staleNote, refresh } =
-    useArchiveThenRefresh<GpuRentData>((r) => (r ? api.gpuRentRefresh() : api.gpuRent()), []);
+    useArchiveThenRefresh<GpuRentData>((r, signal) => (r ? api.gpuRentRefresh(signal) : api.gpuRent(signal)), [], {
+      autoRefreshDelayMs: 800,
+    });
 
   const hasData = !!data?.generated_at;
   const fw = data?.forward;
@@ -264,6 +267,7 @@ function GpuRentPanel() {
             </span>
           )}
           {loading && <span className="text-[11px]">正在取…（这一页还没有存档）</span>}
+          {data?.stale && <OldSnapshotBadge at={data.fetched_at ?? data.generated_at} reason={data.stale_reason} />}
           {staleNote && <span className="text-[11px] text-warning">{staleNote}</span>}
         </span>
         <button onClick={refresh} disabled={refreshing}
@@ -286,7 +290,7 @@ function GpuRentPanel() {
       )}
 
       {!hasData && !err ? (
-        <div className="rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">
+        <div className="rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground">
           还没有抓取数据，点上方<b className="text-foreground">「刷新」</b>拉取（约 30 秒）。
         </div>
       ) : hasData && (
@@ -296,13 +300,13 @@ function GpuRentPanel() {
             <LineChart className="h-4 w-4 text-primary" /> 近一年租金走势 · 每日中位价
             {histStale.length > 0 && <StaleBadge observedAt={histStale[0]!.observed_at} fetchError={histStale[0]!.fetch_error} />}
           </div>
-          <p className="mb-2 text-[11px] text-muted-foreground/70">
+          <p className="mb-2 text-[11px] text-muted-foreground">
             {data!.history_source}
           </p>
           {histGpus.some((g) => g.points?.length) ? (
-            <EChart option={trendOption} height={320} />
+            <EChart option={trendOption} height={320} ariaLabel="GPU 近一年租金走势图" />
           ) : (
-            <p className="py-6 text-center text-sm text-muted-foreground/60">
+            <p className="py-6 text-center text-sm text-muted-foreground">
               历史序列暂不可用{histGpus.find((g) => g.err) ? `：${histGpus.find((g) => g.err)!.err}` : ""}
             </p>
           )}
@@ -311,7 +315,7 @@ function GpuRentPanel() {
           <div className="mb-1.5 mt-6 flex items-center gap-1.5 text-sm font-semibold">
             <Gauge className="h-4 w-4 text-primary" /> 现货租金 · 最新观测值
           </div>
-          <p className="mb-3 text-[11px] text-muted-foreground/70">{data!.spot_source}</p>
+          <p className="mb-3 text-[11px] text-muted-foreground">{data!.spot_source}</p>
           <div className="grid gap-3 sm:grid-cols-3">
             {data!.spot.gpus.map((g) => <SpotCard key={g.gpu} g={g} />)}
           </div>
@@ -321,7 +325,7 @@ function GpuRentPanel() {
             <CalendarClock className="h-4 w-4 text-primary" /> 远期 · 全球资金的预期概率（仅 B200）
             {fw?.stale && <StaleBadge observedAt={fw.observed_at} fetchError={fw.fetch_error} />}
           </div>
-          <p className="mb-3 text-[11px] text-muted-foreground/70">
+          <p className="mb-3 text-[11px] text-muted-foreground">
             {data!.forward_source}
             {fw?.n_contracts != null && ` · 在市合约 ${fw.n_contracts} 张 · 有报价结算月 ${months.length} 个${
               fw.n_months != null && fw.n_months > months.length ? `（另 ${fw.n_months - months.length} 个月暂无报价）` : ""}`}
@@ -337,8 +341,8 @@ function GpuRentPanel() {
               {/* 预期曲线：远期是涨是跌一眼看清（实线=已结算实际，虚线=各月预期中位，同为月均口径） */}
               {hasCurve && (
                 <div className="mb-4">
-                  <EChart option={curveOption} height={240} />
-                  <p className="mt-1 text-center text-[11px] text-muted-foreground/60">
+                  <EChart option={curveOption} height={240} ariaLabel="GPU 月均租金曲线：已结算实际与市场预期中位" />
+                  <p className="mt-1 text-center text-[11px] text-muted-foreground">
                     同一把尺子（Ornn 指数月均）：实线 = 已结算月的实际落点（取区间中点），虚线 = 各结算月的市场预期中位
                   </p>
                 </div>
@@ -358,7 +362,7 @@ function GpuRentPanel() {
               </div>
               {month && <ForwardMonthPanel m={month} />}
               {settledText && (
-                <p className="mt-3 text-[11px] text-muted-foreground/70">
+                <p className="mt-3 text-[11px] text-muted-foreground">
                   已结算月份（月均实际落点，可与上方历史曲线互证）：{settledText}
                 </p>
               )}
@@ -368,7 +372,7 @@ function GpuRentPanel() {
               <span className="font-mono text-foreground">{fw.lowest.month}</span> 合约月：公开预期市场给出的「月均租价低于最低档{" "}
               <span className="font-mono text-foreground">${fw.lowest.strike_usd}</span>/卡时」的概率约{" "}
               <span className="font-mono text-foreground">{(fw.lowest.p_below * 100).toFixed(1)}%</span>。
-              <span className="block text-[11px] text-muted-foreground/70">只有这一个读数：这次没取到逐档阶梯，不画分布、不算中位数。</span>
+              <span className="block text-[11px] text-muted-foreground">只有这一个读数：这次没取到逐档阶梯，不画分布、不算中位数。</span>
             </p>
           ) : (
             <p className="text-sm text-muted-foreground">这次的取数结果里没有远期这一项。</p>
@@ -416,7 +420,7 @@ export function Signals() {
         {cur.key === "gpu-rent" && <GpuRentPanel />}
       </GlassCard>
 
-      <p className="mt-3 text-[11px] text-muted-foreground/60">
+      <p className="mt-3 text-[11px] text-muted-foreground">
         只呈现公开数据事实，不构成任何建议。
       </p>
       <Disclaimer />

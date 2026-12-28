@@ -41,6 +41,57 @@ const COL = {
   amount: 7, clearing: 8, remainAmount: 9, commission: 10, regulatory: 11, stamp: 12,
   transfer: 13, settlement: 14, surcharge: 15, dealNo: 16, shareholder: 17,
 } as const;
+type ColKey = keyof typeof COL;
+type ColIndexes = Record<ColKey, number>;
+
+/** 18 个业务列的标准顺序(与 BROKER_STATEMENT_COLUMNS 一一对应) */
+const COL_KEYS: readonly ColKey[] = [
+  "date", "business", "symbol", "name", "price", "shares", "remainShares",
+  "amount", "clearing", "remainAmount", "commission", "regulatory", "stamp",
+  "transfer", "settlement", "surcharge", "dealNo", "shareholder",
+];
+
+interface ColumnMap {
+  /** 每个业务字段在该行 cells 里的下标 */
+  idx: ColIndexes;
+  /** 这一行至少要有的列数(最大业务列下标 + 1) */
+  minWidth: number;
+  /** 允许有内容/空的列下标:业务列;表头里另名的未知列也允许(忽略) */
+  allowed: ReadonlySet<number>;
+}
+
+const FIXED_COLUMN_MAP: ColumnMap = {
+  idx: { ...COL },
+  minWidth: COLUMN_COUNT,
+  allowed: new Set(Array.from({ length: COLUMN_COUNT }, (_, i) => i)),
+};
+
+/** 按表头名建列映射:18 列标准顺序仍走快速路径;顺序变化按表头名认;重复/缺失明确报错 */
+function buildColumnMap(headerCells: readonly string[]): { ok: true; map: ColumnMap } | { ok: false; error: string } {
+  const cells = headerCells.map((c) => c.trim());
+  const counts = new Map<string, number>();
+  for (const name of cells) if (name !== "") counts.set(name, (counts.get(name) ?? 0) + 1);
+  const duplicates = [...counts.entries()].filter(([, n]) => n > 1).map(([name, n]) => `「${name}」出现 ${n} 次`);
+  const present = new Map<string, number>();
+  for (let i = 0; i < cells.length; i++) {
+    const name = cells[i]!;
+    if (name !== "" && !present.has(name)) present.set(name, i);
+  }
+  const missing = BROKER_STATEMENT_COLUMNS.filter((name) => !present.has(name));
+  const problems: string[] = [];
+  if (duplicates.length) problems.push(`表头列重复:${duplicates.join("、")}`);
+  if (missing.length) problems.push(`表头缺少列:${missing.join("、")}`);
+  if (problems.length) return { ok: false, error: problems.join("；") };
+
+  const idx = {} as ColIndexes;
+  for (const key of COL_KEYS) idx[key] = present.get(BROKER_STATEMENT_COLUMNS[COL_KEYS.indexOf(key)]!)!;
+  const mapped = new Set<number>(Object.values(idx));
+  // 标准 18 列(没有重排)时同样得到固定映射;允许表头里的未知列被忽略,但要求它们之后的行内容不丢
+  const allowed = new Set<number>(mapped);
+  cells.forEach((name, i) => { if (name !== "" && !mapped.has(i)) allowed.add(i); });
+  const minWidth = Math.max(...Object.values(idx)) + 1;
+  return { ok: true, map: { idx, minWidth, allowed } };
+}
 
 /** 金额校验容差:1 分钱(0.01)必须能报出来,这里只吸收浮点运算噪声 */
 const MONEY_EPSILON = 1e-4;
@@ -66,11 +117,6 @@ const FEE_LABELS: Record<BrokerFeeKey, string> = {
   commission: "佣金", regulatory: "交易规费", stamp: "印花税",
   transfer: "过户费", settlement: "结算费", surcharge: "附加费",
 };
-const FEE_COL_INDEX: Record<BrokerFeeKey, number> = {
-  commission: COL.commission, regulatory: COL.regulatory, stamp: COL.stamp,
-  transfer: COL.transfer, settlement: COL.settlement, surcharge: COL.surcharge,
-};
-
 export type BrokerAction = "buy" | "sell" | "dividend" | "dividend_tax" | "skip" | "unknown";
 export type BrokerSkipKind = "repo" | "transfer" | "interest" | "designated";
 export type BrokerRowStatus =
@@ -310,11 +356,11 @@ export function decodeBrokerStatementFile(input: Uint8Array | ArrayBuffer): Brok
   // OLE2 复合文档(.xls 二进制)
   if (bytes.length >= 8 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0
     && bytes[4] === 0xa1 && bytes[5] === 0xb1 && bytes[6] === 0x1a && bytes[7] === 0xe1) {
-    return { ok: false, error: "这是 Excel 二进制工作簿(.xls),不是世纪证券导出的文本交割单(GB18030 制表符);请在券商页面重新导出原始 .xls,不要用 Excel 另存" };
+    return { ok: false, error: "这是 Excel 二进制工作簿(.xls),不是世纪证券导出的文本交割单(GB18030 制表符):请在 Excel 里另存为制表符文本(.txt)再导入，或从券商页面重新导出原始 .xls（另存为 CSV 时请确认后续仍按制表符分隔）" };
   }
   // ZIP / xlsx
   if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
-    return { ok: false, error: "这是 Excel 工作簿(.xlsx/.zip),读不了:世纪证券交割单应是文本 .xls(GB18030、制表符),请重新导出原始文件" };
+    return { ok: false, error: "这是 Excel 工作簿(.xlsx/.zip),读不了:请在 Excel 里另存为制表符文本(.txt)或导出 CSV 后按制表符分行，也可以从世纪证券重新导出原始 .xls(GB18030、制表符)" };
   }
 
   let text: string;
@@ -350,7 +396,7 @@ export function decodeBrokerStatementFile(input: Uint8Array | ArrayBuffer): Brok
 
   text = text.replace(/^\uFEFF/, "");
   if (looksLikeBinaryText(text)) {
-    return { ok: false, error: "文件看起来是二进制内容(可能是真正的 Excel .xls 或损坏文件),读不了:请从世纪证券重新导出为文本交割单" };
+    return { ok: false, error: "文件看起来是二进制内容(可能是真正的 Excel .xls 或损坏文件),读不了:请在 Excel 里另存为制表符文本(.txt)，或从世纪证券重新导出原始 .xls" };
   }
   return { ok: true, text, encoding };
 }
@@ -415,10 +461,10 @@ interface FeeParse {
   error: string | null;
 }
 
-function parseFees(cells: readonly string[]): FeeParse {
+function parseFees(cells: readonly string[], map: ColumnMap): FeeParse {
   const detail: BrokerFeeDetail = { commission: 0, regulatory: 0, stamp: 0, transfer: 0, settlement: 0, surcharge: 0 };
   for (const key of FEE_KEYS) {
-    const raw = cell(cells, FEE_COL_INDEX[key]);
+    const raw = cell(cells, map.idx[key]);
     if (raw === "") continue;
     const n = parseNumber(raw);
     if (n === null) return { detail: null, error: `费用列「${FEE_LABELS[key]}」的值「${raw}」不是数字` };
@@ -672,18 +718,19 @@ interface RowBuildContext {
   baseCounts: Map<string, number>;
 }
 
-function buildRow(cells: readonly string[], unterminated: boolean, ctx: RowBuildContext): BrokerStatementRow {
-  const business = cell(cells, COL.business);
-  const rawDate = cell(cells, COL.date);
-  const symbol = cell(cells, COL.symbol);
-  const name = cell(cells, COL.name);
-  const priceRaw = cell(cells, COL.price);
-  const sharesRaw = cell(cells, COL.shares);
-  const amountRaw = cell(cells, COL.amount);
-  const clearingRaw = cell(cells, COL.clearing);
-  const dealNo = cell(cells, COL.dealNo);
+function buildRow(cells: readonly string[], unterminated: boolean, ctx: RowBuildContext, map: ColumnMap): BrokerStatementRow {
+  const at = (k: ColKey) => cell(cells, map.idx[k]);
+  const business = at("business");
+  const rawDate = at("date");
+  const symbol = at("symbol");
+  const name = at("name");
+  const priceRaw = at("price");
+  const sharesRaw = at("shares");
+  const amountRaw = at("amount");
+  const clearingRaw = at("clearing");
+  const dealNo = at("dealNo");
   // 股东代码只读取后丢弃:不写入 raw、不写入指纹、不进入任何输出字段。
-  void (cells[COL.shareholder] ?? "");
+  void (cells[map.idx.shareholder] ?? "");
 
   const dateNorm = normalizeBrokerDate(rawDate);
   const price = parseNumber(priceRaw);
@@ -691,7 +738,7 @@ function buildRow(cells: readonly string[], unterminated: boolean, ctx: RowBuild
   const shares = sharesNum === null ? null : cleanNumber(Math.abs(sharesNum));
   const amount = parseNumber(amountRaw);
   const clearing = parseNumber(clearingRaw);
-  const feeParse = parseFees(cells);
+  const feeParse = parseFees(cells, map);
   const feeDetail = feeParse.detail;
   const fee = feeDetail ? feeSum(feeDetail) : null;
 
@@ -715,10 +762,13 @@ function buildRow(cells: readonly string[], unterminated: boolean, ctx: RowBuild
 
   let colProblem: string | null = null;
   if (unterminated) colProblem = "引号未闭合,这一行没法可靠拆分";
-  else if (cells.length < COLUMN_COUNT) colProblem = `列数不足:需要 ${COLUMN_COUNT} 个业务列,这一行只有 ${cells.length} 列`;
+  else if (cells.length < map.minWidth) colProblem = `列数不足:需要 ${map.minWidth} 个业务列,这一行只有 ${cells.length} 列`;
   else {
-    const extras = cells.slice(COLUMN_COUNT);
-    if (extras.some((c) => c.trim() !== "")) colProblem = `列数超出:第 ${COLUMN_COUNT + 1} 列及以后还有内容`;
+    let extraAt = -1;
+    for (let i = 0; i < cells.length; i++) {
+      if (!map.allowed.has(i) && cells[i]!.trim() !== "") { extraAt = i; break; }
+    }
+    if (extraAt >= 0) colProblem = `列数超出:第 ${extraAt + 1} 列及以后还有内容`;
   }
 
   const kind = classifyBusiness(business);
@@ -926,17 +976,28 @@ function parseFileText(
   const baseCounts = new Map<string, number>();
   let headerRows = 0;
   let blankRows = 0;
+  let columnMap: ColumnMap = FIXED_COLUMN_MAP;
+  let headerSeen = false;
 
   for (const raw of rawRows) {
     if (isBlankRow(raw.cells)) { blankRows++; continue; }
-    if (isHeaderRow(raw.cells)) { headerRows++; continue; }
+    if (isHeaderRow(raw.cells)) {
+      headerRows++;
+      if (!headerSeen) {
+        const built = buildColumnMap(raw.cells);
+        if (!built.ok) return { ok: false, error: built.error, rows: [], summary: fileSummary };
+        columnMap = built.map;
+        headerSeen = true;
+      }
+      continue;
+    }
     rows.push(buildRow(raw.cells, raw.unterminated, {
       index: baseIndex + rows.length,
       line: raw.line,
       file: name,
       fileIndex,
       baseCounts,
-    }));
+    }, columnMap));
   }
   fileSummary.total = rows.length;
   fileSummary.header_rows = headerRows;

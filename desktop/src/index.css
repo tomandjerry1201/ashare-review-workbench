@@ -111,7 +111,7 @@
   html { font-size: calc(16px * var(--font-scale)); }
   body { @apply font-sans; margin: 0; }
   button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
-  :where(button, a, input, textarea, select):focus-visible {
+  :where(button, a, input, textarea, select, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
     outline: 2px solid hsl(var(--primary)); outline-offset: 2px;
   }
   ::selection { background: hsl(var(--primary) / .22); }

@@ -12,10 +12,11 @@
  *  ③ 鉴权与密钥都不在浏览器:Bearer 由 Vite 代理注入(见 vite.config.ts)。
  */
 import { saveBlob } from "./download.ts";
+import { REQUEST_TIMEOUT_MS, linkAbortSignal, mapLimit, timeoutText } from "./request.ts";
 import { apiUrl } from "./base.ts";
 import {
   ApiError, backend, noteKV, num, round2, rows, scalar, str,
-  type Envelope, type Evidence,
+  type Envelope, type Evidence, type FetchResult,
 } from "./backend.ts";
 import {
   currencyLabel, currencyOfSymbol, marketOfSymbol, normalizeMarketSymbol, quoteQueryOfSymbol, symbolFromQuoteKey,
@@ -41,22 +42,39 @@ export const loadAccessKey = (): string => "";
 export const saveAccessKey = (_key: string): void => undefined;
 export const authHeaders = (): Record<string, string> => ({});
 
-export async function downloadReport(id: string, name: string): Promise<void> {
-  let res: Response;
-  try { res = await fetch(apiUrl(`/reports/${encodeURIComponent(id)}/download`)); }
-  catch (e) { throw new ApiError(`连接不到编排器 API:${e instanceof Error ? e.message : String(e)}`, 0, "network"); }
-  if (!res.ok) {
-    let message = `HTTP ${res.status}`;
-    let code = String(res.status);
-    try { const body = await res.json() as { error?: string; message?: string }; message = body.message ?? body.error ?? message; code = body.error ?? code; } catch { /* 下载错误不是 JSON 时保留状态码 */ }
-    throw new ApiError(message, res.status, code);
+export async function downloadReport(id: string, name: string, signal?: AbortSignal): Promise<void> {
+  const linked = linkAbortSignal(signal, REQUEST_TIMEOUT_MS.download);
+  try {
+    let res: Response;
+    let blob: Blob;
+    try {
+      res = await fetch(apiUrl(`/reports/${encodeURIComponent(id)}/download`), { signal: linked.signal });
+      if (!res.ok) {
+        let message = `HTTP ${res.status}`;
+        let code = String(res.status);
+        try { const body = await res.json() as { error?: string; message?: string }; message = body.message ?? body.error ?? message; code = body.error ?? code; } catch { /* 下载错误不是 JSON 时保留状态码 */ }
+        throw new ApiError(message, res.status, code);
+      }
+      blob = await res.blob();
+    } catch (e) {
+      if (e instanceof ApiError) throw e;
+      if (signal?.aborted) signal.throwIfAborted();
+      if (linked.didTimeout()) throw new ApiError(`下载超时（${timeoutText(REQUEST_TIMEOUT_MS.download)}），请重试`, 0, "timeout");
+      throw new ApiError(`连接不到编排器 API:${e instanceof Error ? e.message : String(e)}`, 0, "network");
+    }
+    saveBlob(blob, name);
+  } finally {
+    linked.cleanup();
   }
-  saveBlob(await res.blob(), name);
 }
 
 export interface Quote {
   /** 源证据取数时刻，不是浏览器收到回包的时间，也不是逐笔成交时间。 */
   fetched_at?: string | null;
+  /** 这次响应是不是旧快照（上游失败/熔断兜底） */
+  stale?: boolean;
+  stale_reason?: string;
+  cached?: boolean;
   /**
    * 🔴 **全部可为 null**。原来这些走 `n0` 兜成 0,于是"端点没给这一项"在界面上
    *    变成「0.00 元 / 0.00 倍 / 0.00%」—— 与真实的 0 分不开,而且看着完全正常。
@@ -126,10 +144,12 @@ export interface Industry {
   error?: string;
   /** 这个赛道有几个来源这次没取到（其余来源取到了）。下面的条目不含它们 */
   failedSources?: number;
+  cached?: boolean; fetched_at?: string | null; stale?: boolean; stale_reason?: string;
 }
 export interface RadarData {
   generated_at: string | null; recent_days: number; industries: Industry[];
   stats: { industries: number; total_sources: number; failed_sources?: number; failed_industries?: number };
+  cached?: boolean; fetched_at?: string | null; stale?: boolean; stale_reason?: string;
 }
 
 // 产业信号 · GPU 租金
@@ -164,6 +184,7 @@ export interface GpuForward {
 }
 export interface GpuRentData {
   generated_at: string | null;
+  cached?: boolean; fetched_at?: string | null; stale?: boolean; stale_reason?: string;
   how_to_read: string[];
   spot_source: string; history_source: string; forward_source: string;
   spot: { gpus: GpuSpot[] };
@@ -188,6 +209,7 @@ export interface MacroProbability {
   how_to_read: string[];
   updated: string;
   partial: boolean;
+  cached?: boolean; fetched_at?: string | null; stale?: boolean; stale_reason?: string;
 }
 
 export interface Holding {
@@ -247,22 +269,55 @@ export interface GlobalIndex {
   key: string; name: string; region: string;
   price: number | null; change_pct: number | null;
   fetched_at?: string | null; evidence_id?: string | null; note?: string;
+  stale?: boolean; stale_reason?: string;
 }
 /* ==================== 映射:上游语义接口 → 我们的取数端点 ==================== */
 
-const env = async (endpoint: string, opts: { symbol?: string; args?: Record<string, unknown>; refresh?: boolean } = {}): Promise<Envelope> =>
-  (await backend.fetch(endpoint, opts)).envelope;
+interface EnvResult {
+  envelope: Envelope;
+  cached: boolean;
+  stale: boolean;
+  stale_reason?: string;
+  fetched_at: string | null;
+}
+
+/**
+ * 取一个端点的信封，**同时保留 cached / stale / stale_reason / fetched_at**。
+ * 以前这里只返回 envelope，把「这份是过期旧快照」的标记丢在门外，页面就没法标出来。
+ * 注意：signal 为 undefined 时不往 opts 里加这个键，保持老调用方/测试看到的请求形状不变。
+ */
+const env = async (
+  endpoint: string,
+  opts: { symbol?: string; args?: Record<string, unknown>; refresh?: boolean; signal?: AbortSignal } = {},
+): Promise<EnvResult> => {
+  const { signal, ...rest } = opts;
+  const r = await backend.fetch(endpoint, signal ? { ...rest, signal } : rest);
+  const stale = !!r.stale;
+  const stale_reason = typeof r.stale_reason === "string" && r.stale_reason ? r.stale_reason : undefined;
+  return {
+    envelope: r.envelope,
+    cached: !!r.cached,
+    stale,
+    ...(stale_reason ? { stale_reason } : {}),
+    fetched_at: r.fetched_at ?? r.envelope?.fetched_at ?? null,
+  };
+};
 
 /** 换算单位。**null 进 null 出** —— 直接写 `x * k` 会把"没有"变成 0，页面就显示成「0.00 亿」 */
 const mul = (v: number | null, k: number): number | null => (v === null ? null : v * k);
 const subtract = (a: number | null, b: number | null): number | null => (a === null || b === null ? null : a - b);
 /* ---------- 行情 / 估值 ---------- */
 
-async function quoteMap(codes: string[], refresh = false): Promise<Record<string, Quote>> {
+async function quoteMap(codes: string[], refresh = false, signal?: AbortSignal): Promise<Record<string, Quote>> {
   const canonical = [...new Set(codes.map(normalizeMarketSymbol).filter((c): c is string => c !== null))];
   const queries = canonical.map(quoteQueryOfSymbol).filter((c): c is string => c !== null);
   if (!queries.length) return {};
-  const e = await env("tx_quotes_batch", { args: { codes: queries }, refresh });
+  const res = await env("tx_quotes_batch", { args: { codes: queries }, refresh, ...(signal ? { signal } : {}) });
+  const e = res.envelope;
+  const meta = {
+    ...(res.stale ? { stale: true, ...(res.stale_reason ? { stale_reason: res.stale_reason } : {}) } : {}),
+    ...(res.cached ? { cached: true } : {}),
+  };
   const out: Record<string, Quote> = {};
   for (const r of rows(e)) {
     const symbol = symbolFromQuoteKey(r.key);
@@ -271,6 +326,7 @@ async function quoteMap(codes: string[], refresh = false): Promise<Record<string
     if (!symbol || !market || !currency) continue;
     out[symbol] = {
       fetched_at: r.fields.price?.fetched_at ?? null,
+      ...meta,
       name: str(r.fields.security_name),
       market,
       currency,
@@ -294,8 +350,8 @@ async function quoteMap(codes: string[], refresh = false): Promise<Record<string
 
 /* ---------- 财务 / 公告 / 研报 / 新闻 ---------- */
 
-async function announcementsOf(code: string, refresh = false): Promise<Announcement[]> {
-  const e = await env("cninfo_announcements", { symbol: code, refresh });
+async function announcementsOf(code: string, refresh = false, signal?: AbortSignal): Promise<Announcement[]> {
+  const e = (await env("cninfo_announcements", { symbol: code, refresh, ...(signal ? { signal } : {}) })).envelope;
   return rows(e).map((r) => {
     const kv = noteKV(r.note);
     return {
@@ -307,8 +363,8 @@ async function announcementsOf(code: string, refresh = false): Promise<Announcem
   });
 }
 
-async function newsOf(code: string, refresh = false): Promise<NewsItem[]> {
-  const e = await env("em_stock_news", { symbol: code, refresh });
+async function newsOf(code: string, refresh = false, signal?: AbortSignal): Promise<NewsItem[]> {
+  const e = (await env("em_stock_news", { symbol: code, refresh, ...(signal ? { signal } : {}) })).envelope;
   return rows(e).map((r) => {
     const kv = noteKV(r.note);
     const ev = r.fields.news_title;
@@ -324,6 +380,8 @@ async function newsOf(code: string, refresh = false): Promise<NewsItem[]> {
 /* ---------- 资讯雷达 / 产业信号 ---------- */
 
 const RADAR_ACCENTS = ["#f97316", "#38bdf8", "#a78bfa", "#34d399", "#f472b6", "#facc15", "#60a5fa", "#fb7185"];
+/** 同时最多取几个行业(别一口气把 12 个行业全打出去) */
+const RADAR_CONCURRENCY = 2;
 
 /**
  * 资讯雷达。取数层是**按行业一次一个**,页面要的是全部行业 ⇒ 并发取。
@@ -332,13 +390,16 @@ const RADAR_ACCENTS = ["#f97316", "#38bdf8", "#a78bfa", "#34d399", "#f472b6", "#
  *    写死的那份迟早跟真实源对不上,而对不上的表现是"选了没反应",看不出是配置漂移。
  * ⚠️ 默认读快照(打开页面不重跑上游);点刷新才真去抓。
  */
-async function radarOf(refresh = false): Promise<RadarData> {
-  const first = (await backend.fetch("rss_news", { args: { industry: "ai", per_source: 6 }, refresh })).envelope;
+async function radarOf(refresh = false, signal?: AbortSignal): Promise<RadarData> {
+  const withSignal = <T extends object>(opts: T): T & { signal?: AbortSignal } => (signal ? { ...opts, signal } : opts);
+  const firstRes = await backend.fetch("rss_news", withSignal({ args: { industry: "ai", per_source: 6 }, refresh }));
+  const first = firstRes.envelope;
   const list = ((first.extra?.industries as { key: string; name: string }[] | undefined) ?? [
     { key: "ai", name: "AI / 大模型" },
   ]);
 
-  const build = (e: Envelope, key: string, name: string, i: number): Industry => {
+  const build = (res: FetchResult, key: string, name: string, i: number): Industry => {
+    const e = res.envelope;
     const items: RadarItem[] = rows(e).map((r) => {
       const kv = noteKV(r.note);
       const t = r.fields.news_title;
@@ -358,42 +419,54 @@ async function radarOf(refresh = false): Promise<RadarData> {
     const status = !failures.length ? {}
       : !items.length && !ok ? { error: `${failures.length} 个来源都没取到（${typeof why === "string" && why ? why.slice(0, 120) : "没给原因"}）` }
       : { failedSources: failures.length };
-    return { key, name, accent: RADAR_ACCENTS[i % RADAR_ACCENTS.length]!, total: items.length, items, ...status };
+    const staleReason = res.stale ? res.stale_reason : undefined;
+    return {
+      key, name, accent: RADAR_ACCENTS[i % RADAR_ACCENTS.length]!, total: items.length, items, ...status,
+      cached: !!res.cached,
+      fetched_at: res.fetched_at ?? e.fetched_at ?? null,
+      ...(res.stale ? { stale: true, ...(staleReason ? { stale_reason: staleReason } : {}) } : {}),
+    };
   };
 
-  const rest = await Promise.all(
-    list.slice(1).map((ind) =>
-      backend
-        .fetch("rss_news", { args: { industry: ind.key, per_source: 6 }, refresh })
-        .then((r) => r.envelope)
-        // 🔴 单个行业挂掉不废整页,但**它的条数会是 0** —— 页面上要看得出是"这个源没抓到"(带上原因,见 Industry.error)
-        .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) })),
-    ),
+  // 有界并发(一次最多 2 个行业) + 取消信号：单个行业挂掉不废整页,但它的条数是 0 且带原因
+  const settled = await mapLimit(
+    list.slice(1),
+    RADAR_CONCURRENCY,
+    (ind) => backend.fetch("rss_news", withSignal({ args: { industry: ind.key, per_source: 6 }, refresh })),
+    signal,
   );
+  const rest = settled.map((entry) => entry.ok
+    ? { ok: true as const, res: entry.value }
+    : { ok: false as const, error: entry.error instanceof Error ? entry.error.message : String(entry.error) });
 
   const industries: Industry[] = [
-    build(first, list[0]!.key, list[0]!.name, 0),
-    ...rest.map((e, i) => {
+    build(firstRes, list[0]!.key, list[0]!.name, 0),
+    ...rest.map((entry, i) => {
       const ind = list[i + 1]!;
-      return "error" in e
-        ? { key: ind.key, name: ind.name, accent: RADAR_ACCENTS[(i + 1) % RADAR_ACCENTS.length]!, total: 0, items: [], error: e.error }
-        : build(e, ind.key, ind.name, i + 1);
+      return !entry.ok
+        ? { key: ind.key, name: ind.name, accent: RADAR_ACCENTS[(i + 1) % RADAR_ACCENTS.length]!, total: 0, items: [], error: entry.error }
+        : build(entry.res, ind.key, ind.name, i + 1);
     }),
   ];
 
   // 🔴 "源数"是源数,不是条数 —— 各行业的 rss_sources_ok 相加。
   //    (拿条数填这一格,界面会写出"462 个公开源"这种一眼假的数。)
-  const envs = [first, ...rest.filter((e): e is Envelope => !("error" in e))];
+  const okRes = [firstRes, ...rest.filter((entry): entry is { ok: true; res: FetchResult } => entry.ok).map((entry) => entry.res)];
+  const envs = okRes.map((r) => r.envelope);
   const sources = envs.reduce((a, e) => a + (num(scalar(e, "rss_sources_ok")) ?? 0), 0);
   const failed = envs.reduce((a, e) => a + ((e.extra?.failures as unknown[] | undefined)?.length ?? 0), 0);
+  const staleRes = okRes.filter((r) => r.stale);
+  const staleReason = staleRes.map((r) => r.stale_reason).find((x): x is string => !!x);
   return {
-    generated_at: first.fetched_at,
+    generated_at: first.fetched_at ?? firstRes.fetched_at ?? null,
     recent_days: 3,
     industries,
     stats: { industries: industries.length, total_sources: sources, failed_sources: failed, failed_industries: rest.length - (envs.length - 1) },
+    cached: okRes.some((r) => r.cached),
+    fetched_at: firstRes.fetched_at ?? first.fetched_at ?? null,
+    ...(staleRes.length ? { stale: true, ...(staleReason ? { stale_reason: staleReason } : {}) } : {}),
   };
 }
-
 /**
  * 远期：取数层现在只给**最近一个有报价的合约月**的最低档和 P(月均 < 最低档)（`gpu_forward_*`），
  * 没有逐档阶梯和分布。以前这里固定返回 null，取到了也不显示（审计第三轮 C8）。
@@ -417,8 +490,9 @@ export function gpuForwardOf(e: { evidence: Evidence[]; errors: unknown[] }): Gp
   return null;
 }
 
-async function gpuRentOf(refresh = false): Promise<GpuRentData> {
-  const e = (await backend.fetch("gpu_rent_thermometer", { refresh })).envelope;
+async function gpuRentOf(refresh = false, signal?: AbortSignal): Promise<GpuRentData> {
+  const res = await backend.fetch("gpu_rent_thermometer", { refresh, ...(signal ? { signal } : {}) });
+  const e = res.envelope;
   /**
    * 现货卡 = 曲线的最后一个点（取数层派生，见 industry._spot_from_history）⇒
    * 卡片上的数字与曲线末端**严格一致**。
@@ -484,6 +558,9 @@ async function gpuRentOf(refresh = false): Promise<GpuRentData> {
 
   return {
     generated_at: e.fetched_at,
+    cached: !!res.cached,
+    fetched_at: res.fetched_at ?? e.fetched_at ?? null,
+    ...(res.stale ? { stale: true, ...(res.stale_reason ? { stale_reason: res.stale_reason } : {}) } : {}),
     // 🔴 读法直接照抄取数层的护栏句 —— 不改写、不省略
     how_to_read: [...new Set(e.evidence.map((x) => (x.note ?? "").split("读法:")[1]).filter(Boolean) as string[])],
     spot_source: (e.extra?.spot_source as string | undefined) ?? "现货 = 走势曲线的最新采样点",
@@ -504,8 +581,9 @@ async function gpuRentOf(refresh = false): Promise<GpuRentData> {
  * 🔴 这是**市场当前定价**，不是预测、更不是我们的判断。取数层的「读法」护栏原样带出，
  *    界面必须与数字同屏显示 —— 只给一个百分比而不给读法，等于替上游打包票。
  */
-async function macroProbabilityOf(refresh = false): Promise<MacroProbability> {
-  const e = await env("macro_probability", { refresh });
+async function macroProbabilityOf(refresh = false, signal?: AbortSignal): Promise<MacroProbability> {
+  const res = await env("macro_probability", { refresh, ...(signal ? { signal } : {}) });
+  const e = res.envelope;
   // note: `[话题] 来源 合约「标题」(腿)的市场定价概率(口径:…);结算日 YYYY-MM-DD(…);24h 成交量 N;读法:…`
   const NOTE = /^\[([^\]]+)\]\s*(\S+)\s*合约「([^」]*)」\(([^)]*)\)/;
   const VOL = /24h\s*成交量\s*([\d.]+)/;
@@ -529,6 +607,9 @@ async function macroProbabilityOf(refresh = false): Promise<MacroProbability> {
     updated: e.fetched_at,
     // partial = 有的源没取到。🔴 要说出来 —— 否则用户会以为"就这么几条"
     partial: e.status !== "ok",
+    cached: res.cached,
+    fetched_at: res.fetched_at,
+    ...(res.stale ? { stale: true, ...(res.stale_reason ? { stale_reason: res.stale_reason } : {}) } : {}),
   };
 }
 
@@ -540,8 +621,8 @@ async function macroProbabilityOf(refresh = false): Promise<MacroProbability> {
  *
  * 旧版清仓记录(closed_position)只读 + 可删,单独汇总,不和流水的已实现盈亏相加(两边可能记的是同一笔卖出)。
  */
-async function portfolioOf(method: CostMethod = "average", refresh = false): Promise<PortfolioData> {
-  let view = await backend.holdings(method);
+async function portfolioOf(method: CostMethod = "average", refresh = false, signal?: AbortSignal): Promise<PortfolioData> {
+  let view = await backend.holdings(method, signal ? { signal } : undefined);
   let migration: MigrationResult | null = null;
   let migrationError: string | null = null;
   if (view.migration_pending > 0) {
@@ -553,15 +634,23 @@ async function portfolioOf(method: CostMethod = "average", refresh = false): Pro
       migrationError = e instanceof Error && e.message ? e.message : "自动迁移失败";
     }
   }
-  return assemble(view, migration, refresh, migrationError);
+  return assemble(view, migration, refresh, migrationError, signal);
 }
 
-async function assemble(view: HoldingsView, migration: MigrationResult | null, refresh: boolean, migrationError: string | null = null): Promise<PortfolioData> {
+async function assemble(
+  view: HoldingsView,
+  migration: MigrationResult | null,
+  refresh: boolean,
+  migrationError: string | null = null,
+  signal?: AbortSignal,
+): Promise<PortfolioData> {
   const codes = view.holdings.map((h) => h.symbol);
   const [quotes, fxRes, led] = await Promise.all([
-    codes.length ? quoteMap(codes, refresh).catch(() => ({}) as Record<string, Quote>) : Promise.resolve({} as Record<string, Quote>),
-    view.holdings.some((h) => currencyOfSymbol(h.symbol) !== "CNY") ? backend.fetch("fx_rates", { refresh }).catch(() => null) : Promise.resolve(null),
-    backend.ledger(),
+    codes.length ? quoteMap(codes, refresh, signal).catch(() => ({}) as Record<string, Quote>) : Promise.resolve({} as Record<string, Quote>),
+    view.holdings.some((h) => currencyOfSymbol(h.symbol) !== "CNY")
+      ? backend.fetch("fx_rates", { refresh, ...(signal ? { signal } : {}) }).catch(() => null)
+      : Promise.resolve(null),
+    backend.ledger(signal ? { signal } : undefined),
   ]);
 
   const holdings: Holding[] = view.holdings.flatMap((h) => {
@@ -732,7 +821,7 @@ function cnIndexTiles(e: Envelope): (IndexQuote & { note?: string })[] {
   });
 }
 
-function globalIndexRows(e: Envelope): GlobalIndex[] {
+function globalIndexRows(e: Envelope, meta?: { stale?: boolean; stale_reason?: string }): GlobalIndex[] {
   const byKey = new Map(rows(e).map((r) => [r.key, r]));
   return GLOBAL_INDEX_SPECS.map(([key, name, region]): GlobalIndex => {
     const row = byKey.get(key);
@@ -745,37 +834,57 @@ function globalIndexRows(e: Envelope): GlobalIndex[] {
       evidence_id: price === null ? null : row?.fields.price?.id ?? null,
       note: price === null ? "本次未取得该指数报价" :
         [typeof e.extra?.degraded === "string" ? e.extra.degraded : "", row?.note.includes("僵尸报价") ? "非交易时段或报价陈旧" : ""].filter(Boolean).join("；"),
+      ...(meta?.stale ? { stale: true, ...(meta.stale_reason ? { stale_reason: meta.stale_reason } : {}) } : {}),
     };
   });
 }
 
 export const api = {
-  quote: (codes: string, refresh = false) => quoteMap(codes.split(",").map((c) => c.trim()).filter(Boolean), refresh),
+  quote: (codes: string, refresh = false, signal?: AbortSignal) =>
+    quoteMap(codes.split(",").map((c) => c.trim()).filter(Boolean), refresh, signal),
   announcements: announcementsOf,
   news: newsOf,
 
   /** 首页顶上那一条：A 股四大指数 + 全球四个指数，**一次请求**取齐（首页要反复刷新，别拆成两次） */
-  marketStrip: async (refresh = false): Promise<{ cn: (IndexQuote & { note?: string })[]; global: GlobalIndex[] }> => {
-    const e = await env("tx_quotes_batch", { args: { codes: [...CN_INDEX_CODES, ...GLOBAL_INDEX_SPECS.map(([key]) => key)] }, refresh });
+  marketStrip: async (
+    refresh = false,
+    signal?: AbortSignal,
+  ): Promise<{
+    cn: (IndexQuote & { note?: string })[]; global: GlobalIndex[];
+    cached?: boolean; fetched_at?: string | null; stale?: boolean; stale_reason?: string;
+  }> => {
+    const res = await env("tx_quotes_batch", {
+      args: { codes: [...CN_INDEX_CODES, ...GLOBAL_INDEX_SPECS.map(([key]) => key)] }, refresh, ...(signal ? { signal } : {}),
+    });
+    const e = res.envelope;
+    const meta = res.stale ? { stale: true, ...(res.stale_reason ? { stale_reason: res.stale_reason } : {}) } : {};
     const cn = cnIndexTiles(e);
-    const global = globalIndexRows(e);
+    const global = globalIndexRows(e, meta);
     // 八个一个都没取到：报错让页面说「没取到」，而不是八格「—」看着像正常
     if (![...cn, ...global].some((x) => x.price !== null)) throw new Error("指数未取得可用数据，请稍后刷新；不代表市场没有变化。");
-    return { cn, global };
+    return {
+      cn, global,
+      cached: res.cached, fetched_at: res.fetched_at,
+      ...meta,
+    };
   },
 
   macroProbability: macroProbabilityOf,
-  globalIndices: async (refresh = false): Promise<GlobalIndex[]> => {
-    const result = globalIndexRows(await env("tx_quotes_batch", { args: { codes: GLOBAL_INDEX_SPECS.map(([key]) => key) }, refresh }));
+  globalIndices: async (refresh = false, signal?: AbortSignal): Promise<GlobalIndex[]> => {
+    const res = await env("tx_quotes_batch", {
+      args: { codes: GLOBAL_INDEX_SPECS.map(([key]) => key) }, refresh, ...(signal ? { signal } : {}),
+    });
+    const meta = res.stale ? { stale: true, ...(res.stale_reason ? { stale_reason: res.stale_reason } : {}) } : {};
+    const result = globalIndexRows(res.envelope, meta);
     if (!result.some((r) => r.price !== null)) throw new Error("全球指数未取得可用数据，请稍后刷新；不代表市场没有变化。");
     return result;
   },
-  radar: () => radarOf(false),
-  radarRefresh: () => radarOf(true),
-  gpuRent: () => gpuRentOf(false),
-  gpuRentRefresh: () => gpuRentOf(true),
-  portfolio: (method: CostMethod = "average") => portfolioOf(method),
-  refreshPortfolio: (method: CostMethod = "average") => portfolioOf(method, true),
+  radar: (signal?: AbortSignal) => radarOf(false, signal),
+  radarRefresh: (signal?: AbortSignal) => radarOf(true, signal),
+  gpuRent: (signal?: AbortSignal) => gpuRentOf(false, signal),
+  gpuRentRefresh: (signal?: AbortSignal) => gpuRentOf(true, signal),
+  portfolio: (method: CostMethod = "average", opts: { signal?: AbortSignal } = {}) => portfolioOf(method, false, opts.signal),
+  refreshPortfolio: (method: CostMethod = "average", opts: { signal?: AbortSignal } = {}) => portfolioOf(method, true, opts.signal),
   addTrade: addTradeTo,
   removeTrade: removeTradeFrom,
   resolveLegacy: resolveLegacyPosition,

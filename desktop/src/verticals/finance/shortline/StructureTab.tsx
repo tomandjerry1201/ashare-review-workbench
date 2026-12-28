@@ -141,8 +141,8 @@ function RegimeView({ r, onChanged }: { r: StructureResult; onChanged: () => voi
                   <button type="button" onClick={() => setConfirming(null)} className="rounded px-1.5 py-0.5 text-muted-foreground hover:text-foreground">取消</button>
                 </span>
               ) : (
-                <button type="button" aria-label={`删除制度事件:${e.title}`} onClick={() => setConfirming(e.id)} disabled={busy}
-                  className="shrink-0 rounded p-1 text-muted-foreground/60 hover:text-foreground"><Trash2 className="h-3.5 w-3.5" /></button>
+                <button type="button" aria-label={`删除制度事件:${e.title}`} title={`删除制度事件:${e.title}`} onClick={() => setConfirming(e.id)} disabled={busy}
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"><Trash2 className="h-3.5 w-3.5" /></button>
               )}
             </li>
           ))}

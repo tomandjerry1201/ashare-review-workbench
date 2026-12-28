@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { useArchiveThenRefresh } from "../../../core/data/useArchiveThenRefresh";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StaleBadge } from "@/components/ui/StaleBadge";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { SaveNoteButton } from "@/components/ui/SaveNoteButton";
 import { api, ApiError, type RadarData, type Industry, type Announcement, type NewsItem, type MacroProbability, type MacroProbItem } from "@/lib/api";
@@ -48,7 +49,9 @@ function InvestmentNewsPanel() {
   // 打开先给存档、后台再刷（见 core/data/useArchiveThenRefresh）——
   // 抓一轮资讯要好几十秒，让人对着转圈等是最没必要的那种等待。
   const { data, err, loading, refreshing, staleNote, refresh } =
-    useArchiveThenRefresh<RadarData>((r) => (r ? api.radarRefresh() : api.radar()), []);
+    useArchiveThenRefresh<RadarData>((r, signal) => (r ? api.radarRefresh(signal) : api.radar(signal)), [], {
+      autoRefreshDelayMs: 800,
+    });
 
   const industries: Industry[] = data?.industries || [];
   const cur = industries.find((i) => i.key === active) || industries[0];
@@ -176,6 +179,7 @@ function InvestmentNewsPanel() {
             </span>
           )}
           {loading && <span className="text-[11px]">正在取…（这一页还没有存档）</span>}
+          {data?.stale && <StaleBadge at={data.fetched_at ?? data.generated_at} reason={data.stale_reason} />}
           {staleNote && <span className="text-[11px] text-warning">{staleNote}</span>}
         </span>
         <div className="flex items-center gap-2">
@@ -279,6 +283,7 @@ function InvestmentNewsPanel() {
               </div>
 
               {/* 资讯列表 */}
+              {cur.stale && <div className="mb-2"><StaleBadge at={cur.fetched_at} reason={cur.stale_reason} /></div>}
               {!!cur.failedSources && (
                 <p className="mb-2 text-xs text-warning">另有 {cur.failedSources} 个来源这次没取到，下面不含它们的条目。</p>
               )}
@@ -326,29 +331,30 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
   const [depNote, setDepNote] = useState<string | null>(null);
 
   // 打开先给存档、后台再刷：这里要按关注列表逐个拉，条数一多就是好几秒
-  const load = useCallback(async (doRefresh: boolean): Promise<Feed> => {
+  const load = useCallback(async (doRefresh: boolean, signal?: AbortSignal): Promise<Feed> => {
     const cs = codes;
     if (!cs.length) return { rows: [], failed: [] };
+    signal?.throwIfAborted();
     setDepNote(null);
     {
       // 股名（一次批量），失败则退回显示代码
       const nameOf: Record<string, string> = {};
       try {
-        const quotes = await api.quote(cs.join(","));
+        const quotes = await api.quote(cs.join(","), false, signal);
         for (const c of cs) if (quotes[c]?.name) nameOf[c] = quotes[c].name;
       } catch { /* 忽略：无股名不影响公告/新闻 */ }
 
       const out: FeedRow[] = [];
       let failed: string[];
       if (kind === "filings") {
-        const g = await gatherWatchFeed<Announcement>(cs, (c) => api.announcements(c, doRefresh));
+        const g = await gatherWatchFeed<Announcement>(cs, (c) => api.announcements(c, doRefresh, signal), { concurrency: 4, signal });
         if (g.failed.length === cs.length) throw new Error(allFailedMessage(cs.length, "的公告", g.errors));
         failed = g.failed;
         for (const { code: c, items } of g.got)
           for (const x of items)
             out.push({ code: c, name: nameOf[c] || c, when: x.date, title: x.title.replace(/^[^:：]*[:：]/, ""), meta: x.type, url: x.url });
       } else {
-        const g = await gatherWatchFeed<NewsItem>(cs, (c) => api.news(c, doRefresh));
+        const g = await gatherWatchFeed<NewsItem>(cs, (c) => api.news(c, doRefresh, signal), { concurrency: 4, signal });
         const dep = g.errors.find((e): e is ApiError => e instanceof ApiError && e.status === 501);
         if (dep && g.got.every((x) => !x.items.length)) { setDepNote(dep.message); return { rows: [], failed: [] }; }
         if (g.failed.length === cs.length) throw new Error(allFailedMessage(cs.length, "的新闻", g.errors));
@@ -515,7 +521,7 @@ export function Intel() {
  */
 function EventsPanel() {
   const { data, err, loading, refreshing, staleNote, refresh } =
-    useArchiveThenRefresh<MacroProbability>((r) => api.macroProbability(r), []);
+    useArchiveThenRefresh<MacroProbability>((r, signal) => api.macroProbability(r, signal), []);
 
   if (loading) return <p className="mt-4 text-sm text-muted-foreground">正在取…（这一页还没有存档）</p>;
   if (err) return <p className="mt-4 text-sm text-destructive">{err}</p>;
@@ -530,6 +536,7 @@ function EventsPanel() {
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
         <span>{`共 ${data.items.length} 份合约`}</span>
         {data.partial && <span className="text-warning">· 部分源没取到，这不是完整清单</span>}
+        {data.stale && <StaleBadge at={data.fetched_at ?? data.updated} reason={data.stale_reason} />}
         <span className="text-[11px] text-muted-foreground/60">{`更新于 ${data.updated}`}</span>
         {refreshing && (
           <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] text-primary">

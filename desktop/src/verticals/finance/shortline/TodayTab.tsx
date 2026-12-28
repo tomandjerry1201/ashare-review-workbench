@@ -7,6 +7,7 @@
 import type { ReactNode } from "react";
 import { useAiPage } from "../../../core/ai/pageContext";
 import type { Panel } from "./api";
+import { StaleBadge } from "@/components/ui/StaleBadge";
 import { BoardLadderPanel } from "./BoardLadderPanel";
 import { ConsecPremiumCard, CycleCard, LadderCard, MoneyEffectCard, PromotionCard } from "./EmotionCards";
 import { BoardSystemSection, Ledger, LossEffectSection, Matrix, SealQualitySection, ThemeTreeView, Themes } from "./FactsPanels";
@@ -36,7 +37,12 @@ export function Slot<T>({ p, title, children, minH = "min-h-[8rem]" }: { p: Pane
       </div>
     );
   }
-  return <>{children(p.result)}</>;
+  return (
+    <>
+      {p.stale && <div className="mb-1"><StaleBadge at={p.fetched_at} reason={p.stale_reason} /></div>}
+      {children(p.result)}
+    </>
+  );
 }
 
 const OFF = { available: false } as const;

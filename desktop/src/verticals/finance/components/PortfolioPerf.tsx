@@ -105,7 +105,7 @@ function GroupView({ g, hide, palette }: { g: PerfGroup; hide: boolean; palette:
           {chart && (
             <div className="mb-3">
               <p className="mb-1 text-xs font-medium">时间加权累计收益</p>
-              <EChart option={chart} height={200} />
+              <EChart option={chart} height={200} ariaLabel={`${g.label}时间加权累计收益图`} />
             </div>
           )}
         </>

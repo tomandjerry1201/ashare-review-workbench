@@ -72,7 +72,7 @@ export interface BrokerImportSelection {
 
 export interface BrokerChunkImportDeps {
   importChunk: (rows: Record<string, unknown>[], method: CostMethod) => Promise<{
-    imported: { backup: string; imported: number; ids: string[] };
+    imported: { backup: string; imported: number; ids: string[]; skipped_duplicates?: number };
     view: HoldingsView;
   }>;
   assemble: (view: HoldingsView) => Promise<PortfolioData>;
@@ -80,6 +80,8 @@ export interface BrokerChunkImportDeps {
 
 export interface BrokerChunkImportOutcome {
   imported: number;
+  /** 服务端按 source_ref 判重跳过的记录数 */
+  skipped: number;
   backups: string[];
   /** 全部分片都写入且持仓数据组装成功 */
   complete: boolean;
@@ -93,7 +95,7 @@ export interface BrokerChunkImportOutcome {
 }
 
 export type BrokerImportOutcomeData =
-  | { kind: "done"; imported: number; backups: string[] }
+  | { kind: "done"; imported: number; backups: string[]; skipped?: number }
   | { kind: "partial"; imported: number; backups: string[]; error: string; remaining: number }
   | { kind: "failed"; imported: number; backups: string[]; error: string; remaining: number }
   | { kind: "refresh_failed"; imported: number; backups: string[]; error: string };
@@ -150,6 +152,12 @@ export function chunkBrokerRecords(
   return chunks;
 }
 
+/**
+ * 分片计划给跨分片前缀预览留余量:实际每片请求体还带「已选前片摘要」,
+ * 240KB 的整片再叠上前缀会顶到后端 256KB 之上。
+ */
+const PLAN_MAX_BYTES = Math.floor(MAX_BODY_BYTES * 0.7);
+
 /** 解析结果 → 分片计划(只读内存结构;分片超限时抛错) */
 export function buildBrokerPlan(result: BrokerStatementResult): BrokerStatementPlan {
   if (!result.ok) throw new Error(result.error ?? "交割单解析失败");
@@ -163,10 +171,81 @@ export function buildBrokerPlan(result: BrokerStatementResult): BrokerStatementP
   }
   if (recordRows.length !== result.records.length) throw new Error("交割单解析结果不一致：可导入行数与记录数对不上");
   const records = recordRows.map((r) => r.record!);
-  const chunks = chunkBrokerRecords(records);
+  const chunks = chunkBrokerRecords(records, PLAN_MAX_BYTES);
   const chunkOfRecord = new Array<number>(records.length).fill(-1);
   chunks.forEach((ch, ci) => { for (let i = ch.start; i < ch.end; i++) chunkOfRecord[i] = ci; });
   return { result, recordRows, records, recordOfRow, chunkOfRecord, chunks };
+}
+
+/** 把已勾选的前片记录压成紧凑前缀(只保留影响股数重放的买卖):`代码|日期|b/s|股数` */
+export function brokerPriorPayload(
+  records: readonly BrokerTradeRecord[],
+  selected: readonly boolean[],
+  beforeIndex: number,
+  symbols?: ReadonlySet<string>,
+): string[] {
+  const out: string[] = [];
+  const upto = Math.min(beforeIndex, records.length);
+  for (let i = 0; i < upto; i++) {
+    if (!selected[i]) continue;
+    const rec = records[i];
+    if (!rec) continue;
+    if (rec.type !== "buy" && rec.type !== "sell") continue;
+    if (symbols && !symbols.has(rec.symbol.toUpperCase())) continue;
+    const qty = rec.shares;
+    if (qty === undefined || qty === null || !Number.isFinite(qty) || qty <= 0) continue;
+    out.push(`${rec.symbol}|${rec.date}|${rec.type === "buy" ? "b" : "s"}|${qty}`);
+  }
+  return out;
+}
+
+/** 预览请求里的 selected 槽:单分片且默认成本法保持旧请求体;需要传成本法/前缀时走兼容对象 */
+export function brokerPreviewPayload(
+  selected: boolean[] | undefined,
+  method: CostMethod,
+  prior: readonly string[],
+): boolean[] | undefined {
+  if (prior.length === 0 && method === "average") return selected;
+  return { selected, method, prior } as unknown as boolean[];
+}
+
+const symbolsIn = (rows: readonly BrokerTradeRecord[]): Set<string> =>
+  new Set(rows.map((r) => r.symbol.toUpperCase()));
+
+function brokerPreviewBodyBytes(
+  rows: readonly PotentiallyUnknownRecord[],
+  selected: boolean[] | undefined,
+  method: CostMethod,
+  prior: readonly string[],
+): number {
+  return byteLen(JSON.stringify({
+    action: "import_preview", rows,
+    selected: brokerPreviewPayload(selected, method, prior),
+  }));
+}
+
+type PotentiallyUnknownRecord = Record<string, unknown>;
+
+/** 前缀超过 240KB 预算时退回只按本片校验,不让整批预览被请求体上限拒掉 */
+function fitPrior(
+  rows: readonly PotentiallyUnknownRecord[],
+  selected: boolean[] | undefined,
+  method: CostMethod,
+  prior: readonly string[],
+): string[] {
+  if (prior.length === 0) return [];
+  return brokerPreviewBodyBytes(rows, selected, method, prior) <= MAX_BODY_BYTES ? [...prior] : [];
+}
+
+async function requestBrokerPreview(
+  rows: PotentiallyUnknownRecord[],
+  selected: boolean[] | undefined,
+  method: CostMethod,
+  prior: readonly string[],
+  signal?: AbortSignal,
+): Promise<{ preview: ImportPreviewRow[]; existing_issues?: TradeIssue[] }> {
+  const fitted = fitPrior(rows, selected, method, prior);
+  return backend.holdingsImportPreview(rows, brokerPreviewPayload(selected, method, fitted), signal);
 }
 
 /** 默认勾选:后端预览没数据问题、且不和已记的一笔重复(同批重复默认勾上:同日同价分笔是常事) */
@@ -246,6 +325,7 @@ export async function runBrokerChunkImport(
 ): Promise<BrokerChunkImportOutcome> {
   const backups: string[] = [];
   let imported = 0;
+  let skipped = 0;
   let lastView: HoldingsView | null = null;
   let failedAt = -1;
   let error: string | null = null;
@@ -254,8 +334,9 @@ export async function runBrokerChunkImport(
     if (!rows.length) continue;
     try {
       const r = await deps.importChunk(rows.map((x) => ({ ...x } as unknown as Record<string, unknown>)), method);
-      backups.push(r.imported.backup);
+      if (r.imported.backup) backups.push(r.imported.backup);
       imported += r.imported.imported;
+      skipped += r.imported.skipped_duplicates ?? 0;
       lastView = r.view;
     } catch (e) {
       failedAt = ci;
@@ -267,17 +348,17 @@ export async function runBrokerChunkImport(
     ? byChunk.reduce((n, rows, i) => n + (i >= failedAt ? rows.length : 0), 0)
     : 0;
   if (failedAt >= 0) {
-    return { imported, backups, complete: false, allWritten: false, data: null, error: error ?? "导入失败，请重试", remaining };
+    return { imported, skipped, backups, complete: false, allWritten: false, data: null, error: error ?? "导入失败，请重试", remaining };
   }
   if (!lastView) {
-    return { imported: 0, backups: [], complete: false, allWritten: false, data: null, error: "没有要导入的流水", remaining: 0 };
+    return { imported: 0, skipped: 0, backups: [], complete: false, allWritten: false, data: null, error: "没有要导入的流水", remaining: 0 };
   }
   try {
     const data = await deps.assemble(lastView);
-    return { imported, backups, complete: true, allWritten: true, data, error: null, remaining: 0 };
+    return { imported, skipped, backups, complete: true, allWritten: true, data, error: null, remaining: 0 };
   } catch (e) {
     return {
-      imported, backups, complete: false, allWritten: true, data: null,
+      imported, skipped, backups, complete: false, allWritten: true, data: null,
       error: e instanceof Error && e.message ? e.message : String(e), remaining: 0,
     };
   }
@@ -296,7 +377,7 @@ export async function performBrokerImport(
     res = await runBrokerChunkImport(chunks, byChunk, method, deps);
   } catch (e) {
     res = {
-      imported: 0, backups: [], complete: false, allWritten: false, data: null,
+      imported: 0, skipped: 0, backups: [], complete: false, allWritten: false, data: null,
       error: e instanceof Error && e.message ? e.message : String(e), remaining: byChunk.reduce((n, rows) => n + rows.length, 0),
     };
   }
@@ -306,7 +387,7 @@ export async function performBrokerImport(
     } catch (e) {
       return { kind: "refresh_failed", imported: res.imported, backups: res.backups, error: e instanceof Error && e.message ? e.message : String(e) };
     }
-    return { kind: "done", imported: res.imported, backups: res.backups };
+    return { kind: "done", imported: res.imported, backups: res.backups, ...(res.skipped > 0 ? { skipped: res.skipped } : {}) };
   }
   if (res.allWritten) return { kind: "refresh_failed", imported: res.imported, backups: res.backups, error: res.error ?? "刷新持仓数据失败" };
   if (res.imported > 0) return { kind: "partial", imported: res.imported, backups: res.backups, error: res.error ?? "导入失败，请重试", remaining: res.remaining };
@@ -500,9 +581,16 @@ export function BrokerImportOutcomeView({ outcome, hide = false }: { outcome: Br
   const show = (t: string) => showText(hide, t);
   const backupText = outcome.backups.join("；");
   if (outcome.kind === "done") {
+    if (outcome.imported === 0 && outcome.skipped) {
+      return (
+        <div role="status" className="mt-3 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs text-muted-foreground">
+          <p>没有新增流水：{outcome.skipped} 笔已按来源指纹跳过（和台账里已有的重复），台账没有改动。</p>
+        </div>
+      );
+    }
     return (
       <div role="status" className="mt-3 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs text-muted-foreground">
-        <p>已从世纪证券交割单导入 {outcome.imported} 笔流水，持仓、收益率和交易日志会按新流水重算。</p>
+        <p>已从世纪证券交割单导入 {outcome.imported} 笔流水，持仓、收益率和交易日志会按新流水重算。{outcome.skipped ? `（另跳过 ${outcome.skipped} 笔已存在的重复记录）` : ""}</p>
         {outcome.backups.length > 0 && (
           <p className="mt-1">导入前的数据已在本机数据库留备份（备份标识：<span className="font-mono">{backupText}</span>），需要回退时可按该备份标识从数据库导出恢复。</p>
         )}
@@ -605,7 +693,7 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
     setError("");
   };
 
-  /** 解析后首次预览:每片不传 selected,由后端按默认勾选(problem 为空且非 existing)算 skip_reason */
+  /** 解析后首次预览:每片不传 selected,由后端按默认勾选(problem 为空且非 existing)算 skip_reason;后续片带上前面片已选前缀 */
   const runInitialPreview = async (p: BrokerStatementPlan) => {
     abortWork();
     const mine = seq.current;
@@ -620,7 +708,8 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
     try {
       for (let ci = 0; ci < p.chunks.length; ci++) {
         const ch = p.chunks[ci]!;
-        const r = await backend.holdingsImportPreview(asPayload(ch.rows), undefined, c.signal);
+        const prior = brokerPriorPayload(p.records, defaults, ch.start, symbolsIn(ch.rows));
+        const r = await requestBrokerPreview(asPayload(ch.rows), undefined, method, prior, c.signal);
         if (!alive.current || c.signal.aborted || mine !== seq.current) return;
         if (r.preview.length !== ch.rows.length) throw new Error(`第 ${ci + 1} 片预览返回 ${r.preview.length} 行，与记录数 ${ch.rows.length} 对不上`);
         const def = defaultBrokerSelection(r.preview);
@@ -638,19 +727,25 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
     }
   };
 
-  /** 勾选变了以后,只重算受影响的分片(按新勾选传 selected),其它分片沿用已有预览 */
-  const runChunkPreview = async (p: BrokerStatementPlan, sel: boolean[], chunkIdxs: number[]) => {
+  /** 勾选变了以后,从最早受影响的分片起顺序重算(后面分片要带上新的已选前缀),前面没变的分片沿用预览 */
+  const runChunkPreview = async (p: BrokerStatementPlan, sel: boolean[], fromChunk: number) => {
     abortWork();
     const mine = seq.current;
     const c = new AbortController();
     ctl.current = c;
+    // 受影响分片及后面的分片先清空预览,避免界面拿旧前缀下的 skip_reason 误报
+    const cleared = previewsRef.current.slice(0, fromChunk);
+    while (cleared.length < p.chunks.length) cleared.push(null);
+    previewsRef.current = cleared;
+    setPreviews(cleared);
     setPreviewing(true);
     setError("");
     try {
-      for (const ci of chunkIdxs) {
+      for (let ci = fromChunk; ci < p.chunks.length; ci++) {
         const ch = p.chunks[ci]!;
         const chunkSel = sel.slice(ch.start, ch.end);
-        const r = await backend.holdingsImportPreview(asPayload(ch.rows), chunkSel, c.signal);
+        const prior = brokerPriorPayload(p.records, sel, ch.start, symbolsIn(ch.rows));
+        const r = await requestBrokerPreview(asPayload(ch.rows), chunkSel, method, prior, c.signal);
         if (!alive.current || c.signal.aborted || mine !== seq.current) return;
         if (r.preview.length !== ch.rows.length) throw new Error(`第 ${ci + 1} 片预览返回 ${r.preview.length} 行，与记录数 ${ch.rows.length} 对不上`);
         putChunkPreview(ci, { preview: r.preview, existing_issues: r.existing_issues ?? [], forSel: chunkSel.map(Boolean).join(",") });
@@ -673,14 +768,14 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
     timer.current = setTimeout(() => {
       timer.current = null;
       if (!alive.current) return;
-      const stale: number[] = [];
+      let staleFrom = -1;
       for (let ci = 0; ci < p.chunks.length; ci++) {
         const ch = p.chunks[ci]!;
         const sig = brokerChunkSignature(next, ch.start, ch.end);
-        if (!previewsRef.current[ci] || previewsRef.current[ci]!.forSel !== sig) stale.push(ci);
+        if (!previewsRef.current[ci] || previewsRef.current[ci]!.forSel !== sig) { staleFrom = ci; break; }
       }
-      if (!stale.length) { setPreviewing(false); return; }
-      void runChunkPreview(p, next, stale);
+      if (staleFrom < 0) { setPreviewing(false); return; }
+      void runChunkPreview(p, next, staleFrom);
     }, 250);
   };
 
@@ -767,7 +862,7 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
         <span className="text-xs text-muted-foreground">在本机解析，不发给 AI；写进去之前先在本机数据库留备份</span>
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
-        支持 .xls（GB18030 制表符）/ .txt / .tsv，单份不超过 2MB；文件只在本机浏览器解析和预览，不上传、不发给 AI。
+        支持世纪证券 .xls（GB18030 制表符）/ .txt / .tsv，可多选，单份不超过 2MB；费用与清算金额不符的行会拦下；银证转账、回购、利息、指定交易不进入交易流水。
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button type="button" onClick={() => fileRef.current?.click()} disabled={busy}
@@ -800,7 +895,7 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
               ? "正在按新的勾选重新核对，核对完才能导入。"
               : "导入前自动备份，每片全部成功或全部不写。"}
           {plan && !previewing && chosenSkipped > 0 && `有 ${chosenSkipped} 笔写进去后不参与计算（原因见上），确认无误再导入。`}
-          {plan && plan.chunks.length > 1 && ` 共 ${plan.records.length} 笔可导入记录，分 ${plan.chunks.length} 片预览/导入。`}
+          {plan && plan.chunks.length > 1 && ` 共 ${plan.records.length} 笔可导入记录，分 ${plan.chunks.length} 片预览/导入；跨分片按前面已勾选记录累计校验。`}
         </span>
       </div>
     </GlassCard>

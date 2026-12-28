@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { normalizeBasePath } from "../orchestrator/src/base_path.ts";
@@ -7,6 +8,7 @@ import {
   verifySessionToken, verifyUserCredentials, type UserAuthConfig,
 } from "../orchestrator/src/user_auth.ts";
 import type { Middleware } from "./remote-access.ts";
+import { PERMISSIONS_POLICY } from "./security-headers.ts";
 
 /**
  * 局域网/反向代理模式的单用户登录门。
@@ -32,6 +34,7 @@ const NO_STORE = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
+  "Permissions-Policy": PERMISSIONS_POLICY,
 } as const;
 const LOGIN_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 const MAX_BODY_BYTES = 4096;
@@ -40,15 +43,87 @@ const FAIL_WINDOW_MS = 10 * 60 * 1000;
 
 const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** 登录后的跳转地址只接受当前挂载路径下的站内路径,防止 open redirect */
+/** 去掉 URL 查询串里的口令类参数,避免登录 `next` / 重定向 Location 把 token 带进浏览器地址与日志 */
+const SENSITIVE_QUERY = /^(?:token|access|api[_-]?key|apikey|password|secret)$/i;
+function stripSensitiveQuery(value: string): string {
+  const q = value.indexOf("?");
+  if (q < 0) return value;
+  const base = value.slice(0, q);
+  const rest = value.slice(q + 1);
+  const hash = rest.indexOf("#");
+  const query = hash < 0 ? rest : rest.slice(0, hash);
+  const suffix = hash < 0 ? "" : rest.slice(hash);
+  const params = new URLSearchParams(query);
+  let changed = false;
+  for (const name of [...new Set(params.keys())]) {
+    if (SENSITIVE_QUERY.test(name)) { params.delete(name); changed = true; }
+  }
+  if (!changed) return value;
+  const cleaned = params.toString();
+  return `${base}${cleaned ? `?${cleaned}` : ""}${suffix}`;
+}
+
+/** 登录后的跳转地址只接受当前挂载路径下的站内路径,防止 open redirect;顺带剥离 token 类查询参数 */
 export function safeNextPath(raw: unknown, basePath = "/"): string {
   const base = normalizeBasePath(basePath);
-  const v = String(raw ?? "").trim();
-  if (!v.startsWith("/") || v.startsWith("//") || v.includes("\\") || /[\r\n]/.test(v)) return base;
-  if (base !== "/" && !v.startsWith(base)) return base;
+  const rawValue = String(raw ?? "").trim();
+  if (!rawValue.startsWith("/") || rawValue.startsWith("//") || rawValue.includes("\\") || /[\r\n]/.test(rawValue)) return base;
+  if (base !== "/" && !rawValue.startsWith(base)) return base;
   const loginPath = `${base}login`;
-  if (v === loginPath || v.startsWith(`${loginPath}?`) || v === `${base}logout`) return base;
-  return v;
+  if (rawValue === loginPath || rawValue.startsWith(`${loginPath}?`) || rawValue === `${base}logout`) return base;
+  return stripSensitiveQuery(rawValue);
+}
+
+/** 规范化 IP 字面量(去掉 IPv4 映射前缀/方括号/端口);不是 IP 返回 null,用于限速键校验 */
+function normalizeIp(raw: string): string | null {
+  let v = String(raw ?? "").trim();
+  if (!v) return null;
+  if (v.startsWith("[")) {
+    const end = v.indexOf("]");
+    if (end > 0) v = v.slice(1, end);
+  } else {
+    const ipv4WithPort = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(v);
+    if (ipv4WithPort) v = ipv4WithPort[1]!;
+  }
+  if (v.toLowerCase().startsWith("::ffff:")) {
+    const v4 = v.slice(7);
+    if (isIP(v4) === 4) return v4;
+  }
+  return isIP(v) ? v : null;
+}
+
+function isLoopbackIp(ip: string): boolean {
+  return ip === "::1" || /^127\./.test(ip);
+}
+
+/**
+ * 是否信任本机反向代理追加的 X-Forwarded-For。
+ * 显式 VRA_TRUST_PROXY=1/0 优先;否则 VRA_LAN_HOST 绑回环(如 nginx 反代部署)时视为受信代理。
+ */
+export function trustProxy(env: NodeJS.ProcessEnv = process.env): boolean {
+  const flag = String(env.VRA_TRUST_PROXY ?? "").trim().toLowerCase();
+  if (flag === "1" || flag === "true") return true;
+  if (flag === "0" || flag === "false") return false;
+  const host = String(env.VRA_LAN_HOST ?? "").trim().toLowerCase();
+  return host === "127.0.0.1" || host === "::1" || host === "localhost" || host === "[::1]";
+}
+
+/**
+ * 登录失败限速的客户端键。
+ * - 只有 TCP 对端是本机回环且配置了受信代理时才看 X-Forwarded-For;
+ * - 取**最右侧**的合法 IP:nginx `$proxy_add_x_forwarded_for` 会把真实对端地址追加在末尾,
+ *   客户端自己塞在左边的前缀不可信,不能用来绕过节流;
+ * - 直连(非回环对端或未声明受信代理)只认 socket 地址,伪造 X-Forwarded-For 无效。
+ */
+export function rateLimitClientKey(req: IncomingMessage, env: NodeJS.ProcessEnv = process.env): string {
+  const socketIp = normalizeIp(String(req.socket?.remoteAddress ?? "")) ?? "unknown";
+  if (isLoopbackIp(socketIp) && trustProxy(env)) {
+    const raw = req.headers["x-forwarded-for"];
+    const text = Array.isArray(raw) ? raw.join(",") : String(raw ?? "");
+    const attempts = text.split(",").map((part) => normalizeIp(part)).filter((part): part is string => part !== null);
+    if (attempts.length > 0) return attempts[attempts.length - 1]!;
+  }
+  return socketIp;
 }
 
 function requestIsHttpsLoose(req: IncomingMessage, env: NodeJS.ProcessEnv): boolean {
@@ -181,6 +256,10 @@ export function createLanLoginGate(opts: LanAuthOptions): Middleware {
     const row = fails.get(key);
     if (!row || now() - row.since > FAIL_WINDOW_MS) fails.set(key, { count: 1, since: now() });
     else row.count += 1;
+    // 防止长期运行被大量不同来源撑大内存:只在表过大时顺手清理已过期桶
+    if (fails.size > 1024) {
+      for (const [k, v] of fails) if (now() - v.since > FAIL_WINDOW_MS) fails.delete(k);
+    }
   };
 
   return (req, res, next) => {
@@ -190,7 +269,7 @@ export function createLanLoginGate(opts: LanAuthOptions): Middleware {
       catch { sendJson(res, 400, { error: "bad_request", message: "请求地址不合法" }); return; }
       const method = String(req.method ?? "GET").toUpperCase();
       const pathname = url.pathname;
-      const remote = String(req.socket?.remoteAddress ?? req.headers["x-forwarded-for"] ?? "unknown");
+      const remote = rateLimitClientKey(req, env);
 
       if (pathname === logoutPath) {
         redirect(res, 303, loginPath, [clearSessionCookieHeader(cookiePath)]);
