@@ -23,14 +23,14 @@ StartLimitIntervalSec=0
 Type=simple
 User=admin
 Group=admin
-WorkingDirectory=/home/admin/vibe-astock
+WorkingDirectory=/mnt/storage/projects/astock
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=NODE_ENV=production
 Environment=VRA_LAN=1
 Environment=VRA_LAN_HOST=127.0.0.1
 Environment=VRA_BASE_PATH=/a/
 Environment=VRA_PUSH_LINK_BASE=https://192.168.2.20/a
-ExecStart=/home/admin/vibe-astock/scripts/start --no-open
+ExecStart=/mnt/storage/projects/astock/scripts/start --no-open
 Restart=always
 RestartSec=5
 # 停止时先给启动器发 SIGTERM,由它同步关闭 API 与页面;超时后 systemd 再强杀整个 cgroup。
