@@ -321,6 +321,12 @@ export const backend = {
   testExaKey: () => call<ExaKeyTestResult>("/settings/exa-key/test", {
     method: "POST", body: JSON.stringify({}),
   }),
+  /** 通达信 MCP API Key(选填):只回来源和打码后的样子 */
+  tdxKey: () => call<TdxKeyStatus>("/settings/tdx-key"),
+  /** 保存通达信 MCP API Key;null = 清除 */
+  setTdxKey: (apiKey: string | null) => call<TdxKeyStatus>("/settings/tdx-key", {
+    method: "POST", body: JSON.stringify({ apiKey }),
+  }),
   reports: () => call<{
     id: string; name: string; size: number; ext: string; ts: number; uploaded_at: string;
     chars: number; pages: number | null; truncated: boolean; symbols: string[];
@@ -735,6 +741,15 @@ export interface ExaKeyTestResult {
   ok: true;
   duration_ms: number;
   results: number;
+}
+
+export interface TdxKeyStatus {
+  /** env = 环境变量 TDX_API_KEY / TDX_MCP_API_KEY 指定(页面不能改);saved = 设置页保存的;none = 没填 */
+  source: "env" | "saved" | "none";
+  /** 打码后的样子;没填为 null */
+  masked: string | null;
+  /** 格式对不对(环境变量设了但格式不对时 valid=false) */
+  valid: boolean;
 }
 
 export interface LocalAgentStatus {

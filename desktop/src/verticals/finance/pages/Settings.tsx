@@ -13,6 +13,7 @@ import { useAiRuntime } from "@/hooks/useAiRuntime";
 import { UpdateSettingsCard } from "@/components/UpdateSettingsCard";
 import { SecContactCard } from "@/components/SecContactCard";
 import { ExaKeyCard } from "@/components/ExaKeyCard";
+import { TdxKeyCard } from "@/components/TdxKeyCard";
 import { VaImportCard } from "@/components/VaImportCard";
 import { FontScaleOptions } from "@/components/ui/FontScaleMenu";
 import { useFontScale } from "@/lib/fontScale";
@@ -666,6 +667,7 @@ export function Settings() {
       <div className="mb-4"><FontScaleCard /></div>
       <div className="mb-4"><ExaKeyCard /></div>
       <div className="mb-4"><SecContactCard /></div>
+      <div className="mb-4"><TdxKeyCard /></div>
       <div className="mb-4"><UpdateSettingsCard /></div>
       <div className="mb-4"><VaImportCard /></div>
 

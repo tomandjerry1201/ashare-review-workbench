@@ -333,8 +333,9 @@ test("列表名称来源与设置页凭据:文件名只许单层 .json,凭据 id
   resetPlugin();
   registerPlugin(FINANCE_PLUGIN);
   assert.ok(Object.isFrozen(currentPlugin().runNameSources) && Object.isFrozen(currentPlugin().savedCredentials![0]));
-  assert.deepEqual(currentPlugin().savedCredentials!.map((c) => c.id), ["sec-contact", "exa-key"]);
+  assert.deepEqual(currentPlugin().savedCredentials!.map((c) => c.id), ["sec-contact", "exa-key", "tdx-key"]);
   assert.equal(typeof currentPlugin().savedCredentials!.find((c) => c.id === "exa-key")?.probe, "function", "Exa Key 声明了付费接口测试");
+  assert.equal(currentPlugin().savedCredentials!.find((c) => c.id === "tdx-key")?.probe, undefined, "通达信 MCP Key 不做连接测试");
 });
 
 test("__proto__ 之类的键要拒:写进普通对象会被静默吞掉,让整条配置凭空消失", () => {
