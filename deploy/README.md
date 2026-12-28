@@ -4,7 +4,20 @@
 
 > 不要把 `.local/`、密钥、访问口令、API token、`auth.json`、`tdx-api-key.json`、`.env` 或任何个人台账提交到仓库、贴进文档或发到外部。`.local/` 已 gitignore；文档里只写路径和变量名，不写真实值。
 >
-> 当前 systemd / nginx 模板与 `--prod-static` 启动参数已更新，但现网切换（`koma` 手工同步、重启与端到端健康检查）尚未执行；按本文步骤完成并通过 `/health/ready` 后才视为已切换。
+> 本机生产切换已于 2026-12-29 完成并冒烟验证，详见下方「0. 当前部署状态」。
+
+## 0. 当前部署状态（2026-12-29 已完成切换并验证）
+
+- 旧 unit / nginx 已备份到 `/root/vibe-astock-deploy-backup-20261229-041452/`。
+- `.local/state` 已创建并归运行用户所有（`admin:admin`，0700）。
+- systemd 已切为 `scripts/start --no-open --prod-static` 并重启成功（active）；运行进程为 `static-server.ts` + `api.ts`，无 vite dev；5940 / 8770 监听；`ASTOCK_HISTORY_DB`、`VRA_STATE_DIR`、`VRA_FETCH_*`、`VRA_EM_LOCK_TIMEOUT_SEC`、`VRA_HTTP_CROSS_PROCESS_THROTTLE` 等环境变量生效。
+- `/health` 返回 200 `ok:true`；`/health/ready` 返回 200 `ready`（`history_duckdb` 为 `uninitialized`，不是 skip，首次历史查询时初始化）；`/metrics` 返回 200 且已脱敏；历史库 `astock.db` 的 mtime/size 未变。
+- nginx 已同步 HSTS / `proxy_hide_header` / XFF / 脱敏日志并 reload；HTTPS `/a/` 302 跳转登录，`/a/login` 返回 200 且带 CSP/HSTS，`/comic/` 正常。
+- 剩余人工/风险项：
+  - 旧 `/var/log/nginx/koma.access.log` 历史日志仍含旧 token query，建议按现有日志轮转策略尽快清理；不要在文档、工单或聊天中引用日志原文。
+  - 维护写入历史 DuckDB 需要 root 权限（库文件权限受限），并须严格按 §5 维护窗口先停服务、备份、加锁再写入。
+  - 离线依赖漏洞审计尚未执行（见 §8），不视为已通过。
+  - 后续代码更新需以 `admin` 身份在 `desktop/` 用 `VRA_BASE_PATH=/a/ npm run build` 重建 `desktop/dist`，或重建后 `chown` 给运行用户，避免静态服务因属主/权限读不到产物；随后重启并检查 `/health`、`/health/ready`。
 
 ## 1. 前置准备
 
@@ -167,7 +180,7 @@ cp -a /mnt/storage/data/astock/astock.db /mnt/storage/data/astock/astock.db.bak-
 
 `status` 退出码 `0 = active`、`1 = free`；`acquire` 遇到有效锁返回 `2`；过期锁会自动回收。只有确认没有其他维护进程时才用 `--force` 释放。
 
-4. **校验与缺口**：`verify` 检查写入结果；真实库仍缺 `fund_daily`、`index_daily`、`market_breadth`、`app_daily_readings`、`app_settled_pool` 等表，相关读取按缺口或 `partial` 返回，不把缺失填成 0。`auction` 竞价字段等已有缺口见 [`docs/fork/统一历史数据源DuckDB方案_2026-12-28.md`](../docs/fork/统一历史数据源DuckDB方案_2026-12-28.md) §11.5 / §13。
+4. **校验与缺口**：`verify` 检查写入结果；真实库仍缺 `fund_daily`、`index_daily`、`market_breadth`、`app_daily_readings`、`app_settled_pool` 等表，相关读取按缺口或 `partial` 返回，不把缺失填成 0。`auction` 竞价字段等已有缺口见 [`docs/fork/统一历史数据源DuckDB方案_2026-12-28.md`](../docs/fork/统一历史数据源DuckDB方案_2026-12-28.md) §11.5 / §13。历史库文件权限受限，维护写入需 root 权限执行；不要在运行中的服务旁直接写库。
 
 5. **重启并检查**：
 
@@ -180,7 +193,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/health/ready
 
 ## 6. 升级、回滚与备份
 
-- **升级**：拉取/合并代码后先看依赖是否变化（必要时重跑 `scripts/setup`），再在 `desktop` 里用与挂载路径一致的 `VRA_BASE_PATH=/a/ npm run build` 重新构建，最后 `sudo systemctl restart vibe-astock.service` 并检查 `/health`、`/health/ready`。
+- **升级**：拉取/合并代码后先看依赖是否变化（必要时重跑 `scripts/setup`），再以 `admin` 身份（或重建后 chown 给运行用户）在 `desktop` 里用与挂载路径一致的 `VRA_BASE_PATH=/a/ npm run build` 重新构建，最后 `sudo systemctl restart vibe-astock.service` 并检查 `/health`、`/health/ready`（`history_duckdb` 首次查询会从 `uninitialized` 变为就绪）。
 - **回滚**：先 `sudo systemctl stop vibe-astock.service`，切回上一版代码/提交并按 `VRA_BASE_PATH=/a/ npm run build` 重建页面，再启动检查；不要在运行中回滚页面或替换 `astock.db`。若维护窗口已经写入历史库并需要回退，停服务后从维护前的 `.bak-<日期>` 恢复，再校验并启动。
 - **应用台账备份**：台账迁移、CSV/表格导入、交割单导入和旧版导入前的备份都写入 `.local/data.sqlite3` 的 `ledger_backups` 表（备份标识形如 `ledger/持仓导入备份-YYYY-MM-DD`），不再创建 `ledger/.../` 目录；界面会显示备份标识，恢复时按标识从数据库导出。整份备份 `.local/data.sqlite3` 即可保留这些备份。
 - `.local/` 是个人私有数据：不要删除、不要提交、不要放进公开备份或分享包；其中包含交易、持仓、对话、运行产物、访问口令和 API token。

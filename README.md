@@ -47,7 +47,7 @@ v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用
 本仓库是 [Vibe AStock](https://github.com/simonlin1212/vibe-astock) 的自维护 fork（上游 v2.0.0+ 底座来自 [Vibe Research](https://github.com/simonlin1212/Vibe-Research)），研究方法、数据脚本和计算口径继续跟随上游；本 fork 的主要差异：
 
 - **AI 接入与联网搜索**：新增 OpenCode Go 订阅（OpenCode Console 个人 API key + OpenAI 兼容地址，自动带 `x-opencode-session` 与产品 User-Agent）；「接入 AI」页可填 Exa API key（或 `VRA_EXA_API_KEY`），没填时沿用免费公开通道。
-- **访问控制与部署**：局域网模式增加单用户登录（scrypt 密码哈希 + HttpOnly 签名 Cookie，登录页不显示产品名或站点类型提示），未配置密码拒绝启动；支持 `/a/` 子路径挂载与 HTTPS 反向代理；生产部署用 `scripts/start --prod-static` 托管 `desktop/dist`，模板见 [`deploy/vibe-astock.service`](deploy/vibe-astock.service)、[`deploy/nginx.conf`](deploy/nginx.conf) 和 [`deploy/README.md`](deploy/README.md)。
+- **访问控制与部署**：局域网模式增加单用户登录（scrypt 密码哈希 + HttpOnly 签名 Cookie，登录页不显示产品名或站点类型提示），未配置密码拒绝启动；支持 `/a/` 子路径挂载与 HTTPS 反向代理；生产部署用 `scripts/start --prod-static` 托管 `desktop/dist`，模板见 [`deploy/vibe-astock.service`](deploy/vibe-astock.service)、[`deploy/nginx.conf`](deploy/nginx.conf) 和 [`deploy/README.md`](deploy/README.md)。本机生产切换已于 2026-12-29 完成并冒烟验证。
 - **历史行情库**：可设置 `ASTOCK_HISTORY_DB` 只读接入统一 DuckDB 历史库（`/mnt/storage/data/astock/astock.db`）；未设置时回退旧 `.local/history` 派生库，设置后库不可用或必要表缺失按错误/缺口说明；运行时异步查询、维护写窗口与缺表处理见 [`docs/fork/统一历史数据源DuckDB方案_2026-12-28.md`](docs/fork/统一历史数据源DuckDB方案_2026-12-28.md)。
 - **交割单与推送**：持仓页提供世纪证券交割单导入（本机解析、`source_ref` 幂等去重、写入前备份到本机数据库 `ledger_backups` 表）；「提醒」页增加 Bark 推送（官方 `api.day.app`），key 只留本机并打码显示。
 - **安全与运维**：统一安全响应头/CSP（HSTS 仅 HTTPS）、`/health`、`/health/ready`、`/metrics`、结构化访问日志与 `X-Request-Id`；`scripts/maintenance/cleanup_local.py` 白名单清理 `.local` 可再生缓存，`scripts/security-audit` 做依赖漏洞审计。完整命令与环境变量见 [`deploy/README.md`](deploy/README.md)。
@@ -496,6 +496,8 @@ scripts/start --remote --no-open --public-url https://<平台给页面端口（�
 
 生产环境的关键环境变量、维护窗口、升级回滚、清理脚本和密钥安全见 [`deploy/README.md`](deploy/README.md)。安全头（CSP、`X-Frame-Options`、`Referrer-Policy` 等）由应用统一设置，HSTS 只在 HTTPS 下发送；nginx 访问日志模板不记录查询串，避免登录/访问口令进入日志。
 
+**本机生产状态（2026-12-29，已完成切换并冒烟验证）**：旧 unit / nginx 已备份到 `/root/vibe-astock-deploy-backup-20261229-041452/`；`.local/state` 已创建（`admin:admin`，0700）；systemd 已切为 `scripts/start --no-open --prod-static`，运行进程为 `static-server.ts` + `api.ts`（无 vite dev），5940 / 8770 监听，`ASTOCK_HISTORY_DB` / `VRA_STATE_DIR` / `VRA_FETCH_*` 等环境变量生效；`/health` 返回 200 `ok:true`，`/health/ready` 返回 200 `ready`（`history_duckdb` 为 `uninitialized`，首次查询时初始化，不是 skip），`/metrics` 返回 200 且脱敏；历史库 mtime/size 未变。nginx 已同步 HSTS / `proxy_hide_header` / XFF / 脱敏日志并 reload；HTTPS `/a/` 302 跳转登录，`/a/login` 返回 200 并带 CSP/HSTS，`/comic/` 正常。剩余人工/风险项：旧 `/var/log/nginx/koma.access.log` 历史日志仍含旧 token query，建议轮转清理；维护写库需 root 权限并按维护窗口执行；离线依赖审计尚未执行；后续代码更新需以 admin 重建 `desktop/dist` 或 chown 处理权限。
+
 本机 API（默认 `127.0.0.1:8770`）提供只读运维端点，均需 Bearer token（`.local/api.token` 或 `VRA_API_TOKEN`）：
 
 - `GET /health`：存活探针，返回 `{ok, version}`。
@@ -586,8 +588,8 @@ Cursor：在 `~/.cursor/mcp.json`（只给某个项目用就放项目里的 `.cu
 - 港股、美股六阶段研究和 Vibe Research 是同一套代码：Vibe Research v2.1.0 发布前用 Claude Code 订阅各真跑了一只完整研究（苹果、腾讯控股），美股按现在的判分硬测试全部通过（报告数字 142/142 对上出处），港股只差一项：报告里还有 3 处数字真没标出处。其他 AI 来源还没在港股、美股上跑过硬测试。研究过去某天的港股时，东财会把旧报告期的公告日改成之后再次披露的日期，按公告日筛选会保守地丢掉这些期，近四季合计可能算不出（只会少用数据，不会用到研究日之后才公布的数）。ADR 与本地股的换股比例本版不处理。
 - 远程访问只支持 macOS / Linux。
 - 源码运行需要本机依赖环境。
-- 本轮（2026-12-29）最终验收：orchestrator 类型检查通过，全量顺序测试 **1636 项：1628 通过、0 失败、8 项 Windows 专项跳过**；desktop 类型检查与 `VRA_BASE_PATH=/a/` 生产构建通过，全量 **472/472** 通过；data-access 与 maintenance pytest **975 项通过**；mypy 全量仅剩既有基线 `backtest/scenario_replay.py:272`（该文件 HEAD 未改，非本轮引入），本轮新增错误已清零，定向 mypy 3 个文件通过；`secret-scan` 的 worktree / tree / all 扫描通过；真实 `astock.db` 只读冒烟通过（2026-12-28 读数 44 涨停 / 17 炸板等，DB mtime 未变，事件循环最大延迟约 75ms）；静态服务临时端口冒烟通过。真实依赖漏洞审计因离线未执行；生产部署切换（现网 nginx 手工同步与 systemd `--prod-static` 切换）尚未执行，不把这两项视为已验证。
-- 统一 DuckDB 历史库当前仍缺 `fund_daily` / `index_daily` / `market_breadth` / `app_daily_readings` / `app_settled_pool` 等表，相关读取按缺口或 `partial` 返回；真实全量压测与生产部署切换验证尚未完成（模板/配置见 [`deploy/README.md`](deploy/README.md) 和[统一历史数据源方案](docs/fork/统一历史数据源DuckDB方案_2026-12-28.md)）。
+- 本轮（2026-12-29）最终验收：orchestrator 类型检查通过，全量顺序测试 **1636 项：1628 通过、0 失败、8 项 Windows 专项跳过**；desktop 类型检查与 `VRA_BASE_PATH=/a/` 生产构建通过，全量 **472/472** 通过；data-access 与 maintenance pytest **975 项通过**；mypy 全量仅剩既有基线 `backtest/scenario_replay.py:272`（该文件 HEAD 未改，非本轮引入），本轮新增错误已清零，定向 mypy 3 个文件通过；`secret-scan` 的 worktree / tree / all 扫描通过；真实 `astock.db` 只读冒烟通过（2026-12-28 读数 44 涨停 / 17 炸板等，DB mtime 未变，事件循环最大延迟约 75ms）；静态服务临时端口冒烟通过；生产部署切换已于 2026-12-29 完成并冒烟验证（见上文「生产部署」）。真实依赖漏洞审计因离线未执行，不视为已通过。
+- 统一 DuckDB 历史库当前仍缺 `fund_daily` / `index_daily` / `market_breadth` / `app_daily_readings` / `app_settled_pool` 等表，相关读取按缺口或 `partial` 返回；真实全量压测尚未完成（模板/配置见 [`deploy/README.md`](deploy/README.md) 和[统一历史数据源方案](docs/fork/统一历史数据源DuckDB方案_2026-12-28.md)）。
 
 ## 开发与测试
 
