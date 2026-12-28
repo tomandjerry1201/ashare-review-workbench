@@ -222,10 +222,10 @@ export const FINANCE_PLUGIN: Plugin = {
   // 设置页选填凭据:SEC 联系方式(EDGAR 要求请求头里写访问者的英文姓名和邮箱)、联网搜索的 Exa API Key、
   // 通达信 MCP 的 API Key(盘后三池数据源)
   savedCredentials: [SEC_CONTACT_CREDENTIAL, EXA_KEY_CREDENTIAL, TDX_KEY_CREDENTIAL],
-  doctorChecks: ({ dataRoot }) => {
+  doctorChecks: async ({ dataRoot }) => {
     const rows = thermoLedgerOverview({ dataRoot });
     const bad = rows.filter((r) => r.unreadable || r.dropped > 0);
-    const history = historyStoreHealth(dataRoot);
+    const history = await historyStoreHealth(dataRoot);
     return [{
       id: "thermo_history", title: "温度计历史序列", status: bad.length ? "warn" : "ok",
       detail: rows.length

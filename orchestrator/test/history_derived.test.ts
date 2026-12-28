@@ -451,8 +451,8 @@ test("派生库口径:六项读数/首日缺失不填 0/炸板池来源/raw 回�
 });
 
 // ---------------------------------------------------------------- 覆盖 / 交易日窗口
-test("historyCoverage 与交易日窗口(含周末/非交易日/失败不抛错)", () => {
-  const cov = historyCoverage(dataRoot);
+test("historyCoverage 与交易日窗口(含周末/非交易日/失败不抛错)", async () => {
+  const cov = await historyCoverage(dataRoot);
   assert.equal(cov.available, true);
   assert.equal(cov.pack_dir, packDir);
   assert.equal(cov.min_date, "2026-01-05");
@@ -463,21 +463,21 @@ test("historyCoverage 与交易日窗口(含周末/非交易日/失败不抛错)
   assert.equal(typeof cov.built_at, "string");
   assert.equal(cov.pack_available, true);
 
-  const w4 = historyTradingWindow(dataRoot, "2026-01-12", 4);
+  const w4 = await historyTradingWindow(dataRoot, "2026-01-12", 4);
   assert.equal(w4.available, true);
   assert.deepEqual(w4.window, ["2026-01-07", "2026-01-08", "2026-01-09", "2026-01-12"]);
   assert.equal(w4.includes_end_date, true);
-  assert.deepEqual(readHistoryTradingDays(dataRoot, "2026-01-11", 3), ["2026-01-07", "2026-01-08", "2026-01-09"]);
-  const all = historyTradingWindow(dataRoot, "2026-01-12", 99);
+  assert.deepEqual(await readHistoryTradingDays(dataRoot, "2026-01-11", 3), ["2026-01-07", "2026-01-08", "2026-01-09"]);
+  const all = await historyTradingWindow(dataRoot, "2026-01-12", 99);
   assert.equal(all.window.length, 6);
-  assert.equal(historyTradingWindow(dataRoot, "2026-01-12", 0).available, false);
-  assert.equal(historyTradingWindow(dataRoot, "bad-date", 3).available, false);
-  assert.deepEqual(historyTradingWindow(dataRoot, "2025-01-01", 3).window, []);
+  assert.equal((await historyTradingWindow(dataRoot, "2026-01-12", 0)).available, false);
+  assert.equal((await historyTradingWindow(dataRoot, "bad-date", 3)).available, false);
+  assert.deepEqual((await historyTradingWindow(dataRoot, "2025-01-01", 3)).window, []);
 });
 
 // ---------------------------------------------------------------- 六项读数信封
-test("readHistoryDaily: envelope 证据字段可被 valuesOf 提取六项,缺失项为 null 不造 0", () => {
-  const d2 = readHistoryDaily(dataRoot, "2026-01-06");
+test("readHistoryDaily: envelope 证据字段可被 valuesOf 提取六项,缺失项为 null 不造 0", async () => {
+  const d2 = await readHistoryDaily(dataRoot, "2026-01-06");
   assert.equal(d2.available, true);
   assert.equal(d2.status, "partial");
   assert.equal(d2.source, HISTORY_ARCHIVE_SOURCE);
@@ -503,13 +503,13 @@ test("readHistoryDaily: envelope 证据字段可被 valuesOf 提取六项,缺失
   assert.ok(env.evidence.every((e) => e.source === "archive-derived"));
   assert.ok(env.evidence.some((e) => e.field === "promotion_rate" && e.record_key === "1进2" && e.value === 1));
 
-  const d5 = readHistoryDaily(dataRoot, "2026-01-09");
+  const d5 = await readHistoryDaily(dataRoot, "2026-01-09");
   assert.equal(d5.status, "partial");
   assert.equal(valuesOf(d5.envelope).money_effect, 10);
   assert.equal(valuesOf(d5.envelope).promotion_1to2, 0.333);
 
   // 首日:无前日 → 无赚钱效应/1进2;valuesOf 得到 null;evidence 不放这些字段
-  const d1 = readHistoryDaily(dataRoot, "2026-01-05");
+  const d1 = await readHistoryDaily(dataRoot, "2026-01-05");
   assert.equal(d1.available, true);
   const v1 = valuesOf(d1.envelope);
   assert.equal(v1.limit_up, 2);
@@ -522,13 +522,13 @@ test("readHistoryDaily: envelope 证据字段可被 valuesOf 提取六项,缺失
   assert.equal(String(d1.envelope!.extra.text).includes("中位 —"), true);
 
   // D6 炸板池缺失:broken_rate 为 null 而非 0
-  const d6 = readHistoryDaily(dataRoot, "2026-01-12");
+  const d6 = await readHistoryDaily(dataRoot, "2026-01-12");
   assert.equal(valuesOf(d6.envelope).broken_rate, null);
   assert.ok(!d6.envelope!.evidence.some((e) => e.field === "broken_rate"));
   assert.equal(d6.status, "partial");
 
   // D7 1进2 分母 0:promotion_rate 为 null,但 base=0/promoted=0 作为事实保留在 extra.result
-  const d7 = readHistoryDaily(dataRoot, "2026-01-13");
+  const d7 = await readHistoryDaily(dataRoot, "2026-01-13");
   const v7 = valuesOf(d7.envelope);
   assert.equal(v7.promotion_1to2, null);
   assert.equal(v7.broken_rate, 0);
@@ -537,7 +537,7 @@ test("readHistoryDaily: envelope 证据字段可被 valuesOf 提取六项,缺失
   assert.equal(result7.promotion_promoted, 0);
 
   // 未覆盖日期
-  const none = readHistoryDaily(dataRoot, "2025-01-01");
+  const none = await readHistoryDaily(dataRoot, "2025-01-01");
   assert.equal(none.available, false);
   assert.equal(none.envelope, null);
   assert.equal(none.status, "missing");
@@ -545,8 +545,8 @@ test("readHistoryDaily: envelope 证据字段可被 valuesOf 提取六项,缺失
 });
 
 // ---------------------------------------------------------------- 涨停池 / 炸板池
-test("readHistoryPools / readHistoryPoolDoc: ZtStock 映射、tdx 回退与 parsePool 兼容", () => {
-  const d2 = readHistoryPools(dataRoot, "2026-01-06");
+test("readHistoryPools / readHistoryPoolDoc: ZtStock 映射、tdx 回退与 parsePool 兼容", async () => {
+  const d2 = await readHistoryPools(dataRoot, "2026-01-06");
   assert.equal(d2.available, true);
   assert.equal(d2.source, "archive-derived");
   assert.equal(d2.zt?.length, 3);
@@ -568,7 +568,7 @@ test("readHistoryPools / readHistoryPoolDoc: ZtStock 映射、tdx 回退与 pars
   });
 
   // D4: zb_daily 优先;连板数空 → boards null(环境层按 1)
-  const d4 = readHistoryPools(dataRoot, "2026-01-08");
+  const d4 = await readHistoryPools(dataRoot, "2026-01-08");
   assert.equal(d4.zb_source, "zb_daily");
   assert.equal(d4.zb?.length, 2);
   assert.equal(d4.note, "");
@@ -580,44 +580,44 @@ test("readHistoryPools / readHistoryPoolDoc: ZtStock 映射、tdx 回退与 pars
   assert.equal(d4.zb?.find((s) => s.symbol === "000007")?.broken_times, 2);
 
   // D3:冒号格式首次封板时间归一成 HH:MM:SS
-  const d3 = readHistoryPools(dataRoot, "2026-01-07");
+  const d3 = await readHistoryPools(dataRoot, "2026-01-07");
   assert.equal(d3.zt?.find((s) => s.symbol === "000006")?.first_seal, "09:45:00");
 
   // D6:炸板池无数据 → zb null + note(不当空池)
-  const d6 = readHistoryPools(dataRoot, "2026-01-12");
+  const d6 = await readHistoryPools(dataRoot, "2026-01-12");
   assert.equal(d6.available, true);
   assert.ok((d6.zt?.length ?? 0) > 0);
   assert.equal(d6.zb, null);
   assert.match(d6.note, /炸板池为空或未收录/);
 
   // 未覆盖日期
-  const missing = readHistoryPools(dataRoot, "2025-01-01");
+  const missing = await readHistoryPools(dataRoot, "2025-01-01");
   assert.equal(missing.available, false);
   assert.equal(missing.zt, null);
   assert.equal(missing.zb, null);
   assert.match(missing.note, /未收录/);
 
   // 原始兼容文档 → parsePool 得到同一结果
-  const docZt = readHistoryPoolDoc(dataRoot, "em_zt_pool", "2026-01-06");
+  const docZt = await readHistoryPoolDoc(dataRoot, "em_zt_pool", "2026-01-06");
   assert.equal(docZt.data?.pool.length, 3);
   assert.equal(docZt.data?.pool.find((x) => x.c === "000001")?.fbt, 92500);
   assert.deepEqual(parsePool(docZt), d2.zt);
-  const docZb = readHistoryPoolDoc(dataRoot, "em_zb_pool", "2026-01-06");
+  const docZb = await readHistoryPoolDoc(dataRoot, "em_zb_pool", "2026-01-06");
   assert.equal(docZb.data?.pool.length, 1);
   assert.equal(docZb.data?.pool[0]?.fbt, 100000);
   assert.equal(docZb.note, "炸板池来自通达信(字段较少)");
   assert.deepEqual(parsePool(docZb), d2.zb);
-  const docD6 = readHistoryPoolDoc(dataRoot, "em_zb_pool", "2026-01-12");
+  const docD6 = await readHistoryPoolDoc(dataRoot, "em_zb_pool", "2026-01-12");
   assert.equal(docD6.data, null);
   assert.equal(parsePool(docD6), null);
-  const docBad = readHistoryPoolDoc(dataRoot, "em_unknown", "2026-01-06");
+  const docBad = await readHistoryPoolDoc(dataRoot, "em_unknown", "2026-01-06");
   assert.equal(docBad.data, null);
   assert.match(docBad.note, /不支持/);
 });
 
 // ---------------------------------------------------------------- settled 兼容形状
-test("readHistorySettled: rows/sample/partial 与首次封板时间标注", () => {
-  const d2 = readHistorySettled(dataRoot, "2026-01-06");
+test("readHistorySettled: rows/sample/partial 与首次封板时间标注", async () => {
+  const d2 = await readHistorySettled(dataRoot, "2026-01-06");
   assert.equal(d2.available, true);
   assert.equal(d2.prev_date, "2026-01-05");
   assert.equal(d2.sample, 2);
@@ -631,7 +631,7 @@ test("readHistorySettled: rows/sample/partial 与首次封板时间标注", () =
   assert.match(d2.note, /首次封板时间/);
   assert.match(d2.note, /archive-derived/);
 
-  const d3 = readHistorySettled(dataRoot, "2026-01-07");
+  const d3 = await readHistorySettled(dataRoot, "2026-01-07");
   assert.equal(d3.available, true);
   assert.equal(d3.sample, 2);
   assert.equal(d3.expected_sample, 3);
@@ -639,20 +639,20 @@ test("readHistorySettled: rows/sample/partial 与首次封板时间标注", () =
   assert.equal(d3.coverage_rate, 0.667);
   assert.ok(!d3.rows.some((r) => r.code === "000005"));
 
-  const first = readHistorySettled(dataRoot, "2026-01-05");
+  const first = await readHistorySettled(dataRoot, "2026-01-05");
   assert.equal(first.available, false);
   assert.equal(first.rows.length, 0);
 });
 
 // ---------------------------------------------------------------- 龙虎榜映射与单位换算
-test("readLhbDaily / readLhbSeat:元→万元(保留 1 位)、空值保持 null、形状兼容", () => {
+test("readLhbDaily / readLhbSeat:元→万元(保留 1 位)、空值保持 null、形状兼容", async () => {
   assert.equal(yuanToWan(10_000_000), 1000);
   assert.equal(yuanToWan(12_345_678.9), 1234.6);
   assert.equal(yuanToWan(-2_000_000), -200);
   assert.equal(yuanToWan(0), 0);
   assert.equal(yuanToWan(null), null);
 
-  const daily = readLhbDaily(dataRoot, "2026-01-06");
+  const daily = await readLhbDaily(dataRoot, "2026-01-06");
   assert.equal(daily.available, true);
   assert.equal(daily.source, "archive-derived");
   assert.equal(daily.date, "2026-01-06");
@@ -682,13 +682,13 @@ test("readLhbDaily / readLhbSeat:元→万元(保留 1 位)、空值保持 null�
     turnover_pct: null,
   });
 
-  const empty = readLhbDaily(dataRoot, "2026-01-13");
+  const empty = await readLhbDaily(dataRoot, "2026-01-13");
   assert.equal(empty.available, false);
   assert.deepEqual(empty.stocks, []);
   assert.match(empty.note, /无历史龙虎榜记录/);
-  assert.equal(readLhbDaily(dataRoot, "bad").available, false);
+  assert.equal((await readLhbDaily(dataRoot, "bad")).available, false);
 
-  const seats4 = readLhbSeat(dataRoot, "2026-01-06", "000004");
+  const seats4 = await readLhbSeat(dataRoot, "2026-01-06", "000004");
   assert.equal(seats4.available, true);
   assert.equal(seats4.total_records, 2);
   assert.deepEqual(seats4.seats.map((s) => [s.code, s.side, s.rank, s.seat_name, s.buy_wan, s.sell_wan, s.net_wan, s.seat_kind]), [
@@ -697,20 +697,20 @@ test("readLhbDaily / readLhbSeat:元→万元(保留 1 位)、空值保持 null�
   ]);
   assert.equal(seats4.seats[0]!.buy_amount_yuan, 10_000_000);
 
-  const allSeats = readLhbSeat(dataRoot, "2026-01-06");
+  const allSeats = await readLhbSeat(dataRoot, "2026-01-06");
   assert.equal(allSeats.total_records, 3);
   const nullSeat = allSeats.seats.find((s) => s.code === "000005")!;
   assert.equal(nullSeat.buy_wan, 5.5);
   assert.equal(nullSeat.sell_wan, null);
   assert.equal(nullSeat.net_wan, null);
   assert.equal(nullSeat.sell_amount_yuan, null);
-  assert.equal(readLhbSeat(dataRoot, "2026-01-06", "123").available, false);
-  assert.equal(readLhbSeat(dataRoot, "2026-01-13").available, false);
+  assert.equal((await readLhbSeat(dataRoot, "2026-01-06", "123")).available, false);
+  assert.equal((await readLhbSeat(dataRoot, "2026-01-13")).available, false);
 });
 
 // ---------------------------------------------------------------- ETF/LOF 补全库
-test("readBackfillKline:补全库缺失返回 available:false;daily_bars 兼容发现与 qfq 优先;旧表名兼容", () => {
-  const noFile = readBackfillKline(dataRoot, "510300", "2026-01-05", "2026-01-09");
+test("readBackfillKline:补全库缺失返回 available:false;daily_bars 兼容发现与 qfq 优先;旧表名兼容", async () => {
+  const noFile = await readBackfillKline(dataRoot, "510300", "2026-01-05", "2026-01-09");
   assert.equal(noFile.available, false);
   assert.deepEqual(noFile.rows, []);
   assert.match(String(noFile.reason), /backfill\.sqlite3 不存在/);
@@ -741,7 +741,7 @@ test("readBackfillKline:补全库缺失返回 available:false;daily_bars 兼容�
   ins.run("159915", "2026-01-06", 2.0, 2.1, 1.9, 2.05, 500, 1025000, "手", 2.0, "qfq", "tencent", "tx_kline", "r4", null, "2026-01-06T20:00:00+08:00", "ok");
   bf.close();
 
-  const bfRes = readBackfillKline(bfRoot, "510300", "2026-01-05", "2026-01-09");
+  const bfRes = await readBackfillKline(bfRoot, "510300", "2026-01-05", "2026-01-09");
   assert.equal(bfRes.available, true);
   assert.equal(bfRes.source, "local-history");
   assert.equal(bfRes.adjustment, "qfq");
@@ -754,11 +754,11 @@ test("readBackfillKline:补全库缺失返回 available:false;daily_bars 兼容�
   assert.equal(bfRes.rows[0]!.status, "ok");
   assert.equal(bfRes.rows[0]!.fetched_at, "2026-01-05T20:00:00+08:00");
 
-  const noneRange = readBackfillKline(bfRoot, "510300", "2026-01-20", "2026-01-25");
+  const noneRange = await readBackfillKline(bfRoot, "510300", "2026-01-20", "2026-01-25");
   assert.equal(noneRange.available, false);
   assert.deepEqual(noneRange.rows, []);
-  assert.equal(readBackfillKline(bfRoot, "ABC", "2026-01-05", "2026-01-09").available, false);
-  assert.equal(readBackfillKline(bfRoot, "510300", "2026-01-09", "2026-01-05").available, false);
+  assert.equal((await readBackfillKline(bfRoot, "ABC", "2026-01-05", "2026-01-09")).available, false);
+  assert.equal((await readBackfillKline(bfRoot, "510300", "2026-01-09", "2026-01-05")).available, false);
 
   // 兼容旧表名/列名(无 adjustment 列 → 视为 none)
   const legacyRoot = path.join(tmpRoot, "backfillLegacy");
@@ -769,7 +769,7 @@ test("readBackfillKline:补全库缺失返回 available:false;daily_bars 兼容�
   lg.prepare("INSERT INTO etf_daily(code,date,open,high,low,close,volume,amount) VALUES (?,?,?,?,?,?,?,?)")
     .run("159915", "20260106", 2.0, 2.1, 1.9, 2.05, 500, 1025000);
   lg.close();
-  const legacyRes = readBackfillKline(legacyRoot, "159915", "2026-01-05", "2026-01-09");
+  const legacyRes = await readBackfillKline(legacyRoot, "159915", "2026-01-05", "2026-01-09");
   assert.equal(legacyRes.available, true);
   assert.equal(legacyRes.adjustment, "none");
   assert.equal(legacyRes.rows.length, 1);
@@ -777,34 +777,34 @@ test("readBackfillKline:补全库缺失返回 available:false;daily_bars 兼容�
 });
 
 // ---------------------------------------------------------------- 失败/安全路径
-test("缺失/损坏/符号链接:一律返回 unavailable,不抛致命错", (t) => {
+test("缺失/损坏/符号链接:一律返回 unavailable,不抛致命错", async (t) => {
   const emptyRoot = path.join(tmpRoot, "noHistory");
-  const cov = historyCoverage(emptyRoot);
+  const cov = await historyCoverage(emptyRoot);
   assert.equal(cov.available, false);
   assert.match(String(cov.reason), /不存在/);
-  assert.equal(readHistoryDaily(emptyRoot, "2026-01-06").available, false);
-  assert.equal(readHistoryDaily(emptyRoot, "2026-01-06").envelope, null);
-  assert.equal(readHistoryPools(emptyRoot, "2026-01-06").zt, null);
-  assert.equal(readHistoryPoolDoc(emptyRoot, "em_zt_pool", "2026-01-06").data, null);
-  assert.equal(readHistorySettled(emptyRoot, "2026-01-06").available, false);
-  assert.equal(historyTradingWindow(emptyRoot, "2026-01-06", 3).available, false);
-  assert.equal(readLhbDaily(emptyRoot, "2026-01-06").available, false);
-  assert.equal(readLhbSeat(emptyRoot, "2026-01-06").available, false);
-  assert.equal(readBackfillKline(emptyRoot, "510300", "2026-01-05", "2026-01-09").available, false);
+  assert.equal((await readHistoryDaily(emptyRoot, "2026-01-06")).available, false);
+  assert.equal((await readHistoryDaily(emptyRoot, "2026-01-06")).envelope, null);
+  assert.equal((await readHistoryPools(emptyRoot, "2026-01-06")).zt, null);
+  assert.equal((await readHistoryPoolDoc(emptyRoot, "em_zt_pool", "2026-01-06")).data, null);
+  assert.equal((await readHistorySettled(emptyRoot, "2026-01-06")).available, false);
+  assert.equal((await historyTradingWindow(emptyRoot, "2026-01-06", 3)).available, false);
+  assert.equal((await readLhbDaily(emptyRoot, "2026-01-06")).available, false);
+  assert.equal((await readLhbSeat(emptyRoot, "2026-01-06")).available, false);
+  assert.equal((await readBackfillKline(emptyRoot, "510300", "2026-01-05", "2026-01-09")).available, false);
 
   // 损坏的派生库
   const corruptRoot = path.join(tmpRoot, "corrupt");
   const corruptPath = historyDerivedPath(corruptRoot);
   fs.mkdirSync(path.dirname(corruptPath), { recursive: true });
   fs.writeFileSync(corruptPath, "this is not a sqlite database");
-  const corruptCov = historyCoverage(corruptRoot);
+  const corruptCov = await historyCoverage(corruptRoot);
   assert.equal(corruptCov.available, false);
   assert.ok(String(corruptCov.reason).length > 0);
-  const corruptDaily = readHistoryDaily(corruptRoot, "2026-01-06");
+  const corruptDaily = await readHistoryDaily(corruptRoot, "2026-01-06");
   assert.equal(corruptDaily.available, false);
   assert.equal(corruptDaily.status, "missing");
-  assert.equal(historyTradingWindow(corruptRoot, "2026-01-06", 3).available, false);
-  assert.equal(readHistorySettled(corruptRoot, "2026-01-06").available, false);
+  assert.equal((await historyTradingWindow(corruptRoot, "2026-01-06", 3)).available, false);
+  assert.equal((await readHistorySettled(corruptRoot, "2026-01-06")).available, false);
 
   // schema_version 不匹配
   const verRoot = path.join(tmpRoot, "badVersion");
@@ -814,7 +814,7 @@ test("缺失/损坏/符号链接:一律返回 unavailable,不抛致命错", (t) 
   const vdb = new DatabaseSync(verPath);
   vdb.exec("UPDATE meta SET value='999' WHERE key='schema_version'");
   vdb.close();
-  const verCov = historyCoverage(verRoot);
+  const verCov = await historyCoverage(verRoot);
   assert.equal(verCov.available, false);
   assert.match(String(verCov.reason), /schema_version/);
 
@@ -828,10 +828,10 @@ test("缺失/损坏/符号链接:一律返回 unavailable,不抛致命错", (t) 
     t.skip(`无法创建符号链接,跳过: ${String(e)}`);
     return;
   }
-  const linkCov = historyCoverage(linkRoot);
+  const linkCov = await historyCoverage(linkRoot);
   assert.equal(linkCov.available, false);
   assert.match(String(linkCov.reason), /符号链接/);
-  const linkDaily = readHistoryDaily(linkRoot, "2026-01-06");
+  const linkDaily = await readHistoryDaily(linkRoot, "2026-01-06");
   assert.equal(linkDaily.available, false);
   assert.match(String(linkDaily.reason), /符号链接/);
 
@@ -846,9 +846,9 @@ test("缺失/损坏/符号链接:一律返回 unavailable,不抛致命错", (t) 
     t.skip(`无法创建目录符号链接,跳过: ${String(e)}`);
     return;
   }
-  const poolsRes = readHistoryPools(packLinkRoot, "2026-01-06");
+  const poolsRes = await readHistoryPools(packLinkRoot, "2026-01-06");
   assert.equal(poolsRes.available, false);
   assert.equal(poolsRes.zt, null);
   assert.match(poolsRes.note, /符号链接/);
-  assert.equal(readLhbDaily(packLinkRoot, "2026-01-06").available, false);
+  assert.equal((await readLhbDaily(packLinkRoot, "2026-01-06")).available, false);
 });

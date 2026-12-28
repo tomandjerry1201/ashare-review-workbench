@@ -193,14 +193,14 @@ interface Envelope {
   missing: unknown[];
 }
 
-test("historyEndpointResult / archiveDailyDragonTiger: 历史日期返回 archive-derived 信封,字段/单位/排序/mapper 口径一致且只读", () => {
+test("historyEndpointResult / archiveDailyDragonTiger: 历史日期返回 archive-derived 信封,字段/单位/排序/mapper 口径一致且只读", async () => {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "va-hlhb-unit-"));
   try {
     createHistoryFixture(dataRoot, { rows: BASE_ROWS, days: ["2025-03-04", "2025-03-05", "2025-03-06", "2025-03-07"] });
     const lhbFile = path.join(historyPackDir(dataRoot), "zt_data", "lhb.db");
     const before = hashFile(lhbFile);
 
-    const res = historyEndpointResult(dataRoot, "em_daily_dragon_tiger", { trade_date: "20250305" }, NOW);
+    const res = await historyEndpointResult(dataRoot, "em_daily_dragon_tiger", { trade_date: "20250305" }, NOW);
     assert.ok(res, "历史日期应命中");
     const r = res!;
     const env = r.envelope as unknown as Envelope;
@@ -224,7 +224,7 @@ test("historyEndpointResult / archiveDailyDragonTiger: 历史日期返回 archiv
     assert.deepEqual(validateFetchEnvelope(env), [], "信封必须符合取数契约 schema");
 
     // readLhbDaily 排序:net_amount DESC, null 排最后;同日 4 条(900001 两条理由)
-    const lhb = readLhbDaily(dataRoot, "2025-03-05");
+    const lhb = await readLhbDaily(dataRoot, "2025-03-05");
     assert.equal(lhb.available, true);
     assert.deepEqual(lhb.stocks.map((s) => [s.code, s.net_buy_wan]), [
       ["900001", 1234.6],
@@ -298,8 +298,8 @@ test("historyEndpointResult / archiveDailyDragonTiger: 历史日期返回 archiv
     assert.match(String(extra.note), /archive pack zt_data\/lhb\.db/);
     assert.deepEqual(extra.endpoint, { layer: "3 信号", source: "eastmoney", compliance: "cn-public", title: "全市场龙虎榜" });
 
-    // 直接调用 archiveDailyDragonTiger(YYYY-MM-DD)得到同一信封
-    const direct = archiveDailyDragonTiger(dataRoot, "2025-03-05", { now: NOW });
+    // 直接调用 await archiveDailyDragonTiger(YYYY-MM-DD)得到同一信封
+    const direct = await archiveDailyDragonTiger(dataRoot, "2025-03-05", { now: NOW });
     assert.ok(direct);
     assert.deepEqual(direct!.envelope, r.envelope);
 
@@ -313,7 +313,7 @@ test("historyEndpointResult / archiveDailyDragonTiger: 历史日期返回 archiv
   }
 });
 
-test("limit 选取规则与 mapper 一致:全量计数 + 净买额最大/最小各半;缺净买额记录不进逐条", () => {
+test("limit 选取规则与 mapper 一致:全量计数 + 净买额最大/最小各半;缺净买额记录不进逐条", async () => {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "va-hlhb-limit-"));
   try {
     const rows: LhbSeed[] = [
@@ -326,7 +326,7 @@ test("limit 选取规则与 mapper 一致:全量计数 + 净买额最大/最小�
     ];
     createHistoryFixture(dataRoot, { rows });
 
-    const res = historyEndpointResult(dataRoot, "em_daily_dragon_tiger", { trade_date: "2025-03-05", limit: 4 }, NOW);
+    const res = await historyEndpointResult(dataRoot, "em_daily_dragon_tiger", { trade_date: "2025-03-05", limit: 4 }, NOW);
     assert.ok(res);
     const env = res!.envelope as unknown as Envelope;
     const netEvs = env.evidence.filter((e) => e.field === "dragon_tiger_market_net_buy");
@@ -345,7 +345,7 @@ test("limit 选取规则与 mapper 一致:全量计数 + 净买额最大/最小�
     assert.match(String(env.extra.note), new RegExp(selectionNote.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 
     // limit=1:head=0,只取净买额最小的 1 条(与 Python known[:0]+known[0:][-1:] 一致)
-    const one = historyEndpointResult(dataRoot, "em_daily_dragon_tiger", { trade_date: "2025-03-05", limit: 1 }, NOW);
+    const one = await historyEndpointResult(dataRoot, "em_daily_dragon_tiger", { trade_date: "2025-03-05", limit: 1 }, NOW);
     assert.ok(one);
     const oneEnv = one!.envelope as unknown as Envelope;
     assert.deepEqual(
@@ -367,7 +367,7 @@ test("limit 选取规则与 mapper 一致:全量计数 + 净买额最大/最小�
           { date: "2025-03-05", code: "900022", name: "丙", reason: "理由丙", net_yuan: null, change_pct: 3 },
         ],
       });
-      const two = historyEndpointResult(root2, "em_daily_dragon_tiger", { trade_date: "2025-03-05", limit: 2 }, NOW);
+      const two = await historyEndpointResult(root2, "em_daily_dragon_tiger", { trade_date: "2025-03-05", limit: 2 }, NOW);
       assert.ok(two);
       const twoEnv = two!.envelope as unknown as Envelope;
       assert.deepEqual(twoEnv.evidence.filter((e) => e.field === "dragon_tiger_market_net_buy").map((e) => e.value), [100]);
@@ -387,24 +387,24 @@ test("limit 选取规则与 mapper 一致:全量计数 + 净买额最大/最小�
   }
 });
 
-test("min_net_buy 按源函数口径过滤(净买额缺省或低于下限剔除);过滤后为空返回 null", () => {
+test("min_net_buy 按源函数口径过滤(净买额缺省或低于下限剔除);过滤后为空返回 null", async () => {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "va-hlhb-min-"));
   try {
     createHistoryFixture(dataRoot, { rows: BASE_ROWS });
-    const res = historyEndpointResult(dataRoot, "em_daily_dragon_tiger", { trade_date: "2025-03-05", min_net_buy: 300 }, NOW);
+    const res = await historyEndpointResult(dataRoot, "em_daily_dragon_tiger", { trade_date: "2025-03-05", min_net_buy: 300 }, NOW);
     assert.ok(res);
     const env = res!.envelope as unknown as Envelope;
     assert.equal(env.extra.total_records, 1);
     assert.equal(env.evidence.find((e) => e.field === "dragon_tiger_market_count")!.value, 1);
     assert.equal(env.evidence.find((e) => e.field === "dragon_tiger_market_stocks")!.value, 1);
     assert.deepEqual(env.evidence.filter((e) => e.field === "dragon_tiger_market_net_buy").map((e) => e.value), [1234.6]);
-    assert.equal(historyEndpointResult(dataRoot, "em_daily_dragon_tiger", { trade_date: "2025-03-05", min_net_buy: 2000 }, NOW), null);
+    assert.equal(await historyEndpointResult(dataRoot, "em_daily_dragon_tiger", { trade_date: "2025-03-05", min_net_buy: 2000 }, NOW), null);
   } finally {
     cleanupDir(dataRoot);
   }
 });
 
-test("不适用日期/覆盖范围/端点/参数返回 null,不伪装成 0 条成功", () => {
+test("不适用日期/覆盖范围/端点/参数返回 null,不伪装成 0 条成功", async () => {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "va-hlhb-null-"));
   const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "va-hlhb-empty-"));
   try {
@@ -415,29 +415,29 @@ test("不适用日期/覆盖范围/端点/参数返回 null,不伪装成 0 条�
       ],
       days: ["2025-03-03", "2025-03-04", "2025-03-05", "2025-03-06", "2025-03-07", "2025-03-10"],
     });
-    const call = (endpoint: string, args: Record<string, unknown> | undefined, now = NOW) =>
-      historyEndpointResult(dataRoot, endpoint, args, now);
+    const call = async (endpoint: string, args: Record<string, unknown> | undefined, now = NOW) =>
+      await historyEndpointResult(dataRoot, endpoint, args, now);
 
-    assert.equal(call("em_zt_pool", { trade_date: "2025-03-05" }), null, "非目标端点");
-    assert.equal(call("em_daily_dragon_tiger", undefined), null, "缺参数");
-    assert.equal(call("em_daily_dragon_tiger", {}), null, "缺 trade_date");
-    assert.equal(call("em_daily_dragon_tiger", { trade_date: "" }), null);
-    assert.equal(call("em_daily_dragon_tiger", { trade_date: 20250305 }), null);
-    assert.equal(call("em_daily_dragon_tiger", { trade_date: "2025-02-30" }), null, "非法日期");
-    assert.equal(call("em_daily_dragon_tiger", { trade_date: "2025-02-28" }), null, "早于覆盖下界");
-    assert.equal(call("em_daily_dragon_tiger", { trade_date: "2025-03-11" }), null, "晚于覆盖上界");
-    assert.equal(call("em_daily_dragon_tiger", { trade_date: "2025-03-06" }), null, "覆盖区间内无龙虎榜记录");
-    assert.equal(call("em_daily_dragon_tiger", { trade_date: "2025-03-08" }), null, "非交易日无记录");
-    assert.equal(call("em_daily_dragon_tiger", { trade_date: "2025-03-05" }, new Date("2025-03-05T02:00:00Z")), null, "当天不回放历史");
-    assert.equal(call("em_daily_dragon_tiger", { trade_date: "2025-03-05" }, new Date("2025-03-04T02:00:00Z")), null, "未来日期");
+    assert.equal(await call("em_zt_pool", { trade_date: "2025-03-05" }), null, "非目标端点");
+    assert.equal(await call("em_daily_dragon_tiger", undefined), null, "缺参数");
+    assert.equal(await call("em_daily_dragon_tiger", {}), null, "缺 trade_date");
+    assert.equal(await call("em_daily_dragon_tiger", { trade_date: "" }), null);
+    assert.equal(await call("em_daily_dragon_tiger", { trade_date: 20250305 }), null);
+    assert.equal(await call("em_daily_dragon_tiger", { trade_date: "2025-02-30" }), null, "非法日期");
+    assert.equal(await call("em_daily_dragon_tiger", { trade_date: "2025-02-28" }), null, "早于覆盖下界");
+    assert.equal(await call("em_daily_dragon_tiger", { trade_date: "2025-03-11" }), null, "晚于覆盖上界");
+    assert.equal(await call("em_daily_dragon_tiger", { trade_date: "2025-03-06" }), null, "覆盖区间内无龙虎榜记录");
+    assert.equal(await call("em_daily_dragon_tiger", { trade_date: "2025-03-08" }), null, "非交易日无记录");
+    assert.equal(await call("em_daily_dragon_tiger", { trade_date: "2025-03-05" }, new Date("2025-03-05T02:00:00Z")), null, "当天不回放历史");
+    assert.equal(await call("em_daily_dragon_tiger", { trade_date: "2025-03-05" }, new Date("2025-03-04T02:00:00Z")), null, "未来日期");
 
     // 北京时间:UTC 03-04 16:30 = 北京 03-05 00:30;03-04 已是过去,03-05 是今天
     const beforeBeijingMidnight = new Date("2025-03-04T16:30:00Z");
-    assert.ok(call("em_daily_dragon_tiger", { trade_date: "2025-03-04" }, beforeBeijingMidnight), "按北京时间判断,03-04 已过去");
-    assert.equal(call("em_daily_dragon_tiger", { trade_date: "2025-03-05" }, beforeBeijingMidnight), null, "北京时间 03-05 是今天");
+    assert.ok(await call("em_daily_dragon_tiger", { trade_date: "2025-03-04" }, beforeBeijingMidnight), "按北京时间判断,03-04 已过去");
+    assert.equal(await call("em_daily_dragon_tiger", { trade_date: "2025-03-05" }, beforeBeijingMidnight), null, "北京时间 03-05 是今天");
 
-    assert.equal(archiveDailyDragonTiger(dataRoot, "2025-03-06", { now: NOW }), null);
-    assert.equal(historyEndpointResult(emptyRoot, "em_daily_dragon_tiger", { trade_date: "2025-03-05" }, NOW), null, "无历史库");
+    assert.equal(await archiveDailyDragonTiger(dataRoot, "2025-03-06", { now: NOW }), null);
+    assert.equal(await historyEndpointResult(emptyRoot, "em_daily_dragon_tiger", { trade_date: "2025-03-05" }, NOW), null, "无历史库");
   } finally {
     cleanupDir(dataRoot);
     cleanupDir(emptyRoot);

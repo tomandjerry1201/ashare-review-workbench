@@ -63,10 +63,22 @@ test("saveWatch():同一页面的连续保存必须串行，旧保存不能反�
 });
 
 test("hydrate 的慢快照不许覆盖新缓存(读写并发)", () => {
-  for (const [name, src] of [["watchlist", watchSrc], ["notes", notesSrc]] as const) {
-    assert.ok(/const mine = \+\+seq;/.test(src) && /if \(mine !== seq\) return;/.test(src),
-      `${name}.ts 的 hydrate 没有丢弃过期快照 —— 刚存的记录会被在途的旧快照冲掉`);
+  const hydrationSrc = fs.readFileSync(path.join(LIB, "hydration.ts"), "utf8");
+  for (const [name, src, kind] of [
+    ["watchlist", watchSrc, "Watch"],
+    ["notes", notesSrc, "Notes"],
+  ] as const) {
+    assert.match(src, new RegExp(`export function begin${kind}Hydrate\\(\\): number \\{\\s*return \\+\\+seq;\\s*\\}`),
+      `${name}.ts 的 begin${kind}Hydrate 没有占号 —— 慢快照会覆盖刚写的缓存`);
+    assert.match(src, new RegExp(`export function apply${kind}Hydrate\\(ticket: number, led: LedgerData\\): void \\{[\\s\\S]*?if \\(ticket !== seq\\) return;`),
+      `${name}.ts 的 apply${kind}Hydrate 没有丢弃过期快照 —— 刚存的记录会被在途的旧快照冲掉`);
+    assert.match(src, new RegExp(`export async function hydrate\\w+\\([^)]*\\)[\\s\\S]*?const ticket = begin${kind}Hydrate\\(\\);[\\s\\S]*?apply${kind}Hydrate\\(ticket, led\\);`),
+      `${name}.ts 的 hydrate 没有把取号 / 提交接起来`);
   }
+  assert.match(hydrationSrc, /const notesTicket = beginNotesHydrate\(\);\s*\n\s*const watchTicket = beginWatchHydrate\(\);/,
+    "启动 hydration 必须在发共享请求前同时占号");
+  assert.match(hydrationSrc, /await backend\.ledger\([\s\S]*?\);\s*\n\s*applyNotesHydrate\(notesTicket, led\);\s*\n\s*applyWatchHydrate\(watchTicket, led\);/,
+    "共享快照必须带各自的 ticket 提交,写入后不能让旧快照落地");
   assert.ok(/seq\+\+;/.test(notesSrc), "notes 的写入没有推进 seq,在途的旧 hydrate 仍会覆盖它");
 });
 

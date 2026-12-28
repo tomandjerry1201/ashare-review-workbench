@@ -16,12 +16,66 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import {
+  HISTORY_DB_ENV,
+  HistoryDbError,
+  duckDbGeneration,
+  duckHasTable,
+  duckQuery,
+  duckQueryOne,
+  duckTables,
+  historyDuckDbPath,
+  inspectHistoryDuckDbFile,
+  isDuckDbHistoryEnabled,
+  readHistoryMaintenanceLock,
+  sanitizeHistoryError,
+  type DuckQueryOptions,
+  type HistoryDbErrorCode,
+} from "./history_duckdb.ts";
+
+const DEFAULT_META_CACHE_MS = 10_000;
+const queryCache = new Map<string, { at: number; value: unknown }>();
+
+function historyMetaCacheTtlMs(): number {
+  const raw = Number(process.env.ASTOCK_HISTORY_META_CACHE_MS);
+  if (!Number.isFinite(raw) || raw < 0) return DEFAULT_META_CACHE_MS;
+  return Math.min(Math.trunc(raw), 300_000);
+}
+
+function cacheKeyOf(kind: string, ...parts: (string | number)[]): string {
+  return `${kind}|${duckDbGeneration()}|${parts.join("|")}`;
+}
+
+function cacheGet<T>(key: string): T | undefined {
+  const e = queryCache.get(key);
+  if (!e) return undefined;
+  if (Date.now() - e.at > historyMetaCacheTtlMs()) {
+    queryCache.delete(key);
+    return undefined;
+  }
+  return e.value as T;
+}
+
+function cacheSet(key: string, value: unknown): void {
+  if (queryCache.size > 200) queryCache.clear();
+  queryCache.set(key, { at: Date.now(), value });
+}
+
+/** 清空历史查询结果短缓存(测试/环境切换用)。 */
+export function clearHistoryStoreCaches(): void {
+  queryCache.clear();
+}
+
+function errorCodeOf(e: unknown, fallback: HistoryDbErrorCode = "unavailable"): HistoryDbErrorCode {
+  return e instanceof HistoryDbError ? e.code : fallback;
+}
 
 export const HISTORY_DIR = "history";
 export const HISTORY_PACK_NAME = "pack-20261224-v2";
 export const HISTORY_DERIVED_FILE = "derived.sqlite3";
 export const HISTORY_BACKFILL_FILE = "backfill.sqlite3";
 export const HISTORY_SCHEMA_VERSION = "1";
+export const HISTORY_DUCKDB_SCHEMA_VERSION = "duckdb-1";
 export const HISTORY_ARCHIVE_SOURCE = "archive-derived" as const;
 export const HISTORY_LOCAL_SOURCE = "local-history" as const;
 
@@ -205,10 +259,90 @@ export interface HistoryCoverage {
   derived_path: string;
   pack_available: boolean;
   reason?: string;
+  /** 失败分类:locked / maintenance / unavailable / timeout / aborted / query */
+  error_code?: HistoryDbErrorCode;
+}
+
+function duckDbUnavailableReason(prefix: string, err: unknown, dbPath: string | null): string {
+  return `${prefix}: ${sanitizeHistoryError(err, dbPath)}`;
+}
+
+async function historyCoverageDuck(opts: DuckQueryOptions = {}): Promise<HistoryCoverage> {
+  const dbPath = historyDuckDbPath() ?? "";
+  const base: HistoryCoverage = {
+    available: false,
+    pack_dir: dbPath ? path.dirname(dbPath) : "",
+    min_date: null,
+    max_date: null,
+    trading_days: 0,
+    built_at: null,
+    schema_version: null,
+    source_date: null,
+    derived_path: dbPath,
+    pack_available: false,
+  };
+  const inspected = inspectHistoryDuckDbFile(dbPath);
+  if (!inspected.ok) return { ...base, reason: inspected.reason, error_code: "unavailable" };
+  base.pack_available = true;
+  try {
+    const tables = await duckTables(opts);
+    for (const t of ["trading_calendar", "daily"]) {
+      if (!tables.has(t)) return { ...base, reason: `历史数据库缺少表 ${t}`, error_code: "unavailable" };
+    }
+    const stat = await duckQueryOne(
+      `SELECT COUNT(*) AS n,
+              strftime(MIN(trade_date), '%Y-%m-%d') AS min_date,
+              strftime(MAX(trade_date), '%Y-%m-%d') AS max_date
+         FROM trading_calendar`,
+      [],
+      opts,
+    );
+    const n = finiteNumber(stat?.n);
+    if (n === null || n <= 0) return { ...base, reason: "历史交易日历为空", error_code: "unavailable" };
+    let builtAt: string | null = null;
+    if (tables.has("build_info")) {
+      try {
+        const row = await duckQueryOne("SELECT value FROM build_info WHERE key = 'built_at' LIMIT 1", [], opts);
+        builtAt = textOrNull(row?.value);
+      } catch {
+        builtAt = null;
+      }
+    }
+    const minDate = textOrNull(stat?.min_date);
+    const maxDate = textOrNull(stat?.max_date);
+    return {
+      available: true,
+      pack_dir: base.pack_dir,
+      min_date: minDate,
+      max_date: maxDate,
+      trading_days: n,
+      built_at: builtAt,
+      schema_version: HISTORY_DUCKDB_SCHEMA_VERSION,
+      source_date: maxDate,
+      derived_path: dbPath,
+      pack_available: true,
+    };
+  } catch (e) {
+    return {
+      ...base,
+      reason: duckDbUnavailableReason("读取历史数据库失败", e, dbPath),
+      error_code: errorCodeOf(e),
+    };
+  }
 }
 
 /** 派生库覆盖范围;derived 不存在/损坏/版本不符时如实返回 available:false,不抛致命错。 */
-export function historyCoverage(dataRoot = ".local"): HistoryCoverage {
+export async function historyCoverage(dataRoot = ".local", opts: DuckQueryOptions = {}): Promise<HistoryCoverage> {
+  if (isDuckDbHistoryEnabled()) {
+    const key = cacheKeyOf("coverage");
+    if (!readHistoryMaintenanceLock().active) {
+      const hit = cacheGet<HistoryCoverage>(key);
+      if (hit) return { ...hit };
+    }
+    const res = await historyCoverageDuck(opts);
+    if (res.available) cacheSet(cacheKeyOf("coverage"), res);
+    return res;
+  }
   const packDir = historyPackDir(dataRoot);
   const derivedPath = historyDerivedPath(dataRoot);
   let packAvailable = false;
@@ -284,13 +418,19 @@ export interface HistoryTradingWindow {
   /** end_date 本身是否为交易日并落在窗口内 */
   includes_end_date: boolean;
   reason?: string;
+  error_code?: HistoryDbErrorCode;
 }
 
 /**
  * 截至 endDate(含)的最近 days 个交易日(升序),用于历史 tradeWindow:
  * endDate 是交易日时会包含 endDate;不是交易日时取 <= endDate 的最近 days 个。
  */
-export function historyTradingWindow(dataRoot: string, endDate: string, days: number): HistoryTradingWindow {
+export async function historyTradingWindow(
+  dataRoot: string,
+  endDate: string,
+  days: number,
+  opts: DuckQueryOptions = {},
+): Promise<HistoryTradingWindow> {
   const endIso = normalizeHistoryDate(endDate);
   const empty: HistoryTradingWindow = {
     available: false,
@@ -301,6 +441,16 @@ export function historyTradingWindow(dataRoot: string, endDate: string, days: nu
   };
   if (!endIso) return { ...empty, reason: "日期要写成 YYYY-MM-DD 或 YYYYMMDD" };
   if (!Number.isInteger(days) || days < 1) return { ...empty, reason: "days 要是正整数" };
+  if (isDuckDbHistoryEnabled()) {
+    const key = cacheKeyOf("window", endIso, days);
+    if (!readHistoryMaintenanceLock().active) {
+      const hit = cacheGet<HistoryTradingWindow>(key);
+      if (hit) return { ...hit, window: [...hit.window] };
+    }
+    const res = await historyTradingWindowDuck(endIso, days, empty, opts);
+    if (res.available) cacheSet(cacheKeyOf("window", endIso, days), res);
+    return res;
+  }
   const opened = openHistoryDerivedDb(dataRoot);
   if (!opened.ok) return { ...empty, reason: opened.reason };
   const db = opened.db;
@@ -329,9 +479,56 @@ export function historyTradingWindow(dataRoot: string, endDate: string, days: nu
   }
 }
 
+async function historyTradingWindowDuck(
+  endIso: string,
+  days: number,
+  empty: HistoryTradingWindow,
+  opts: DuckQueryOptions,
+): Promise<HistoryTradingWindow> {
+  const dbPath = historyDuckDbPath();
+  const inspected = inspectHistoryDuckDbFile(dbPath);
+  if (!inspected.ok) return { ...empty, reason: `历史数据库不可用: ${inspected.reason}`, error_code: "unavailable" };
+  try {
+    if (!(await duckHasTable("trading_calendar", opts))) {
+      return { ...empty, reason: "历史数据库缺少表 trading_calendar", error_code: "unavailable" };
+    }
+    const rows = await duckQuery(
+      `SELECT strftime(trade_date, '%Y-%m-%d') AS date
+         FROM trading_calendar
+        WHERE trade_date <= CAST(? AS DATE)
+        ORDER BY trade_date DESC
+        LIMIT ?`,
+      [endIso, days],
+      opts,
+    );
+    const window = rows.map((r) => String(r.date)).reverse();
+    if (!window.length) {
+      return { ...empty, reason: `历史交易日历未覆盖 ${endIso} 之前的数据` };
+    }
+    return {
+      available: true,
+      end_date: endIso,
+      days,
+      window,
+      includes_end_date: window.includes(endIso),
+    };
+  } catch (e) {
+    return {
+      ...empty,
+      reason: duckDbUnavailableReason("读取历史交易日历失败", e, dbPath),
+      error_code: errorCodeOf(e),
+    };
+  }
+}
+
 /** historyTradingWindow(...).window 的简写(升序交易日数组,失败为空数组)。 */
-export function readHistoryTradingDays(dataRoot: string, endDate: string, days: number): string[] {
-  return historyTradingWindow(dataRoot, endDate, days).window;
+export async function readHistoryTradingDays(
+  dataRoot: string,
+  endDate: string,
+  days: number,
+  opts: DuckQueryOptions = {},
+): Promise<string[]> {
+  return (await historyTradingWindow(dataRoot, endDate, days, opts)).window;
 }
 
 // ---------------------------------------------------------------- ETF/LOF 补全库
@@ -360,6 +557,7 @@ export interface BackfillKlineResult {
   rows: BackfillBar[];
   source: typeof HISTORY_LOCAL_SOURCE;
   reason?: string;
+  error_code?: HistoryDbErrorCode;
 }
 
 interface BarTable {
@@ -447,17 +645,147 @@ function looseDate(v: unknown): string | null {
   return normalizeHistoryDate(v);
 }
 
+async function discoverDuckBarTable(opts: DuckQueryOptions = {}): Promise<{ spec: BarTable | null; existing: string[] }> {
+  const tables = [...(await duckTables(opts))];
+  const preferred = ["fund_daily", "daily_bars", "kline_daily", "etf_daily", "bars", "backfill_daily", "daily_kline"];
+  // DuckDB 历史库是多表共享库,不能像独立 backfill.sqlite3 那样扫描任意带 code/date/close
+  // 的表(否则会把个股 daily 当 ETF 补全表);只认补全表白名单。
+  const existing = preferred.filter((t) => tables.includes(t));
+  for (const table of existing) {
+    const cols = await duckQuery(
+      "SELECT column_name FROM duckdb_columns() WHERE schema_name = 'main' AND table_name = ?",
+      [table],
+      opts,
+    );
+    const byLower = new Map<string, string>();
+    for (const r of cols) {
+      const name = String(r.column_name ?? "");
+      if (name) byLower.set(name.toLowerCase(), name);
+    }
+    const pick = (...cands: string[]): string | null => {
+      for (const c of cands) {
+        const hit = byLower.get(c.toLowerCase());
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const codeCol = pick("code", "symbol", "ts_code", "证券代码", "股票代码");
+    const dateCol = pick("date", "trade_date", "日期");
+    const closeCol = pick("close", "收盘", "收盘价");
+    if (!codeCol || !dateCol || !closeCol) continue;
+    return {
+      existing,
+      spec: {
+        table,
+        cols: {
+          code: codeCol,
+          date: dateCol,
+          open: pick("open", "开盘", "开盘价"),
+          high: pick("high", "最高", "最高价"),
+          low: pick("low", "最低", "最低价"),
+          close: closeCol,
+          volume: pick("volume", "vol", "成交量"),
+          amount: pick("amount", "成交额"),
+          adjustment: pick("adjustment", "adj"),
+          source: pick("source", "数据源"),
+          fetched_at: pick("fetched_at"),
+          status: pick("status"),
+        },
+      },
+    };
+  }
+  return { spec: null, existing };
+}
+
+async function readBackfillKlineDuck(
+  base: BackfillKlineResult,
+  cleanCode: string,
+  startIso: string,
+  endIso: string,
+  opts: DuckQueryOptions = {},
+): Promise<BackfillKlineResult> {
+  const dbPath = historyDuckDbPath();
+  const inspected = inspectHistoryDuckDbFile(dbPath);
+  if (!inspected.ok) return { ...base, reason: `历史数据库不可用: ${inspected.reason}`, error_code: "unavailable" };
+  try {
+    const { spec, existing } = await discoverDuckBarTable(opts);
+    if (!spec) {
+      return {
+        ...base,
+        reason: existing.length
+          ? "历史库未找到可识别的日线表(需要 code/date/close 列)"
+          : "历史库未包含 ETF/LOF 补全表(fund_daily)",
+      };
+    }
+    const rawRows = await duckQuery(
+      `SELECT * FROM ${quoteIdent(spec.table)} WHERE ${quoteIdent(spec.cols.code)} = ?`,
+      [cleanCode],
+      opts,
+    );
+    const candidates: BackfillBar[] = [];
+    for (const r of rawRows) {
+      const d = looseDate(r[spec.cols.date]);
+      if (!d || d < startIso || d > endIso) continue;
+      const adj = spec.cols.adjustment ? textOrNull(r[spec.cols.adjustment]) ?? "none" : "none";
+      candidates.push({
+        code: cleanCode,
+        date: d,
+        open: spec.cols.open ? finiteNumber(r[spec.cols.open]) : null,
+        high: spec.cols.high ? finiteNumber(r[spec.cols.high]) : null,
+        low: spec.cols.low ? finiteNumber(r[spec.cols.low]) : null,
+        close: finiteNumber(r[spec.cols.close]),
+        volume: spec.cols.volume ? finiteNumber(r[spec.cols.volume]) : null,
+        amount: spec.cols.amount ? finiteNumber(r[spec.cols.amount]) : null,
+        adjustment: adj,
+        source: spec.cols.source ? textOrNull(r[spec.cols.source]) : null,
+        fetched_at: spec.cols.fetched_at ? textOrNull(r[spec.cols.fetched_at]) : null,
+        status: spec.cols.status ? textOrNull(r[spec.cols.status]) : null,
+      });
+    }
+    const availableAdjustments = [...new Set(candidates.map((x) => x.adjustment))].sort();
+    if (!candidates.length) {
+      return {
+        ...base,
+        available_adjustments: availableAdjustments,
+        reason: "补全库无该代码/区间的日线",
+      };
+    }
+    const chosen = availableAdjustments.includes("qfq")
+      ? "qfq"
+      : availableAdjustments.includes("none")
+        ? "none"
+        : availableAdjustments[0]!;
+    const rows = candidates
+      .filter((x) => x.adjustment === chosen)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    return {
+      available: rows.length > 0,
+      code: cleanCode,
+      start: startIso,
+      end: endIso,
+      adjustment: chosen,
+      available_adjustments: availableAdjustments,
+      rows,
+      source: HISTORY_LOCAL_SOURCE,
+      ...(rows.length ? {} : { reason: "补全库该复权口径下无日线" }),
+    };
+  } catch (e) {
+    return { ...base, reason: duckDbUnavailableReason("读取历史补全库失败", e, dbPath), error_code: errorCodeOf(e) };
+  }
+}
+
 /**
  * 读取 <dataRoot>/history/backfill.sqlite3 里某代码 [start, end] 的日线(ETF/LOF 等)。
  * 表结构由 H-02 建(daily_bars),这里做存在性/列兼容发现;优先 qfq,否则 none/第一组复权。
  * 库不存在、损坏、符号链接、无数据都返回 available:false + reason,不抛致命错。
  */
-export function readBackfillKline(
+export async function readBackfillKline(
   dataRoot: string,
   code: string,
   start: string,
   end: string,
-): BackfillKlineResult {
+  opts: DuckQueryOptions = {},
+): Promise<BackfillKlineResult> {
   const startIso = normalizeHistoryDate(start);
   const endIso = normalizeHistoryDate(end);
   const cleanCode = typeof code === "string" ? code.trim() : "";
@@ -474,6 +802,7 @@ export function readBackfillKline(
   if (!/^\d{6}$/.test(cleanCode)) return { ...base, reason: "code 要是 6 位数字代码" };
   if (!startIso || !endIso) return { ...base, reason: "start / end 要写成 YYYY-MM-DD" };
   if (startIso > endIso) return { ...base, reason: "start 不能晚于 end" };
+  if (isDuckDbHistoryEnabled()) return readBackfillKlineDuck(base, cleanCode, startIso, endIso, opts);
   const opened = openHistoryReadOnly(historyRoot(dataRoot), historyBackfillPath(dataRoot));
   if (!opened.ok) {
     const what = opened.reason === "文件不存在" ? "补全库 backfill.sqlite3 不存在" : opened.reason;
@@ -577,6 +906,60 @@ export interface LhbDailyResult {
   source: typeof HISTORY_ARCHIVE_SOURCE;
   note: string;
   reason?: string;
+  error_code?: HistoryDbErrorCode;
+}
+
+async function readLhbDailyDuck(
+  iso: string,
+  base: LhbDailyResult,
+  opts: DuckQueryOptions = {},
+): Promise<LhbDailyResult> {
+  const dbPath = historyDuckDbPath();
+  const inspected = inspectHistoryDuckDbFile(dbPath);
+  if (!inspected.ok) return { ...base, reason: `历史龙虎榜库不可用: ${inspected.reason}`, error_code: "unavailable" };
+  try {
+    if (!(await duckHasTable("lhb_events", opts))) {
+      return { ...base, reason: "历史龙虎榜库不可用: 缺少表 lhb_events", error_code: "unavailable" };
+    }
+    const rows = await duckQuery(
+      `SELECT code, name,
+              COALESCE(NULLIF(reason_raw, ''), reason_norm, '') AS reason,
+              close, pct_chg, lhb_buy_amount AS buy_amount,
+              lhb_sell_amount AS sell_amount, lhb_net_amount AS net_amount,
+              turnover_rate AS turnover
+         FROM lhb_events
+        WHERE CAST(trade_date AS VARCHAR) = ?
+        ORDER BY (lhb_net_amount IS NULL), lhb_net_amount DESC, code ASC,
+                 COALESCE(NULLIF(reason_raw, ''), reason_norm, '') ASC`,
+      [iso],
+      opts,
+    );
+    const stocks: LhbDailyStock[] = rows.map((r) => ({
+      code: String(r.code ?? ""),
+      name: String(r.name ?? ""),
+      reason: String(r.reason ?? ""),
+      close: finiteNumber(r.close),
+      change_pct: roundOrNull(r.pct_chg, 2),
+      net_buy_wan: yuanToWan(finiteNumber(r.net_amount), 1),
+      buy_wan: yuanToWan(finiteNumber(r.buy_amount), 1),
+      sell_wan: yuanToWan(finiteNumber(r.sell_amount), 1),
+      turnover_pct: roundOrNull(r.turnover, 2),
+    }));
+    if (!stocks.length) {
+      return { ...base, note: "该日无历史龙虎榜记录(非交易日、日期未覆盖或当日无上榜)" };
+    }
+    return {
+      available: true,
+      date: iso,
+      total_records: stocks.length,
+      stocks,
+      truncated: false,
+      source: HISTORY_ARCHIVE_SOURCE,
+      note: "来自 DuckDB lhb_events;金额元→万元(÷10000,保留 1 位小数,同 sources/eastmoney.py _wan),非实时东财原值",
+    };
+  } catch (e) {
+    return { ...base, reason: duckDbUnavailableReason("读取历史龙虎榜失败", e, dbPath), error_code: errorCodeOf(e) };
+  }
 }
 
 /**
@@ -585,7 +968,11 @@ export interface LhbDailyResult {
  * 金额:元→万元(÷10000,保留 1 位小数,同 sources/eastmoney.py `_wan`);change_pct/turnover_pct 保留 2 位。
  * 无数据 / 日期未覆盖 / 库损坏返回 available:false + reason,不抛致命错、不伪装 0。
  */
-export function readLhbDaily(dataRoot: string, date: string): LhbDailyResult {
+export async function readLhbDaily(
+  dataRoot: string,
+  date: string,
+  opts: DuckQueryOptions = {},
+): Promise<LhbDailyResult> {
   const iso = normalizeHistoryDate(date);
   const base: LhbDailyResult = {
     available: false,
@@ -597,6 +984,7 @@ export function readLhbDaily(dataRoot: string, date: string): LhbDailyResult {
     note: "",
   };
   if (!iso) return { ...base, reason: "日期要写成 YYYY-MM-DD 或 YYYYMMDD" };
+  if (isDuckDbHistoryEnabled()) return readLhbDailyDuck(iso, base, opts);
   const opened = openHistoryPackDb(dataRoot, "zt_data/lhb.db");
   if (!opened.ok) return { ...base, reason: `历史龙虎榜库不可用: ${opened.reason}` };
   const db = opened.db;
@@ -665,13 +1053,77 @@ export interface LhbSeatResult {
   source: typeof HISTORY_ARCHIVE_SOURCE;
   note: string;
   reason?: string;
+  error_code?: HistoryDbErrorCode;
+}
+
+async function readLhbSeatDuck(
+  iso: string,
+  cleanCode: string | null,
+  base: LhbSeatResult,
+  opts: DuckQueryOptions = {},
+): Promise<LhbSeatResult> {
+  const dbPath = historyDuckDbPath();
+  const inspected = inspectHistoryDuckDbFile(dbPath);
+  if (!inspected.ok) return { ...base, reason: `历史龙虎榜库不可用: ${inspected.reason}`, error_code: "unavailable" };
+  try {
+    if (!(await duckHasTable("lhb_seats", opts))) {
+      return { ...base, reason: "历史龙虎榜库不可用: 缺少表 lhb_seats", error_code: "unavailable" };
+    }
+    const sqlBase = `SELECT code, name,
+            CASE lower(side) WHEN 'buy' THEN 'buy' WHEN 'sell' THEN 'sell' ELSE lower(side) END AS side,
+            rank, seat_name, seat_kind, buy_amount, sell_amount, net_amount
+       FROM lhb_seats
+      WHERE CAST(trade_date AS VARCHAR) = ?`;
+    const order = " ORDER BY code, lower(side), rank, seat_name, COALESCE(net_amount, 0), COALESCE(buy_amount, 0)";
+    const rows = cleanCode
+      ? await duckQuery(`${sqlBase} AND code = ?${order}`, [iso, cleanCode], opts)
+      : await duckQuery(`${sqlBase}${order}`, [iso], opts);
+    const seats: LhbSeatRow[] = rows.map((r) => {
+      const buyYuan = finiteNumber(r.buy_amount);
+      const sellYuan = finiteNumber(r.sell_amount);
+      const netYuan = finiteNumber(r.net_amount);
+      return {
+        code: String(r.code ?? ""),
+        name: String(r.name ?? ""),
+        side: String(r.side ?? ""),
+        rank: finiteNumber(r.rank) === null ? null : Math.trunc(finiteNumber(r.rank)!),
+        seat_name: String(r.seat_name ?? ""),
+        seat_kind: textOrNull(r.seat_kind),
+        buy_wan: yuanToWan(buyYuan, 1),
+        sell_wan: yuanToWan(sellYuan, 1),
+        net_wan: yuanToWan(netYuan, 1),
+        buy_amount_yuan: buyYuan,
+        sell_amount_yuan: sellYuan,
+        net_amount_yuan: netYuan,
+      };
+    });
+    if (!seats.length) {
+      return { ...base, note: "该日/该代码无历史龙虎榜席位记录" };
+    }
+    return {
+      available: true,
+      date: iso,
+      code: cleanCode,
+      total_records: seats.length,
+      seats,
+      source: HISTORY_ARCHIVE_SOURCE,
+      note: "来自 DuckDB lhb_seats;金额元→万元(÷10000,保留 1 位小数)",
+    };
+  } catch (e) {
+    return { ...base, reason: duckDbUnavailableReason("读取历史龙虎榜席位失败", e, dbPath), error_code: errorCodeOf(e) };
+  }
 }
 
 /**
  * 读取 archive pack lhb.db 的某日席位明细(可按 6 位代码过滤),金额同时给元与万元(保留 1 位)。
  * 无数据 / 库损坏返回 available:false + reason。
  */
-export function readLhbSeat(dataRoot: string, date: string, code?: string): LhbSeatResult {
+export async function readLhbSeat(
+  dataRoot: string,
+  date: string,
+  code?: string,
+  opts: DuckQueryOptions = {},
+): Promise<LhbSeatResult> {
   const iso = normalizeHistoryDate(date);
   const cleanCode = code === undefined ? null : code.trim();
   const base: LhbSeatResult = {
@@ -687,6 +1139,7 @@ export function readLhbSeat(dataRoot: string, date: string, code?: string): LhbS
   if (cleanCode !== null && !/^\d{6}$/.test(cleanCode)) {
     return { ...base, reason: "code 要是 6 位数字代码" };
   }
+  if (isDuckDbHistoryEnabled()) return readLhbSeatDuck(iso, cleanCode, base, opts);
   const opened = openHistoryPackDb(dataRoot, "zt_data/lhb.db");
   if (!opened.ok) return { ...base, reason: `历史龙虎榜库不可用: ${opened.reason}` };
   const db = opened.db;
@@ -749,6 +1202,7 @@ export interface HistoryDoctorStatus {
   status: "ok" | "warn" | "fail" | "skip";
   detail: string;
   fix?: string;
+  error_code?: HistoryDbErrorCode;
 }
 
 function historyPathExistsNoFollow(p: string): boolean {
@@ -773,6 +1227,94 @@ function shanghaiDateIso(now = new Date()): string {
   }
 }
 
+async function historyStoreHealthDuck(dataRoot: string, opts: DuckQueryOptions = {}): Promise<HistoryDoctorStatus> {
+  const dbPath = historyDuckDbPath();
+  const inspected = inspectHistoryDuckDbFile(dbPath);
+  if (!inspected.ok) {
+    return {
+      status: "fail",
+      detail: `历史数据库不可用: ${inspected.reason}`,
+      fix: `检查环境变量 ${HISTORY_DB_ENV} 指向的 DuckDB 历史库文件(只读权限、普通文件、非符号链接)`,
+      error_code: "unavailable",
+    };
+  }
+  const cov = await historyCoverage(dataRoot, opts);
+  if (!cov.available) {
+    return {
+      status: "fail",
+      detail: `历史数据库不可用: ${cov.reason ?? "未知原因"}`,
+      fix: "检查 DuckDB 历史库是否完整(需要 trading_calendar / daily 等表且文件未损坏)",
+      error_code: cov.error_code ?? "unavailable",
+    };
+  }
+  try {
+    const tables = await duckTables(opts);
+    const core = ["daily", "trading_calendar"];
+    const runtime = ["lhb_events", "lhb_seats", "zt_pool", "zb_pool", "dt_pool"];
+    const optional = ["fund_daily", "index_daily", "market_breadth", "app_daily_readings", "app_settled_pool"];
+    const missingCore = core.filter((t) => !tables.has(t));
+    const missingRuntime = runtime.filter((t) => !tables.has(t));
+    const missingOptional = optional.filter((t) => !tables.has(t));
+    if (missingCore.length) {
+      return {
+        status: "fail",
+        detail: `历史数据库缺少核心表: ${missingCore.join("、")}`,
+        fix: "核对 DuckDB 历史库构建/迁移是否完整(至少包含 daily 与 trading_calendar)",
+      };
+    }
+    const countOf = async (table: string): Promise<number> => {
+      if (!tables.has(table)) return 0;
+      try {
+        return finiteNumber((await duckQueryOne(`SELECT COUNT(*) AS n FROM ${quoteIdent(table)}`, [], opts))?.n) ?? 0;
+      } catch (e) {
+        if (e instanceof HistoryDbError && (e.code === "locked" || e.code === "maintenance" || e.code === "timeout" || e.code === "aborted")) {
+          throw e;
+        }
+        return 0;
+      }
+    };
+    const dailyN = await countOf("daily");
+    const ztN = await countOf("zt_pool");
+    const zbN = await countOf("zb_pool");
+    const dtN = await countOf("dt_pool");
+    const lhbN = await countOf("lhb_events");
+    const seatN = await countOf("lhb_seats");
+    const missingNote = missingOptional.length
+      ? `; 未导入表: ${missingOptional.join("、")}`
+      : "";
+    const baseDetail =
+      `DuckDB 历史库 ${cov.min_date ?? "?"}~${cov.max_date ?? "?"}（${cov.trading_days} 交易日），` +
+      `daily ${dailyN} 行，zt/zb/dt ${ztN}/${zbN}/${dtN} 行，` +
+      `lhb_events ${lhbN} 行（lhb_seats ${seatN} 行），schema ${cov.schema_version ?? "?"}${missingNote}`;
+    if (missingRuntime.length) {
+      return {
+        status: "warn",
+        detail: `${baseDetail}; 运行时缺表 ${missingRuntime.join("、")}(相关历史读取会返回缺口)`,
+        fix: "补导入缺失的 DuckDB 历史表后重试(不要用假数据/空表替代)",
+      };
+    }
+    const localDate = shanghaiDateIso();
+    const staleNote = cov.max_date && localDate > cov.max_date
+      ? `; ⚠️ 历史库停在 ${cov.max_date}（本地日期 ${localDate}），需更新增量数据`
+      : "";
+    if (missingOptional.length) {
+      return {
+        status: "warn",
+        detail: `${baseDetail}${staleNote}`,
+        fix: "按统一历史数据源方案导入 fund_daily/index_daily 等派生表；六项读数与昨日涨停表现当前由基础表现算",
+      };
+    }
+    return { status: "ok", detail: `${baseDetail}${staleNote}` };
+  } catch (e) {
+    return {
+      status: "fail",
+      detail: `历史数据库统计失败: ${sanitizeHistoryError(e, dbPath)}`,
+      fix: "检查 DuckDB 历史库完整性后重试",
+      error_code: errorCodeOf(e, "query"),
+    };
+  }
+}
+
 /**
  * doctor 用的历史库只读健康摘要(不启动 Python 子进程、不写盘、不读个人数据):
  * - 未安装任何历史数据 → skip("历史数据包未安装(可选能力)");
@@ -780,7 +1322,11 @@ function shanghaiDateIso(now = new Date()): string {
  * - 派生库可用但原始包不完整 → warn;完整 → ok,detail 写日期范围/行数/源包日期。
  * quick_check 只跑 derived(约 5MB)与可选 backfill(约 12MB),不对 2.2GB 原始包做全量检查。
  */
-export function historyStoreHealth(dataRoot: string): HistoryDoctorStatus {
+export async function historyStoreHealth(
+  dataRoot: string,
+  opts: DuckQueryOptions = {},
+): Promise<HistoryDoctorStatus> {
+  if (isDuckDbHistoryEnabled()) return historyStoreHealthDuck(dataRoot, opts);
   const derivedPath = historyDerivedPath(dataRoot);
   const packDir = historyPackDir(dataRoot);
   const backfillPath = historyBackfillPath(dataRoot);
@@ -841,7 +1387,7 @@ export function historyStoreHealth(dataRoot: string): HistoryDoctorStatus {
     };
   }
 
-  const cov = historyCoverage(dataRoot);
+  const cov = await historyCoverage(dataRoot, opts);
   if (!cov.available) {
     return {
       status: "fail",

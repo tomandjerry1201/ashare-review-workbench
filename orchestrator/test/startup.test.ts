@@ -71,10 +71,12 @@ test("各平台安装入口不把 npm 审计网络当成首次启动阻塞", () 
 });
 
 test("启动参数：帮助、禁止自动打开浏览器、端口、远程访问三件套，其余一律拒绝", () => {
-  const local = { remote: false, publicUrl: null, rotateAccess: false, prebuilt: false, port: null, apiPort: null };
+  const local = { remote: false, publicUrl: null, rotateAccess: false, prebuilt: false, prodStatic: false, port: null, apiPort: null };
   assert.deepEqual(parseStartupArgs([]), { openBrowser: true, help: false, ...local });
   assert.deepEqual(parseStartupArgs(["--prebuilt", "--no-open"]), { openBrowser: false, help: false, ...local, prebuilt: true });
+  assert.deepEqual(parseStartupArgs(["--prod-static", "--no-open"]), { openBrowser: false, help: false, ...local, prodStatic: true });
   assert.equal(parseStartupArgs(["--remote", "--prebuilt"]).prebuilt, true, "远程模式也可以用打包好的页面");
+  assert.equal(parseStartupArgs(["--remote", "--prod-static"]).prodStatic, true, "远程模式也可以用生产静态服务");
   assert.deepEqual(parseStartupArgs(["--no-open"]), { openBrowser: false, help: false, ...local });
   assert.deepEqual(parseStartupArgs(["-h"]), { openBrowser: true, help: true, ...local });
   assert.deepEqual(parseStartupArgs(["--port", "9000", "--api-port=9001", "--no-open"]),
@@ -86,9 +88,9 @@ test("启动参数：帮助、禁止自动打开浏览器、端口、远程访�
   assert.throws(() => parseStartupArgs(["--ports", "9000"]), /未知参数/);
 
   assert.deepEqual(parseStartupArgs(["--remote", "--no-open", "--public-url", "https://Abc.Example.app/"]),
-    { openBrowser: false, help: false, remote: true, publicUrl: "https://abc.example.app", rotateAccess: false, prebuilt: false, port: null, apiPort: null });
+    { openBrowser: false, help: false, remote: true, publicUrl: "https://abc.example.app", rotateAccess: false, prebuilt: false, prodStatic: false, port: null, apiPort: null });
   assert.deepEqual(parseStartupArgs(["--remote", "--public-url=https://abc.example.app:8443", "--rotate-access"]),
-    { openBrowser: true, help: false, remote: true, publicUrl: "https://abc.example.app:8443", rotateAccess: true, prebuilt: false, port: null, apiPort: null });
+    { openBrowser: true, help: false, remote: true, publicUrl: "https://abc.example.app:8443", rotateAccess: true, prebuilt: false, prodStatic: false, port: null, apiPort: null });
   // 只在远程模式下有意义的参数，单独给就报错，不静默忽略
   assert.throws(() => parseStartupArgs(["--public-url", "https://abc.example.app"]), /只能和 --remote 一起用/);
   assert.throws(() => parseStartupArgs(["--rotate-access"]), /只能和 --remote 一起用/);
@@ -184,7 +186,8 @@ test("远程模式只把口令交给页面服务器：API 进程的环境里没�
   assert.match(source, /"npm", \["run", "dev", "--prefix", "desktop"\], \{ cwd: repoRoot, env: uiEnv/);
   assert.match(source, /\[viteBin, "build"\][\s\S]*\[viteBin, "preview"\]/, "远程模式必须先 build 再 preview，不暴露开发服务器");
   assert.match(source, /if \(access && !args\.prebuilt\) \{\s*console\.log\("\[start\] 远程访问模式：先打包页面/, "打包好的页面不再重新打包");
-  assert.match(source, /const ui = access \|\| args\.prebuilt\s*\? spawn\(process\.execPath, \[viteBin, "preview"\]/, "打包好的页面本机模式也走 preview");
+  assert.match(source, /const ui = args\.prodStatic\s*\? spawn\(process\.execPath, \[staticUiServer\]/, "生产静态模式只启动内置静态服务，不启动 Vite");
+  assert.match(source, /: access \|\| args\.prebuilt\s*\? spawn\(process\.execPath, \[viteBin, "preview"\]/, "打包好的页面本机模式也走 preview");
 });
 
 test("打包好的页面（免安装包）：Windows 启动器先查 desktop\\dist 再起 vite preview，工作目录是 desktop；不带 -Prebuilt 照旧走开发服务器", () => {

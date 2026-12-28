@@ -14,6 +14,9 @@ import { localClock } from "../notify.ts";
 import { fetchEndpoint, ServiceError, type ServiceContext } from "../service.ts";
 import { klineBars } from "./abnormal.ts";
 import { readRawDoc } from "./candidates.ts";
+import { historyCoverage, historyTradingWindow } from "./history_store.ts";
+import { readHistoryPoolDoc } from "./history_derived.ts";
+import { isDuckDbHistoryEnabled } from "./history_duckdb.ts";
 import { SCHEDULE_TZ, failedNote } from "./schedule.ts";
 
 export type TierId = "mainline" | "today" | "scattered" | "single";
@@ -153,6 +156,10 @@ export async function reviewTiers(ctx: ServiceContext, query: Record<string, str
   const gaps: string[] = [];
   const fetchedAt: string[] = [];
   let cached = false;
+  const duckOn = isDuckDbHistoryEnabled();
+  const cov = duckOn ? await historyCoverage(ctx.dataRoot) : null;
+  const historyCovers = (day: string): boolean =>
+    Boolean(cov?.available && cov.min_date && cov.max_date && day >= cov.min_date && day <= cov.max_date);
 
   /** 取一个端点;缓存是那天收盘前取的(池还没定)就重新取 */
   const get = async (endpoint: string, args: Record<string, unknown>, day: string, symbol?: string) => {
@@ -172,6 +179,18 @@ export async function reviewTiers(ctx: ServiceContext, query: Record<string, str
     return ref ? readRawDoc(ctx, r.out_dir, ref) : null;
   };
   const pool = async (day: string): Promise<{ stocks: ZtStock[] | null; note: string }> => {
+    if (duckOn && day < clock.day && historyCovers(day)) {
+      const doc = await readHistoryPoolDoc(ctx.dataRoot, "em_zt_pool", day);
+      const stocks = doc.data ? parsePool(doc) : null;
+      if (stocks && stocks.length) {
+        if (day === date) {
+          fetchedAt.push(cov?.built_at ?? now.toISOString());
+          cached = true;
+        }
+        return { stocks, note: "" };
+      }
+      // 历史库未覆盖该日 / 无池子记录 / 不可用:落回原实时路径,不把历史缺口当结论
+    }
     try {
       const r = await get("em_zt_pool", { date: compact(day) }, day);
       const env = r.envelope as { status?: string };
@@ -184,13 +203,20 @@ export async function reviewTiers(ctx: ServiceContext, query: Record<string, str
     }
   };
 
+  const prevTradingDays = async (): Promise<string[]> => {
+    if (duckOn && date < clock.day && historyCovers(date)) {
+      const hw = await historyTradingWindow(ctx.dataRoot, date, 3);
+      if (hw.available) return hw.window.filter((d) => d < date).slice(-2).reverse();
+    }
+    // 前两个交易日:从上证A股指数日 K 的日期里找。参数和异动接近度取的一样(100 根),共用一份缓存
+    return fetchEndpoint(ctx, { endpoint: "tx_kline", symbol: "sh000002", args: { count: 100 }, consistency: { mode: "prefer_cache", max_age_ms: TODAY_MAX_AGE_MS }, signal })
+      .then((r) => klineBars(ctx, r.envelope, r.out_dir).map((b) => b.date).filter((d) => d < date).slice(-2).reverse())
+      .catch((e) => { if (signal.aborted) throw e; return [] as string[]; });
+  };
   const [todayPool, reasonDoc, prevDates] = await Promise.all([
     pool(date),
     get("ths_hot_reason", { date }, date).then((r) => ((r.envelope as { status?: string })?.status === "failed" ? null : docOf(r))).catch((e) => { if (signal.aborted) throw e; return null; }),
-    // 前两个交易日:从上证A股指数日 K 的日期里找。参数和异动接近度取的一样(100 根),共用一份缓存
-    fetchEndpoint(ctx, { endpoint: "tx_kline", symbol: "sh000002", args: { count: 100 }, consistency: { mode: "prefer_cache", max_age_ms: TODAY_MAX_AGE_MS }, signal })
-      .then((r) => klineBars(ctx, r.envelope, r.out_dir).map((b) => b.date).filter((d) => d < date).slice(-2).reverse())
-      .catch((e) => { if (signal.aborted) throw e; return [] as string[]; }),
+    prevTradingDays(),
   ]);
   const prevDays: [string | null, string | null] = [prevDates[0] ?? null, prevDates[1] ?? null];
   if (!prevDays[0] || !prevDays[1]) gaps.push("前两个交易日没找到(上证A股指数日 K 没取到),「连续集中」分不出来");

@@ -19,11 +19,11 @@ const PY = process.env.VRA_PYTHON?.trim() || detectPython(REPO) || detectPython(
  * 上下文真正会注入哪些键 —— **从垂类的 pageContext.resolve 真实产出里取**,
  * 不在测试里手写一份(手写的那份迟早与实现漂移,而漂移的表现是"棘轮全绿但没查到东西")。
  */
-const INJECTED_KEYS: string[] = (() => {
+const INJECTED_KEYS: string[] = await (async () => {
   const pc = currentPlugin().pageContext;
   if (!pc) return [];
   // 用一个形状合法的假信封走一遍真实的 resolve
-  const probe = pc.resolve({
+  const probe = await pc.resolve({
     status: "ok",
     evidence: [
       { id: "ev-1", field: "last_trading_day", value: "2026-08-27", unit: "日期", period: "2026-08-27", raw_ref: null, source: "test" },

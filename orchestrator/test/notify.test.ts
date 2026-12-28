@@ -340,11 +340,12 @@ test("企业微信不收签名密钥;记着「运行中」却没在跑的任务�
   } finally { clean(ctx); }
 });
 
-test("一拍里排了几个任务:每个任务开始前刷新调度租约,慢任务不会让租约被当成死锁", async () => {
+test("一拍里排了几个任务:每个任务开始前用注入时钟刷新调度租约,慢任务不会让租约被当成死锁", async () => {
   const ctx = tmpCtx();
   try {
     const seen: number[] = [];
-    const old = new Date(Date.now() - 3600_000).toISOString();
+    const now = sh("2026-10-08T15:40");
+    const old = new Date(now.getTime() - 3600_000).toISOString();
     const job = (id: string, fn: () => void) => ({ id, label: id, description: "", at: "15:40", defaultEnabled: true, run: async () => { fn(); return { messages: [] }; } });
     const def: ScheduleDef = { timeZone: "Asia/Shanghai", gateNote: "", gate: async () => ({ status: "open" }), jobs: [
       // 模拟跑了很久:租约到期时间被停在一小时前
@@ -354,10 +355,65 @@ test("一拍里排了几个任务:每个任务开始前刷新调度租约,慢任
         seen.push(Date.parse(row?.expires_at ?? ""));
       }),
     ] };
-    await tick(ctx, { now: sh("2026-10-08T15:40"), def });
+    await tick(ctx, { now, def });
     assert.equal(seen.length, 1);
-    assert.ok(seen[0]! > Date.now() + 60_000, "第二个任务开始前租约到期时间被刷新过");
+    assert.ok(seen[0]! > now.getTime() + 60_000, "第二个任务开始前租约到期时间被刷新过");
+    assert.ok(seen[0]! <= now.getTime() + 12 * 60_000, "续租必须用注入的时钟，不能混用 Date.now()");
     assert.equal(testDb(ctx.dataRoot).prepare("SELECT owner FROM leases WHERE name = 'notify_tick'").get(), undefined, "一拍结束租约被释放");
+  } finally { clean(ctx); }
+});
+
+test("长任务超时:底层未结束前保留 running 与租约,下一拍/手动运行不重复执行,结束后才释放", async () => {
+  const ctx = tmpCtx();
+  try {
+    const now = sh("2026-10-08T15:40");
+    let started = 0;
+    let aborted = false;
+    let release!: (r: JobResult) => void;
+    const def: ScheduleDef = {
+      timeZone: "Asia/Shanghai", gateNote: "", gate: async () => ({ status: "open" }),
+      jobs: [{
+        id: "slow", label: "慢任务", description: "", at: "15:40", defaultEnabled: true,
+        run: (j) => {
+          started += 1;
+          if (started === 1) {
+            j.signal.addEventListener("abort", () => { aborted = true; });
+            return new Promise<JobResult>((resolve) => { release = resolve; });
+          }
+          return Promise.resolve({ messages: [] });
+        },
+      }],
+    };
+    const timeouts = { jobMs: 30, gateMs: 30, beatMs: 30, retryAfterMs: 10 * 60_000, maxAttempts: 3, leaseTtlMs: 60_000 };
+    const r1 = await tick(ctx, { now, def, timeouts });
+    assert.equal(aborted, true, "超时应 abort 底层任务");
+    assert.equal(r1.ran[0]!.status, "failed");
+    assert.match(r1.ran[0]!.note ?? "", /超时/);
+    assert.equal(notifyOverview(ctx, { def }).jobs[0]!.running, true, "底层未结束前 running 不能清掉");
+    assert.ok(testDb(ctx.dataRoot).prepare("SELECT owner FROM leases WHERE name = 'notify_tick'").get(), "底层未结束前调度租约不能释放");
+    // 下一拍:上一拍仍挂着,不重复执行
+    const r2 = await tick(ctx, { now: new Date(now.getTime() + 60_000), def, timeouts });
+    assert.equal(started, 1);
+    assert.match(r2.skipped ?? "", /上一拍还没结束/);
+    // 手动运行也会被 running 拦住
+    await assert.rejects(
+      notifyAction(ctx, "jobs/run", { id: "slow" }, { def, now, timeouts }),
+      (e: unknown) => e instanceof ServiceError && e.code === "notify_busy",
+    );
+    assert.equal(started, 1);
+    // 底层真正结束之后才清 running / 释放租约
+    release({ messages: [] });
+    for (let i = 0; i < 100; i++) {
+      const row = testDb(ctx.dataRoot).prepare("SELECT owner FROM leases WHERE name = 'notify_tick'").get();
+      if (!notifyOverview(ctx, { def }).jobs[0]!.running && !row) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(notifyOverview(ctx, { def }).jobs[0]!.running, false);
+    assert.equal(testDb(ctx.dataRoot).prepare("SELECT owner FROM leases WHERE name = 'notify_tick'").get(), undefined, "底层结束才释放租约");
+    // 重试时间到了以后可再次运行(第二次立即返回)
+    const r3 = await tick(ctx, { now: new Date(now.getTime() + 11 * 60_000), def, timeouts });
+    assert.equal(started, 2);
+    assert.deepEqual(r3.ran.map((x) => x.status), ["ok"]);
   } finally { clean(ctx); }
 });
 

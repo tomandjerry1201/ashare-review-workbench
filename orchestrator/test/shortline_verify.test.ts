@@ -12,7 +12,7 @@ import { MIN_BASELINE_SAMPLES, actualDirection, baselineNote, directionBaseline,
 import { VERIFY_METRICS, VERIFY_METRIC_KEYS } from "../src/finance/shortline/verify_metrics.ts";
 import { detectPython } from "../src/init.ts";
 import type { LedgerRecord } from "../src/ledger.ts";
-import { ServiceError, ledgerList, type ServiceContext } from "../src/service.ts";
+import { ServiceError, ledgerList, resetFetchBreaker, type ServiceContext } from "../src/service.ts";
 import { listViews } from "../src/views.ts";
 import { cleanupDataRoot, resetStorage, seedLedger, testDb } from "./helpers/storage.ts";
 
@@ -287,6 +287,8 @@ test("取不到的说清楚:日 K 没取到就没有前一晚;事实表没取到
     assert.deepEqual(r.check, { available: false, reason: "列不出前一个交易日(上证A股指数日 K 没取到)" });
     assert.match(r.gaps.join(""), /日 K 没取到/);
 
+    // 上一步失败的日 K 请求会点亮短期熔断;本例要验证配置恢复后的重取,清掉熔断(熔断语义由 fetch_resilience 覆盖)。
+    resetFetchBreaker();
     ctx.setCfg({ klines: K, daily: Object.fromEntries(K.map((d) => [d, day(50)])) });
     ctx.writeItems([
       { date: "2026-10-08", metric: "market_limit_down", direction: "up", updated_at: at("2026-10-08", "21:00") },

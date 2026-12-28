@@ -103,7 +103,7 @@ document.addEventListener('DOMContentLoaded',()=>{renderEv();renderCalc();render
 
 // Hash only our compiled renderer, never scripts read from a run artifact.
 // No allow-same-origin: the renderer cannot access API credentials.
-export const VIEWER_CSP = `default-src 'none'; script-src 'sha256-${createHash("sha256").update(JS).digest("base64")}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; sandbox allow-scripts`;
+export const VIEWER_CSP = `default-src 'none'; script-src 'sha256-${createHash("sha256").update(JS).digest("base64")}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts`;
 
 export function renderHtml(d: ViewerData): string {
   // JSON 数据块:把所有 "<" 转成 \u003c(JSON 合法转义),任何 HTML / </script 载荷都不会被解析器当成标签

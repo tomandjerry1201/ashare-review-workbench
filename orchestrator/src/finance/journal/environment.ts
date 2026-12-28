@@ -145,8 +145,8 @@ interface HistoryPoolChoice {
 }
 
 /** 历史派生包里的当日涨停池 / 炸板池(只读);未收录时给缺口说明提示,由调用方决定是否回落原路径 */
-function poolFromHistory(ctx: ServiceContext, endpoint: "em_zt_pool" | "em_zb_pool", day: string): HistoryPoolChoice {
-  const h = readHistoryPools(ctx.dataRoot, day);
+async function poolFromHistory(ctx: ServiceContext, endpoint: "em_zt_pool" | "em_zb_pool", day: string): Promise<HistoryPoolChoice> {
+  const h = await readHistoryPools(ctx.dataRoot, day);
   const uncoveredHint = !h.available && h.reason === "该日无历史涨停池记录" ? HISTORY_UNCOVERED_HINT : "";
   if (!h.available || !h.zt) {
     return { covered: false, stocks: null, note: h.note || "", detail: "", uncoveredHint };
@@ -167,14 +167,14 @@ async function poolOf(ctx: ServiceContext, endpoint: "em_zt_pool" | "em_zb_pool"
   const historical = day < oldest;
   let uncoveredHint = "";
   if (historical) {
-    const h = poolFromHistory(ctx, endpoint, day);
+    const h = await poolFromHistory(ctx, endpoint, day);
     if (h.covered) return { stocks: h.stocks, note: h.note, archive: true };
     uncoveredHint = h.uncoveredHint;
   }
   const withHint = (note: string) => joinNote(note, uncoveredHint);
-  const fallback = (): { stocks: ZtStock[]; note: string; archive: true } | null => {
+  const fallback = async (): Promise<{ stocks: ZtStock[]; note: string; archive: true } | null> => {
     if (historical) return null;
-    const h = poolFromHistory(ctx, endpoint, day);
+    const h = await poolFromHistory(ctx, endpoint, day);
     if (!h.covered || !h.stocks) return null;
     return { stocks: h.stocks, note: joinNote(HISTORY_FALLBACK_NOTE, h.detail), archive: true };
   };
@@ -194,26 +194,26 @@ async function poolOf(ctx: ServiceContext, endpoint: "em_zt_pool" | "em_zb_pool"
       got = readPool(ctx, r);
     }
     if (got.failed !== null) {
-      const fb = fallback();
+      const fb = await fallback();
       if (fb) return fb;
       return { stocks: null, note: withHint(got.failed || "没取到") };
     }
     if (got.lost) {
-      const fb = fallback();
+      const fb = await fallback();
       if (fb) return fb;
       return { stocks: null, note: withHint("池子全表的文件读不到") };
     }
     const stocks = parsePool(got.doc);
     // 东财超过保留期或日期不对时回空池、不报错:空池一律按没取到
     if (!stocks?.length) {
-      const fb = fallback();
+      const fb = await fallback();
       if (fb) return fb;
       return { stocks: null, note: withHint("池是空的(超过东财保留期或不是交易日时如此)") };
     }
     return { stocks, note: "" };
   } catch (e) {
     if (signal.aborted) throw e;
-    const fb = fallback();
+    const fb = await fallback();
     if (fb) return fb;
     return { stocks: null, note: withHint(noteOf(e)) };
   }
@@ -244,14 +244,14 @@ async function emotionOf(ctx: ServiceContext, day: string, oldest: string, signa
   const historical = day < oldest;
   let uncoveredHint = "";
   if (historical) {
-    const h = readHistoryDaily(ctx.dataRoot, day);
+    const h = await readHistoryDaily(ctx.dataRoot, day);
     if (h.available && h.envelope) return emotionFromHistory(h, false);
     uncoveredHint = historyDailyUncovered(h);
   }
   const withHint = (note: string) => joinNote(note, uncoveredHint);
-  const fallback = () => {
+  const fallback = async (): Promise<{ score: number | null; money_effect: number | null; note: string; archive: true } | null> => {
     if (historical) return null;
-    const h = readHistoryDaily(ctx.dataRoot, day);
+    const h = await readHistoryDaily(ctx.dataRoot, day);
     if (!h.available || !h.envelope) return null;
     return emotionFromHistory(h, true);
   };
@@ -260,7 +260,7 @@ async function emotionOf(ctx: ServiceContext, day: string, oldest: string, signa
     // ⚠️ 端点自己的说明(settled)在 extra 里
     const env = r.envelope as { status?: string; extra?: { settled?: unknown } };
     if (env?.status === "failed") {
-      const fb = fallback();
+      const fb = await fallback();
       if (fb) return fb;
       return { score: null, money_effect: null, note: withHint(failedNote(env) || "没取到") };
     }
@@ -268,13 +268,13 @@ async function emotionOf(ctx: ServiceContext, day: string, oldest: string, signa
     const v = valuesOf(env);
     const score = entryScore(v);
     if (score === null) {
-      const fb = fallback();
+      const fb = await fallback();
       if (fb) return fb;
     }
     return { score, money_effect: v.money_effect ?? null, note: withHint(score === null ? "情绪读数缺涨停家数、最高连板、炸板率中的一项" : "") };
   } catch (e) {
     if (signal.aborted) throw e;
-    const fb = fallback();
+    const fb = await fallback();
     if (fb) return fb;
     return { score: null, money_effect: null, note: withHint(noteOf(e)) };
   }

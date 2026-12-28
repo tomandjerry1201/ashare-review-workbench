@@ -30,6 +30,34 @@ export const SNAPSHOT_SCHEMA = 1;
 const MEM_TTL_MS = 60_000;
 
 /**
+ * partial 结果(上游明确说只取到一部分)可以写快照,但**不能当完整数据长期缓存**:
+ *  - 作为正常缓存命中时最多存活 2 分钟(再久就必须重新取);
+ *  - 上游失败时拿它兜底(显式 stale)最多 10 分钟;
+ *  - 尚未定盘的 partial 更不允许被当成"完整全天数据"长期留在库里。
+ */
+export const PARTIAL_CACHE_TTL_MS = 120_000;
+export const PARTIAL_MAX_STALE_MS = 10 * 60_000;
+/** 普通快照在上游失败时允许作为 stale 兜底的最大年龄(默认 6 小时)。 */
+export const SNAPSHOT_STALE_MAX_AGE_MS = 6 * 60 * 60_000;
+/** 服务端可用环境变量覆盖 stale 兜底上限(0 = 关闭过期快照兜底)。 */
+export function snapshotStaleMaxAgeMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.VRA_SNAPSHOT_STALE_MAX_AGE_MS);
+  if (!Number.isFinite(raw) || raw < 0) return SNAPSHOT_STALE_MAX_AGE_MS;
+  return Math.min(raw, 7 * 24 * 60 * 60_000);
+}
+/**
+ * 端点未声明缓存上限、调用方也没给上限时的默认上限(默认 10 分钟)。
+ * 以前这种情况等于「任意年龄都算命中」,几天前的旧快照会被当成正常缓存返回;
+ * 现在统一按这个上限判断,可用环境变量覆盖(0 = 不再默认命中)。
+ */
+export const DEFAULT_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
+export function snapshotDefaultMaxAgeMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.VRA_SNAPSHOT_DEFAULT_MAX_AGE_MS);
+  if (!Number.isFinite(raw) || raw < 0) return DEFAULT_SNAPSHOT_MAX_AGE_MS;
+  return Math.min(raw, 7 * 24 * 60 * 60_000);
+}
+
+/**
  * 取数一致性策略。**不能只有一个 `refresh: boolean`** ——
  * 那等于说"不刷新就接受任意年代的快照",对界面尚可,对 MCP / doctor / agent 都不成立:
  *  · MCP 的 schema 里没暴露刷新 ⇒ **它永远只能拿到旧快照**;
@@ -37,7 +65,7 @@ const MEM_TTL_MS = 60_000;
  * (Codex 架构评审 arch-r1 §A)
  */
 export type Consistency =
-  | { mode: "cache_only" }                              // 只读快照,没有就没有(离线 / 绝不联网)
+  | { mode: "cache_only"; max_age_ms?: number }         // 只读快照,没有就没有(离线 / 绝不联网)
   | { mode: "prefer_cache"; max_age_ms?: number }       // 有就用,可给时效上限
   | { mode: "fresh" };                                  // 必须真取(刷新 / 体检 / 正式研究运行)
 
@@ -50,7 +78,33 @@ export interface Snapshot<T = unknown> {
   symbol: string;
   /** 取到这份数据的时刻。**必须显示给用户** */
   fetched_at: string;
+  /** 可选来源命名空间 / 版本:同一查询换了数据来源(如本地库版本、旧来源)时不互相遮蔽 */
+  namespace?: string;
+  source?: string;
+  version?: string | number;
+  /** true = 这份快照来自上游的 partial 结果(只取到一部分);读取时按短 TTL / 短 stale 上限处理 */
+  partial?: boolean;
   payload: T;
+}
+
+/** 快照键 / 元数据可选的来源作用域。不传时行为与旧版一致(向后兼容)。 */
+export interface SnapshotScope {
+  namespace?: string;
+  source?: string;
+  version?: string | number;
+}
+
+export interface SnapshotMeta extends SnapshotScope {
+  endpoint: string;
+  symbol: string;
+}
+
+/** 判断快照是否为 partial(兼容新旧:新快照有 partial 标记,旧快照退回看信封 status)。 */
+export function isPartialSnapshot(snap: Snapshot | null | undefined): boolean {
+  if (!snap) return false;
+  if (snap.partial === true) return true;
+  const env = (snap.payload as { envelope?: { status?: unknown } } | null | undefined)?.envelope;
+  return env?.status === "partial";
 }
 
 /** 进程内 TTL 缓存。键 = 规范化(realpath)数据根 + \0 + 快照键 —— 等价路径共用、不同数据根隔离。 */
@@ -106,15 +160,81 @@ function canonical(v: unknown): unknown {
   return v;
 }
 
+/** 参数里明确表示日期 / 日期范围的字段;只规范这些字段,不碰其它字符串。 */
+const DATE_ARG_KEYS = new Set(["date", "trade_date", "date_compact", "report_date", "start", "end"]);
+/** 用来在键上留下「这份快照属于哪一天」的字段(优先单日,其次范围终点)。 */
+const DATE_MARKER_KEYS = ["date", "trade_date", "date_compact", "report_date", "end"] as const;
+const KEY_DATE_SUFFIX_RE = /@(\d{4}-\d{2}-\d{2})$/;
+
+function validYmd(y: string, m: string, d: string): boolean {
+  const year = Number(y), month = Number(m), day = Number(d);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1900 || year > 2999 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+}
+
+/** 把 YYYYMMDD / YYYY-MM-DD 统一成 YYYY-MM-DD;不是合法日期就原样返回。 */
+function normalizeDateValue(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  let m = /^(\d{4})(\d{2})(\d{2})$/.exec(v);
+  if (m && validYmd(m[1]!, m[2]!, m[3]!)) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (m && validYmd(m[1]!, m[2]!, m[3]!)) return v;
+  return v;
+}
+
+function normalizeSnapshotArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) {
+    out[k] = DATE_ARG_KEYS.has(k) ? normalizeDateValue(v) : v;
+  }
+  return canonical(out) as Record<string, unknown>;
+}
+
+function dateMarkerOf(normalizedArgs: Record<string, unknown>): string | null {
+  for (const k of DATE_MARKER_KEYS) {
+    const v = normalizedArgs[k];
+    if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && validYmd(v.slice(0, 4), v.slice(5, 7), v.slice(8, 10))) return v;
+  }
+  return null;
+}
+
+function scopeMaterial(scope?: SnapshotScope): string {
+  if (!scope) return "";
+  const parts: string[] = [];
+  if (scope.namespace !== undefined && scope.namespace !== "") parts.push(`namespace=${scope.namespace}`);
+  if (scope.source !== undefined && scope.source !== "") parts.push(`source=${scope.source}`);
+  if (scope.version !== undefined && `${scope.version}` !== "") parts.push(`version=${scope.version}`);
+  return parts.join("\u0001");
+}
+
+/** 从带有日期标记的快照键里读出它对应的日期(没有则 null)。 */
+export function snapshotKeyDate(key: string): string | null {
+  const m = KEY_DATE_SUFFIX_RE.exec(key);
+  if (!m) return null;
+  const d = m[1]!;
+  return validYmd(d.slice(0, 4), d.slice(5, 7), d.slice(8, 10)) ? d : null;
+}
+
 /**
- * 快照键:端点 + 主体 + 参数。
+ * 快照键:端点 + 主体 + 参数(+ 可选来源作用域)。
  * 🔴 参数要进键 —— 同一个端点取不同参数是**不同的数据**,共用一把键会让用户看到别的查询的结果。
+ * 常见日期参数先归一化成 YYYY-MM-DD,同一查询的两种写法共用一把键;
+ * 带日期参数的键尾附 @YYYY-MM-DD,供判断「这是过去某天的不可变数据」。
  */
-export function snapshotKey(endpoint: string, symbol: string, args?: Record<string, unknown>): string {
-  const stable = JSON.stringify(canonical(args ?? {}));
-  const h = crypto.createHash("sha256").update(`${endpoint}\u0000${symbol}\u0000${stable}`).digest("hex").slice(0, 12);
+export function snapshotKey(endpoint: string, symbol: string, args?: Record<string, unknown>, scope?: SnapshotScope): string {
+  const normalized = normalizeSnapshotArgs(args ?? {});
+  const stable = JSON.stringify(normalized);
+  const scopePart = scopeMaterial(scope);
+  const h = crypto.createHash("sha256")
+    .update(`${endpoint}\u0000${symbol}\u0000${stable}${scopePart ? `\u0000${scopePart}` : ""}`)
+    .digest("hex")
+    .slice(0, 12);
   // 前缀留可读的端点名,便于人工翻 .local/snapshots/ 时认得出来
-  return `${endpoint.replace(/[^\w.-]/g, "_").slice(0, 40)}-${h}`;
+  const base = `${endpoint.replace(/[^\w.-]/g, "_").slice(0, 40)}-${h}`;
+  const date = dateMarkerOf(normalized);
+  return date ? `${base}@${date}` : base;
 }
 
 /**
@@ -142,6 +262,10 @@ function parseSnapshot<T>(row: SnapshotRow): Snapshot<T> | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const s = raw as Record<string, unknown>;
   if (s.schema !== SNAPSHOT_SCHEMA || typeof s.fetched_at !== "string") return null;
+  if (s.partial !== undefined && typeof s.partial !== "boolean") return null;
+  for (const k of ["namespace", "source", "version"] as const) {
+    if (s[k] !== undefined && typeof s[k] !== "string" && typeof s[k] !== "number") return null;
+  }
   return s as unknown as Snapshot<T>;
 }
 
@@ -155,18 +279,74 @@ function dbOrNull(dataRoot: string, where: string) {
   }
 }
 
+/** 键对应的日期早于今天(UTC 日历日)⇒ 它指向的过去某天数据,可按历史不可变数据处理。 */
+function isHistoricalSnapshot(snap: Snapshot, nowMs: number): boolean {
+  const d = snapshotKeyDate(snap.key);
+  if (!d) return false;
+  return d < new Date(nowMs).toISOString().slice(0, 10);
+}
+
 /**
  * 这份快照按给定策略还能不能用。
- * @param maxAgeMs 端点自己声明的上限(注册表 `cache_max_age_sec`)。`0` = 从不缓存。
+ * @param endpointMaxAgeMs 端点自己声明的上限(注册表 `cache_max_age_sec`)。`0` = 从不缓存。
+ * 优先级:端点上限(含 0)/调用方上限 > 默认上限(仅当两者都没给) > partial 短上限取最严;
+ * 明确指向过去日期的快照(键尾 @YYYY-MM-DD 且早于今天)视为不可变历史数据,不受端点/默认上限约束,
+ * 但调用方显式上限、partial 短上限与端点 0 仍然生效。
  */
-export function snapshotUsable(snap: Snapshot | null, c: Consistency, endpointMaxAgeMs?: number | null): boolean {
+export function snapshotUsable(snap: Snapshot | null, c: Consistency, endpointMaxAgeMs?: number | null, nowMs = Date.now()): boolean {
   if (!snap || c.mode === "fresh") return false;
-  // 端点声明的上限**永远生效**,调用方放宽不了 —— 它是数据本身的性质(如 session_phase 随分钟变)
-  const limits = [endpointMaxAgeMs, c.mode === "prefer_cache" ? c.max_age_ms : undefined]
-    .filter((x): x is number => typeof x === "number");
+  if (endpointMaxAgeMs === 0) return false;
+  const fetched = Date.parse(snap.fetched_at);
+  if (!Number.isFinite(fetched)) return false;
+  const callerMax = c.mode === "cache_only" ? c.max_age_ms : c.mode === "prefer_cache" ? c.max_age_ms : undefined;
+  const limits: number[] = [];
+  // partial 结果只允许很短的缓存窗口,不能被当成完整数据长期命中
+  if (isPartialSnapshot(snap)) limits.push(PARTIAL_CACHE_TTL_MS);
+  if (typeof callerMax === "number") limits.push(callerMax);
+  if (!isHistoricalSnapshot(snap, nowMs)) {
+    // 端点声明的上限**永远生效**,调用方放宽不了 —— 它是数据本身的性质(如 session_phase 随分钟变)
+    if (typeof endpointMaxAgeMs === "number") limits.push(endpointMaxAgeMs);
+    // 两端都没声明:用默认上限,不再「永远 true」(否则几天前的快照会被当成正常缓存)
+    else if (typeof callerMax !== "number") limits.push(snapshotDefaultMaxAgeMs());
+  }
   if (limits.length === 0) return true;
-  const age = Date.now() - Date.parse(snap.fetched_at);
+  const age = nowMs - fetched;
   return age <= Math.min(...limits);
+}
+
+export interface StaleSnapshotOptions {
+  /** 端点自己声明的缓存上限(秒)。0 = 从不缓存 ⇒ 也不允许 stale 兜底 */
+  endpointMaxAgeMs?: number | null;
+  /** 调用方显式给出的时效上限(如 prefer_cache.max_age_ms);只能收紧,不能放宽 stale 兜底 */
+  callerMaxAgeMs?: number;
+  /** 普通快照 stale 兜底上限(默认读环境变量 / 6 小时) */
+  maxAgeMs?: number;
+  /** partial 快照 stale 兜底上限(默认 10 分钟,且不能超过上面的 maxAgeMs 若给了) */
+  partialMaxAgeMs?: number;
+  nowMs?: number;
+}
+
+/**
+ * 上游失败 / 超时 / 熔断时,这份**过期**快照还能不能拿来兜底。
+ * 与 snapshotUsable 分开:可用性判断(false 就重新取)和失败兜底(显式标 stale)是两件事。
+ * 调用方显式 max_age 与 stale 上限取更严者:调用方说"最多接受 2 小时",失败时不能拿 3 小时前的旧数据顶替。
+ */
+export function snapshotStaleUsable(snap: Snapshot | null, opts: StaleSnapshotOptions = {}): boolean {
+  if (!snap) return false;
+  if (opts.endpointMaxAgeMs === 0) return false;
+  const fetched = Date.parse(snap.fetched_at);
+  if (!Number.isFinite(fetched)) return false;
+  const age = (opts.nowMs ?? Date.now()) - fetched;
+  if (age < 0) return false; // 未来时间戳不可信
+  const baseMax = Math.min(
+    opts.maxAgeMs ?? snapshotStaleMaxAgeMs(),
+    typeof opts.callerMaxAgeMs === "number" ? opts.callerMaxAgeMs : Number.POSITIVE_INFINITY,
+  );
+  if (isPartialSnapshot(snap)) {
+    const partialCap = opts.partialMaxAgeMs ?? PARTIAL_MAX_STALE_MS;
+    return age <= Math.min(baseMax, partialCap, PARTIAL_MAX_STALE_MS);
+  }
+  return age <= baseMax;
 }
 
 /** 读快照。没有 / 结构版本对不上 / 内容损坏 → null(调用方去真取) */
@@ -200,9 +380,10 @@ export function readSnapshot<T = unknown>(dataRoot: string, key: string): Snapsh
 export function writeSnapshot<T>(
   dataRoot: string,
   key: string,
-  meta: { endpoint: string; symbol: string },
+  meta: SnapshotMeta,
   payload: T,
   valid: (p: T) => boolean,
+  opts?: { partial?: boolean },
 ): Snapshot<T> | null {
   if (!valid(payload)) return null;
   assertKey(dataRoot, key);
@@ -212,6 +393,10 @@ export function writeSnapshot<T>(
     endpoint: meta.endpoint,
     symbol: meta.symbol,
     fetched_at: nowIso(),
+    ...(meta.namespace !== undefined ? { namespace: meta.namespace } : {}),
+    ...(meta.source !== undefined ? { source: meta.source } : {}),
+    ...(meta.version !== undefined ? { version: meta.version } : {}),
+    ...(opts?.partial ? { partial: true } : {}),
     payload,
   };
   const payloadText = JSON.stringify(snap);

@@ -12,7 +12,8 @@
  *    判定不在前端做(用户机器的时区与时钟都不可信),由 `session.ts` 解析后注入。
  */
 import type { PageContextDef, PageQueryDef } from "../plugin.ts";
-import { calendarFromEnvelope, liveSession, realtimeMatchesReviewDay, resolveSession } from "./session.ts";
+import { calendarFromEnvelope, liveSession, realtimeMatchesReviewDay, resolveSession, type CalendarFacts, type SessionPhase } from "./session.ts";
+import { readHistoryTradingDays } from "./history_store.ts";
 import { SHORTLINE_PAGE_QUERIES } from "./shortline/pages.ts";
 
 /** 主要指数 + 宽基 ETF(端点自带默认代码表,这里不重复写死) */
@@ -34,6 +35,85 @@ const TURNOVER_FALLBACK = {
   note: "东财这次没取到,改用新浪「沪深京 A 股」成交额榜(新浪不给行业)",
 } as const;
 
+/** Core 在线上日历超时/失败时传给 resolve 的本地回退标记(见 service.pageQuery) */
+interface ContextFallbackMarker {
+  dataRoot?: string;
+  now?: string;
+  error?: string;
+  cached?: { envelope?: unknown; fetched_at?: string } | null;
+}
+
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+/** 当前北京时间(UTC+8 无夏令时)的日期与分钟数;时间非法返回 null */
+function beijingClock(iso: string): { date: string; minutes: number } | null {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms + BEIJING_OFFSET_MS);
+  return { date: d.toISOString().slice(0, 10), minutes: d.getUTCHours() * 60 + d.getUTCMinutes() };
+}
+
+function phaseAt(clock: { minutes: number }, isTodayTrading: boolean): SessionPhase {
+  if (!isTodayTrading) return "non_trading_day";
+  if (clock.minutes < 9 * 60 + 30) return "pre_open";
+  if (clock.minutes < 15 * 60) return "trading";
+  return "post_close";
+}
+
+/**
+ * 交易日历线上取不到时的安全回退:
+ *  ① 最近成功保存的日历快照**必须就是今天取的**,且日期事实自洽 —— 时段按当前北京时间重算,
+ *     绝不沿用快照里的旧 session_phase,也不把昨天的缓存日期当今天;
+ *  ② 本地历史派生库的 trading_days:只有能证明今天是否交易日时才用(覆盖到今天含未来日历才敢断言休市)。
+ * 证明不了就返回 null ⇒ 页面如实标 context 错误,吃上下文的块标缺口,非上下文块照常返回。
+ */
+async function localCalendarFallback(cached: ContextFallbackMarker["cached"], dataRoot: string, nowIso: string): Promise<CalendarFacts | null> {
+  const clock = beijingClock(nowIso);
+  if (!clock) return null;
+  if (cached?.envelope && typeof cached.fetched_at === "string") {
+    const fetchedClock = beijingClock(cached.fetched_at);
+    if (fetchedClock?.date === clock.date) {
+      const facts = calendarFromEnvelope(cached.envelope as never);
+      if (facts) {
+        const consistent = facts.is_today_trading_day
+          ? facts.last_trading_day === clock.date
+          : facts.last_trading_day <= clock.date;
+        if (consistent) {
+          return { ...facts, session_phase: phaseAt(clock, facts.is_today_trading_day) };
+        }
+      }
+    }
+  }
+  if (!dataRoot) return null;
+  try {
+    const recent = await readHistoryTradingDays(dataRoot, clock.date, 5);
+    if (!recent.length) return null;
+    const last = recent[recent.length - 1]!;
+    const prev = recent[recent.length - 2];
+    if (last === clock.date) {
+      if (!prev) return null;
+      return {
+        last_trading_day: clock.date,
+        previous_trading_day: prev,
+        is_today_trading_day: true,
+        session_phase: phaseAt(clock, true),
+      };
+    }
+    // 最近交易日早于今天:只有本地日历明确覆盖到今天及之后,才能断言今天不是交易日
+    const future = await readHistoryTradingDays(dataRoot, "9999-12-31", 5);
+    const latest = future[future.length - 1];
+    if (!latest || latest < clock.date || !prev) return null;
+    return {
+      last_trading_day: last,
+      previous_trading_day: prev,
+      is_today_trading_day: false,
+      session_phase: "non_trading_day",
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const FINANCE_PAGE_CONTEXT: PageContextDef = {
   endpoint: "fetch_trade_calendar",
   // 日历端点要一个主体,但只用来定位市场;给一个稳定的大盘股即可
@@ -41,9 +121,18 @@ export const FINANCE_PAGE_CONTEXT: PageContextDef = {
   unavailable: "拿不到交易日历,无法确定该看哪一天 —— 下面的数据可能不是你以为的那一天",
   // live = 盘中看今天(进行中、收盘前还会变);不选 = 看已经收完盘的那一天
   modes: ["live"],
-  resolve: (envelope, mode) => {
-    const facts = calendarFromEnvelope(envelope as never);
-    if (!facts) return null;
+  resolve: async (envelope, mode) => {
+    const marker = (envelope as { __contextFallback?: ContextFallbackMarker } | null | undefined)?.__contextFallback;
+    let facts: CalendarFacts | null;
+    let fallbackNote = "";
+    if (marker) {
+      facts = await localCalendarFallback(marker.cached ?? null, marker.dataRoot ?? "", marker.now ?? new Date().toISOString());
+      if (!facts) return null;
+      fallbackNote = "；交易日历线上取数失败/超时,已按本地交易日历(或当日日历缓存)与北京时间保守推算";
+    } else {
+      facts = calendarFromEnvelope(envelope as never);
+      if (!facts) return null;
+    }
     const base = resolveSession(facts);
     const s = mode === "live" ? liveSession(base) : { ...base, live: false };
     /**
@@ -61,6 +150,7 @@ export const FINANCE_PAGE_CONTEXT: PageContextDef = {
     return {
       values: {
         ...s,
+        ...(fallbackNote ? { review_reason: `${s.review_reason}${fallbackNote}` } : {}),
         // 此刻能不能切到"看今天"(只有交易时段能)
         live_available: base.intraday,
         realtime_matches_review_day: realtimeMatchesReviewDay(s),

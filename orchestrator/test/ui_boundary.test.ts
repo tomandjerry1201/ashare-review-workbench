@@ -231,9 +231,12 @@ test("全局 AI 来源在品牌区、对话面板与模型页三处口径一致�
   const dockSrc = fs.readFileSync(path.join(FINANCE, "components", "ui", "FinanceAiDock.tsx"), "utf8");
   const settingsSrc = fs.readFileSync(path.join(FINANCE, "pages", "Settings.tsx"), "utf8");
 
-  // 侧栏小字从 brand.ts 取(VA 与上游 VR 只在 brand.ts 不同)
-  assert.match(layoutSrc, /\{PRODUCT_TAGLINE\}/);
-  assert.match(fs.readFileSync(path.join(FINANCE, "lib", "brand.ts"), "utf8"), /PRODUCT_TAGLINE = "A 股短线复盘与跟踪工作台"/);
+  // 品牌名与字标从 brand.ts 取(VA 与上游 VR 只在 brand.ts 不同)；精简文案后侧栏不再渲染 tagline 小字
+  const brandSrc = fs.readFileSync(path.join(FINANCE, "lib", "brand.ts"), "utf8");
+  assert.match(layoutSrc, /\{BRAND_MARK\[0\]\}/);
+  assert.match(brandSrc, /PRODUCT_NAME = "Vibe AStock"/);
+  assert.match(brandSrc, /PRODUCT_TAGLINE = "A 股短线复盘与跟踪工作台"/);
+  assert.doesNotMatch(layoutSrc, /Vibe AStock|A 股短线复盘与跟踪工作台/, "品牌文案不能写死在 Layout,必须从 brand.ts 取");
   assert.match(layoutSrc, /aiConnectionLabel\(aiRuntime\)/);
   const connectionSrc = fs.readFileSync(path.join(FINANCE, "lib", "aiConnection.ts"), "utf8");
   assert.match(connectionSrc, /Claude订阅/);
@@ -260,12 +263,13 @@ test("产品能力与密钥文案不许超过代码实际做到的范围", () =>
   const readme = fs.readFileSync(path.join(REPO, "README.md"), "utf8");
   const english = fs.readFileSync(path.join(REPO, "README_en.md"), "utf8");
 
-  const quickReview = dailySrc.match(/\) : !needConfig[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? "";
-  assert.match(quickReview, /已经取到的客观数据、缺口与读法护栏交给所选模型整理/);
-  assert.match(quickReview, /不会启动完整研究工具链/);
-  assert.match(quickReview, /to="\/research"/);
-  assert.ok(!/调用[^，。；<]{0,20}工具|校验(?:证据|数据)|证据校验/.test(quickReview),
-    `快速复盘段不许承诺实际没有执行的工具或校验:${quickReview}`);
+  // 精简文案后快速复盘卡不再渲染大段流程说明；能力边界仍要守住:页面不得声称调工具 / 做证据校验
+  assert.doesNotMatch(dailySrc, /快速复盘会|不会启动完整研究工具链/);
+  assert.ok(!/调用[^，。；<]{0,20}工具|校验(?:证据|数据)|证据校验/.test(dailySrc),
+    "每日复盘页不许承诺实际没有执行的工具或校验");
+  const reviewRun = dailySrc.slice(dailySrc.indexOf("const runReview"), dailySrc.indexOf("const dataSummary"));
+  assert.match(reviewRun, /chatStream\(/);
+  assert.doesNotMatch(reviewRun, /startResearch|MCP/);
 
   const runtimeBlock = settingsSrc.slice(settingsSrc.indexOf("const runtimeState"), settingsSrc.indexOf("return (", settingsSrc.indexOf("const runtimeState")));
   assert.match(runtimeBlock, /info\s*\?\s*\{\s*label:\s*"本地 API 已连接"/);
@@ -311,7 +315,8 @@ test("v2 界面不再有产品专用的 Codex 登录与旧 Responses 引擎文�
   const quick = fs.readFileSync(path.join(FINANCE, "components", "ui", "QuickAiConnect.tsx"), "utf8");
   assert.match(quick, /codex login/, "Codex 没登录时要告诉用户去终端运行 codex login");
   const settingsSrc = fs.readFileSync(path.join(FINANCE, "pages", "Settings.tsx"), "utf8");
-  assert.match(settingsSrc, /\["cli-codex", "cli-claude", "cli-codebuddy"\]\.includes\(selectedProvider\)/,
-    "Codex 是本机订阅 Agent 之一，接入后的说明要与另外两家一致");
+  assert.match(settingsSrc, /SUBSCRIPTION_MODELS\.map\(\(m\) => \{/,
+    "三家本机订阅 Agent 必须从同一份清单等权渲染，Codex 不单独开一套说明");
+  assert.doesNotMatch(settingsSrc, /localSubscriptionRuntime|产品专用/, "Codex 不按 provider 白名单另起口径");
   assert.match(settingsSrc, /npm install -g @openai\/codex/);
 });

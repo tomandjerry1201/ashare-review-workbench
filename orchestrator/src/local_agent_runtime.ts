@@ -24,6 +24,7 @@ const activeLocalAgentWorkspaces = new Set<string>();
 type ParentSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
 const parentSignalHandlers = new Map<ParentSignal, () => void>();
 let parentExitHookInstalled = false;
+let parentShutdownDelegate: ((signal: ParentSignal) => void) | null = null;
 
 export type LocalAgentId = "claude" | "codebuddy" | "codex";
 
@@ -64,6 +65,24 @@ export function terminateActiveLocalAgentProcesses(signal: NodeJS.Signals = "SIG
   return children.length;
 }
 
+/**
+ * 产品入口(api.ts main)安装优雅退出协调器后调用:
+ * 之后本模块不再自行杀 Agent / 重发信号(那样会绕过异步清理直接按默认语义退出),
+ * 而是在收到信号时把信号交给协调器,由协调器在退出流程里调用 cleanupLocalAgentsOnShutdown()。
+ * 传 null 恢复独立运行时的原有行为(测试/其他入口)。
+ */
+export function setParentShutdownDelegate(handler: ((signal: ParentSignal) => void) | null): void {
+  parentShutdownDelegate = handler;
+}
+
+/** 优雅退出流程里的同步清理:终止仍在运行的 Agent 进程树并删除临时工作区。 */
+export function cleanupLocalAgentsOnShutdown(signal: NodeJS.Signals = "SIGKILL"): number {
+  const count = terminateActiveLocalAgentProcesses(signal);
+  removeActiveLocalAgentWorkspaces();
+  // 保留 exit 钩子作为最后兜底(超时强退时仍会同步清理);信号监听在进程退出时一并结束。
+  return count;
+}
+
 function removeParentShutdownHooks(): void {
   if (!parentExitHookInstalled) return;
   parentExitHookInstalled = false;
@@ -92,6 +111,10 @@ function installParentShutdownHooks(): void {
   const signals: ParentSignal[] = process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
   for (const signal of signals) {
     const handler = () => {
+      if (parentShutdownDelegate) {
+        parentShutdownDelegate(signal);
+        return;
+      }
       // 父进程已经收到终止信号；此时不等 CLI 自行收尾，先同步杀整棵树，避免继续消耗订阅额度。
       terminateActiveLocalAgentProcesses("SIGKILL");
       removeActiveLocalAgentWorkspaces();

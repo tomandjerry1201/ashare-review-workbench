@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import "../src/finance/register.ts";
 import "../src/finance/register_tasks.ts";
 import { detectPython } from "../src/init.ts";
-import { ledgerInsertMany, ledgerUpsert, type ServiceContext } from "../src/service.ts";
+import { ledgerInsertMany, ledgerUpsert, resetFetchBreaker, type ServiceContext } from "../src/service.ts";
 import { listViews } from "../src/views.ts";
 import { boardOf, journalEnvironment } from "../src/finance/journal/environment.ts";
 import type { ZtStock } from "../src/finance/review_tiers.ts";
@@ -164,7 +164,9 @@ test("按入场日环境分组:情绪三等分、当时板位;没取到 / 超过
     assert.ok(!calls.some((c) => c.args.date === "2026-10-12" || c.args.date === "20261012"), "没收盘的那天不取");
     const zt14 = () => ctx.calls().filter((c) => c.ep === "em_zt_pool" && c.args.date === "20260914").length;
     assert.equal(zt14(), 1);
-    // 再开一次:收盘后取到的池子和读数都读缓存(取失败的不缓存,会重取)
+    // 再开一次:收盘后取到的池子和读数都读缓存(取失败的不缓存,会重取;
+    // 失败熔断是性能任务加的有意行为,这里清掉熔断表后校验"失败不落快照")
+    resetFetchBreaker();
     const before = ctx.calls().length;
     const r2 = await journalEnvironment(ctx, {}, sig, NOW);
     assert.ok(r2.available);

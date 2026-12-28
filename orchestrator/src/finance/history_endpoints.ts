@@ -18,16 +18,49 @@ import { localClock } from "../notify.ts";
 import { SCHEDULE_TZ } from "./schedule.ts";
 import {
   HISTORY_ARCHIVE_SOURCE,
+  finiteNumber,
   historyCoverage,
   historyLhbDbPath,
   normalizeHistoryDate,
   readLhbDaily,
   type LhbDailyStock,
 } from "./history_store.ts";
+import {
+  loadDailySnapshot,
+  loadDuckPool,
+  loadIndustryMap,
+  type DuckPoolRow,
+} from "./history_derived.ts";
+import {
+  HistoryDbError,
+  duckHasTable,
+  duckQuery,
+  duckQueryOne,
+  historyDuckDbPath,
+  isDuckDbHistoryEnabled,
+  sanitizeHistoryError,
+  type DuckQueryOptions,
+} from "./history_duckdb.ts";
+
+function qopts(signal?: AbortSignal): DuckQueryOptions {
+  return signal ? { signal } : {};
+}
+
+function unavailableError(e: unknown, what: string): HistoryDbError {
+  if (e instanceof HistoryDbError) return e;
+  return new HistoryDbError("unavailable", `${what}: ${sanitizeHistoryError(e, historyDuckDbPath())}`);
+}
 import type { FetchResult, ServiceContext } from "../service.ts";
 
 const ENDPOINT = "em_daily_dragon_tiger";
 const EVIDENCE_ENDPOINT = "archive pack zt_data/lhb.db → em_daily_dragon_tiger";
+const DUCK_EVIDENCE_ENDPOINT = "DuckDB lhb_events → em_daily_dragon_tiger";
+const POOL_ENDPOINTS = new Set(["em_zt_pool", "em_zb_pool", "em_dt_pool", "em_yzt_pool", "em_limit_up_sentiment"]);
+
+/** 该端点是否由历史适配层分流(供服务层判断快照来源作用域;是否真正走 DuckDB 还看环境开关)。 */
+export function isHistoryEndpoint(endpoint: string): boolean {
+  return endpoint === ENDPOINT || POOL_ENDPOINTS.has(endpoint);
+}
 const DEFAULT_ENDPOINT_META = {
   layer: "3 信号",
   source: "eastmoney",
@@ -46,6 +79,8 @@ export interface ArchiveDragonTigerOptions {
   now?: Date;
   /** 可选:用于读取注册表里的端点元信息(取不到时用内置常量) */
   repoRoot?: string;
+  /** 可选:取消/超时信号(透传给历史库查询) */
+  signal?: AbortSignal;
 }
 
 export interface ArchiveDragonTigerEvidence {
@@ -113,8 +148,21 @@ function fetchedAtOf(builtAt: string | null, now: Date): string {
   return now.toISOString();
 }
 
-function evidenceId(field: string, period: string, recordKey?: string): string {
-  const key = [ENDPOINT, HISTORY_ARCHIVE_SOURCE, EVIDENCE_ENDPOINT, "MARKET", field, period, recordKey ?? ""].join("|");
+function evidenceId(
+  field: string,
+  period: string,
+  recordKey?: string,
+  opts: { endpointText?: string; script?: string } = {},
+): string {
+  const key = [
+    opts.script ?? ENDPOINT,
+    HISTORY_ARCHIVE_SOURCE,
+    opts.endpointText ?? EVIDENCE_ENDPOINT,
+    "MARKET",
+    field,
+    period,
+    recordKey ?? "",
+  ].join("|");
   return `ev-${crypto.createHash("sha1").update(key, "utf8").digest("hex").slice(0, 12)}`;
 }
 
@@ -142,11 +190,11 @@ function pickForLimit(stocks: LhbDailyStock[], limit: number): { picked: LhbDail
  * @param dataRoot 数据根(其下 history/pack-20261224-v2/zt_data/lhb.db 与 history/derived.sqlite3)
  * @param date YYYY-MM-DD 或 YYYYMMDD
  */
-export function archiveDailyDragonTiger(
+export async function archiveDailyDragonTiger(
   dataRoot: string,
   date: string,
   opts: ArchiveDragonTigerOptions = {},
-): FetchResult | null {
+): Promise<FetchResult | null> {
   const t0 = Date.now();
   const iso = normalizeHistoryDate(date);
   if (!iso) return null;
@@ -154,12 +202,22 @@ export function archiveDailyDragonTiger(
   const today = localClock(now, SCHEDULE_TZ).day;
   if (iso >= today) return null;
 
-  const cov = historyCoverage(dataRoot);
-  if (!cov.available || !cov.min_date || !cov.max_date) return null;
+  const useDuck = isDuckDbHistoryEnabled();
+  const evidenceEndpoint = useDuck ? DUCK_EVIDENCE_ENDPOINT : EVIDENCE_ENDPOINT;
+  const o = qopts(opts.signal);
+  const cov = await historyCoverage(dataRoot, o);
+  if (!cov.available) {
+    if (cov.error_code) throw new HistoryDbError(cov.error_code, cov.reason ?? "历史数据库不可用");
+    return null;
+  }
+  if (!cov.min_date || !cov.max_date) return null;
   if (iso < cov.min_date || iso > cov.max_date) return null;
 
-  const lhb = readLhbDaily(dataRoot, iso);
-  if (!lhb.available || lhb.stocks.length === 0) return null;
+  const lhb = await readLhbDaily(dataRoot, iso, o);
+  if (!lhb.available || lhb.stocks.length === 0) {
+    if (lhb.error_code) throw new HistoryDbError(lhb.error_code, lhb.reason ?? "历史龙虎榜库不可用");
+    return null;
+  }
 
   const minNetBuy = minNetBuyOf(opts.minNetBuy);
   const stocks = minNetBuy === null
@@ -181,7 +239,7 @@ export function archiveDailyDragonTiger(
     note?: string,
   ) => {
     const ev: ArchiveDragonTigerEvidence = {
-      id: evidenceId(field, iso, recordKey),
+      id: evidenceId(field, iso, recordKey, { endpointText: evidenceEndpoint }),
       symbol: "MARKET",
       market: "CN",
       field,
@@ -191,7 +249,7 @@ export function archiveDailyDragonTiger(
       period: iso,
       as_of: iso,
       source: HISTORY_ARCHIVE_SOURCE,
-      endpoint: EVIDENCE_ENDPOINT,
+      endpoint: evidenceEndpoint,
       fetched_at: fetchedAt,
       adjustment: "not_applicable",
       raw_ref: null,
@@ -225,10 +283,12 @@ export function archiveDailyDragonTiger(
     "按代码去重（同一只可能因几条理由各上榜一次）",
   );
 
-  const rawRel = path
-    .relative(path.resolve(dataRoot), path.resolve(historyLhbDbPath(dataRoot)))
-    .split(path.sep)
-    .join("/");
+  const rawRel = useDuck
+    ? "astock.db#lhb_events"
+    : path
+        .relative(path.resolve(dataRoot), path.resolve(historyLhbDbPath(dataRoot)))
+        .split(path.sep)
+        .join("/");
   const extraNote = [lhb.note, picked.note].filter((x): x is string => typeof x === "string" && x.length > 0).join("；");
   const envelope: Record<string, unknown> = {
     script: ENDPOINT,
@@ -246,7 +306,7 @@ export function archiveDailyDragonTiger(
       date: iso,
       total_records: stocks.length,
       note: extraNote,
-      raw_binding: "archive-pack",
+      raw_binding: useDuck ? "duckdb-lhb" : "archive-pack",
       raw_ref: rawRel,
     },
     errors: [],
@@ -263,30 +323,404 @@ export function archiveDailyDragonTiger(
   };
 }
 
+// ---------------------------------------------------------------- DuckDB 历史三池 / 情绪端点
+type PoolEndpointId = "em_zt_pool" | "em_zb_pool" | "em_dt_pool" | "em_yzt_pool";
+
+interface PoolFieldSpec {
+  key: string;
+  field: string;
+  unit: string;
+}
+
+const POOL_SPECS: Record<PoolEndpointId, { table: string; prefix: string; countField: string; specs: PoolFieldSpec[] }> = {
+  em_zt_pool: {
+    table: "zt_pool",
+    prefix: "limit_up_pool",
+    countField: "limit_up_pool_count",
+    specs: [
+      { key: "pct", field: "pool_change_pct", unit: "%" },
+      { key: "limit_days", field: "pool_limit_days", unit: "板" },
+      { key: "seal_fund", field: "pool_seal_fund", unit: "元" },
+      { key: "break_times", field: "pool_break_times", unit: "次" },
+      { key: "turnover", field: "pool_turnover", unit: "%" },
+      { key: "price", field: "pool_price", unit: "元" },
+      { key: "amount", field: "pool_amount", unit: "元" },
+      { key: "float_cap", field: "pool_float_cap", unit: "元" },
+    ],
+  },
+  em_zb_pool: {
+    table: "zb_pool",
+    prefix: "break_board_pool",
+    countField: "break_board_pool_count",
+    specs: [
+      { key: "pct", field: "pool_change_pct", unit: "%" },
+      { key: "break_times", field: "pool_break_times", unit: "次" },
+      { key: "turnover", field: "pool_turnover", unit: "%" },
+      { key: "amplitude", field: "pool_amplitude", unit: "%" },
+    ],
+  },
+  em_dt_pool: {
+    table: "dt_pool",
+    prefix: "limit_down_pool",
+    countField: "limit_down_pool_count",
+    specs: [
+      { key: "pct", field: "pool_change_pct", unit: "%" },
+      { key: "dt_days", field: "pool_limit_down_days", unit: "天" },
+      { key: "seal_fund", field: "pool_seal_fund", unit: "元" },
+      { key: "open_times", field: "pool_open_times", unit: "次" },
+    ],
+  },
+  em_yzt_pool: {
+    table: "zt_pool",
+    prefix: "yesterday_limit_up_pool",
+    countField: "yesterday_limit_up_pool_count",
+    specs: [
+      { key: "pct", field: "pool_change_pct", unit: "%" },
+      { key: "y_limit_days", field: "pool_y_limit_days", unit: "板" },
+      { key: "turnover", field: "pool_turnover", unit: "%" },
+    ],
+  },
+};
+
+interface PoolEndpointRow {
+  code: string;
+  name: string;
+  industry: string;
+  zt_stat: string;
+  first_seal: string;
+  values: Record<string, number | null>;
+}
+
+function formatSealHms(raw: string): string {
+  const s = raw.trim();
+  if (/^\d{2}:\d{2}:\d{2}$/.test(s)) return s;
+  const digits = s.replaceAll(":", "");
+  if (/^\d{5,6}$/.test(digits)) {
+    const p = digits.padStart(6, "0");
+    return `${p.slice(0, 2)}:${p.slice(2, 4)}:${p.slice(4)}`;
+  }
+  return s;
+}
+
+function poolRowsFromDuck(
+  endpoint: PoolEndpointId,
+  rows: DuckPoolRow[],
+  industryMap: Map<string, string>,
+  iso: string,
+): PoolEndpointRow[] {
+  return rows.map((r) => {
+    const ind = r.industry || industryMap.get(r.code) || "未分类";
+    const seal = formatSealHms(r.seal);
+    const stat = r.ztStat || (r.boards !== null ? `${r.boards}板` : "");
+    let values: Record<string, number | null>;
+    if (endpoint === "em_zt_pool") {
+      values = {
+        pct: r.pct,
+        limit_days: r.boards,
+        seal_fund: r.sealFund,
+        break_times: r.broken,
+        turnover: r.turnover,
+        price: r.price,
+        amount: r.amountWan !== null ? round2(r.amountWan * 10000) : null,
+        float_cap: r.floatCap,
+      };
+    } else if (endpoint === "em_zb_pool") {
+      values = { pct: r.pct, break_times: r.broken, turnover: r.turnover, amplitude: null };
+    } else if (endpoint === "em_dt_pool") {
+      values = { pct: r.pct, dt_days: r.boards, seal_fund: r.sealFund, open_times: r.broken };
+    } else {
+      values = { pct: r.pct, y_limit_days: r.boards, turnover: r.turnover };
+    }
+    return { code: r.code, name: r.name, industry: ind, zt_stat: stat, first_seal: seal, values };
+  });
+}
+
+function round2(n: number): number {
+  return Number(n.toFixed(2));
+}
+
+function poolFetchedAt(covBuiltAt: string | null, now: Date): string {
+  return fetchedAtOf(covBuiltAt, now);
+}
+
+function buildPoolEnvelope(
+  endpoint: PoolEndpointId | "em_limit_up_sentiment",
+  iso: string,
+  rows: PoolEndpointRow[],
+  args: Record<string, unknown>,
+  fetchedAt: string,
+  opts: { counts?: { zt: number; zb: number; dt: number }; table?: string } = {},
+): FetchResult {
+  const t0 = Date.now();
+  const evidence: ArchiveDragonTigerEvidence[] = [];
+  const missing: unknown[] = [];
+  const rawRel = `astock.db#${opts.table ?? "pools"}`;
+  const endpointText = `DuckDB ${opts.table ?? "pools"} → ${endpoint}`;
+  const push = (
+    field: string,
+    value: number,
+    unit: string,
+    currency: ArchiveDragonTigerEvidence["currency"],
+    recordKey?: string,
+    note?: string,
+  ) => {
+    const ev: ArchiveDragonTigerEvidence = {
+      id: evidenceId(field, iso, recordKey, { endpointText, script: endpoint }),
+      symbol: "MARKET",
+      market: "CN",
+      field,
+      value,
+      unit,
+      currency,
+      period: iso,
+      as_of: iso,
+      source: HISTORY_ARCHIVE_SOURCE,
+      endpoint: endpointText,
+      fetched_at: fetchedAt,
+      adjustment: "not_applicable",
+      raw_ref: null,
+    };
+    if (recordKey !== undefined) ev.record_key = recordKey;
+    if (note !== undefined && note !== "") ev.note = note;
+    evidence.push(ev);
+  };
+
+  if (endpoint === "em_limit_up_sentiment") {
+    const c = opts.counts ?? { zt: rows.length, zb: 0, dt: 0 };
+    push("limit_up_count", c.zt, "只", "n/a");
+    push("break_board_count", c.zb, "只", "n/a");
+    push("limit_down_count", c.dt, "只", "n/a");
+    const envelope: Record<string, unknown> = {
+      script: endpoint,
+      symbol: "MARKET",
+      market: "CN",
+      status: "ok",
+      fetched_at: fetchedAt,
+      primary_source: HISTORY_ARCHIVE_SOURCE,
+      used_sources: [HISTORY_ARCHIVE_SOURCE],
+      evidence,
+      extra: { date: iso, archive_derived: true, raw_binding: "duckdb" },
+      errors: [],
+      missing: [],
+    };
+    return {
+      envelope,
+      exit_code: 0,
+      out_dir: rawRel,
+      duration_ms: Date.now() - t0,
+      stderr_tail: "",
+      cached: true,
+      fetched_at: fetchedAt,
+    };
+  }
+
+  const spec = POOL_SPECS[endpoint];
+  const limitRaw = Number(args.limit ?? 1000);
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.trunc(limitRaw)) : 1000;
+  push(spec.countField, rows.length, "只", "n/a");
+  const shown = rows.slice(0, limit);
+  for (const r of shown) {
+    const note = `${r.code} ${r.name} ${r.industry} ${r.zt_stat} 首封 ${r.first_seal}`;
+    for (const s of spec.specs) {
+      const v = r.values[s.key];
+      if (v === null || v === undefined || !Number.isFinite(v)) continue;
+      const isMoney = s.unit.endsWith("元");
+      push(s.field, v, s.unit, isMoney ? "CNY" : "n/a", r.code, note);
+    }
+  }
+  let status: "ok" | "partial" = "ok";
+  const extra: Record<string, unknown> = {
+    pool: spec.prefix,
+    date: iso,
+    archive_derived: true,
+    raw_binding: "duckdb",
+  };
+  if (rows.length > limit) {
+    status = "partial";
+    extra.rows_total = rows.length;
+    extra.rows_returned = limit;
+    missing.push({
+      field: spec.specs[0]!.field,
+      period: iso,
+      reason: `池里 ${rows.length} 只,只放了前 ${limit} 只的明细`,
+    });
+  }
+  if (rows.length === 0) {
+    status = "partial";
+    extra.degraded = "池为空(当日无记录或均为 ST 默认已排除)";
+  }
+  const envelope: Record<string, unknown> = {
+    script: endpoint,
+    symbol: "MARKET",
+    market: "CN",
+    status,
+    fetched_at: fetchedAt,
+    primary_source: HISTORY_ARCHIVE_SOURCE,
+    used_sources: [HISTORY_ARCHIVE_SOURCE],
+    evidence,
+    extra,
+    errors: [],
+    missing,
+  };
+  return {
+    envelope,
+    exit_code: 0,
+    out_dir: rawRel,
+    duration_ms: Date.now() - t0,
+    stderr_tail: "",
+    cached: true,
+    fetched_at: fetchedAt,
+  };
+}
+
+async function archivePoolEndpoint(
+  dataRoot: string,
+  endpoint: string,
+  iso: string,
+  args: Record<string, unknown>,
+  now: Date,
+  signal?: AbortSignal,
+): Promise<FetchResult | null> {
+  if (!isDuckDbHistoryEnabled()) return null;
+  const today = localClock(now, SCHEDULE_TZ).day;
+  if (iso >= today) return null;
+  const o = qopts(signal);
+  const cov = await historyCoverage(dataRoot, o);
+  if (!cov.available) {
+    if (cov.error_code) throw new HistoryDbError(cov.error_code, cov.reason ?? "历史数据库不可用");
+    return null;
+  }
+  if (!cov.min_date || !cov.max_date) return null;
+  if (iso < cov.min_date || iso > cov.max_date) return null;
+  // 非交易日 / 日历未覆盖:不构造 0 只池子的成功信封(继续走原路径)
+  if (!(await duckHasTable("trading_calendar", o))) {
+    throw new HistoryDbError("unavailable", "历史数据库缺少表 trading_calendar");
+  }
+  const calRow = await duckQueryOne(
+    "SELECT 1 AS ok FROM trading_calendar WHERE trade_date = CAST(? AS DATE) LIMIT 1",
+    [iso],
+    o,
+  );
+  if (!calRow) return null;
+  const fetchedAt = poolFetchedAt(cov.built_at, now);
+  try {
+    if (endpoint === "em_limit_up_sentiment") {
+      const snap = await loadDailySnapshot(iso, o);
+      const zt = await loadDuckPool("zt_pool", iso, snap, o);
+      const zb = await loadDuckPool("zb_pool", iso, snap, o);
+      const dt = await loadDuckPool("dt_pool", iso, snap, o);
+      for (const [name, data] of [["zt_pool", zt], ["zb_pool", zb], ["dt_pool", dt]] as const) {
+        if (!data.exists) throw new HistoryDbError("unavailable", `历史数据库缺少表 ${name}`);
+      }
+      if (!zt.covered || !zb.covered || !dt.covered) return null;
+      if (!zt.rows.length || !zb.rows.length || !dt.rows.length) return null;
+      return buildPoolEnvelope(endpoint, iso, [], args, fetchedAt, {
+        counts: { zt: zt.rows.length, zb: zb.rows.length, dt: dt.rows.length },
+        table: "zt_pool/zb_pool/dt_pool",
+      });
+    }
+    if (!POOL_ENDPOINTS.has(endpoint)) return null;
+    const poolEndpoint = endpoint as PoolEndpointId;
+    if (poolEndpoint === "em_yzt_pool") {
+      if (!(await duckHasTable("daily", o))) {
+        throw new HistoryDbError("unavailable", "历史数据库缺少表 daily");
+      }
+      const prevRow = await duckQueryOne(
+        `SELECT strftime(trade_date, '%Y-%m-%d') AS d
+           FROM trading_calendar
+          WHERE trade_date < CAST(? AS DATE)
+          ORDER BY trade_date DESC LIMIT 1`,
+        [iso],
+        o,
+      );
+      const prevIso = normalizeHistoryDate(prevRow?.d === undefined ? null : String(prevRow.d));
+      if (!prevIso) return null;
+      const prevSnap = await loadDailySnapshot(prevIso, o);
+      const prevZt = await loadDuckPool("zt_pool", prevIso, prevSnap, o);
+      if (!prevZt.exists) throw new HistoryDbError("unavailable", "历史数据库缺少表 zt_pool");
+      if (!prevZt.covered || !prevZt.rows.length) return null;
+      const dailyRows = await duckQuery(
+        "SELECT code, close, pct_chg, turnover_rate, amplitude FROM daily WHERE trade_date = CAST(? AS DATE)",
+        [iso],
+        o,
+      );
+      if (!dailyRows.length) return null;
+      const byCode = new Map<string, { close: number | null; pct: number | null; turnover: number | null; amplitude: number | null }>();
+      for (const r of dailyRows) {
+        byCode.set(String(r.code ?? "").trim(), {
+          close: finiteNumber(r.close),
+          pct: finiteNumber(r.pct_chg),
+          turnover: finiteNumber(r.turnover_rate),
+          amplitude: finiteNumber(r.amplitude),
+        });
+      }
+      const industry = await loadIndustryMap(prevZt.rows.map((r) => r.code), prevIso, o);
+      const rows: PoolEndpointRow[] = prevZt.rows.map((r) => {
+        const cur = byCode.get(r.code);
+        return {
+          code: r.code,
+          name: r.name,
+          industry: r.industry || industry.get(r.code) || "未分类",
+          zt_stat: r.ztStat,
+          first_seal: formatSealHms(r.seal),
+          values: { pct: cur?.pct ?? null, y_limit_days: r.boards, turnover: cur?.turnover ?? null },
+        };
+      });
+      return buildPoolEnvelope(poolEndpoint, iso, rows, args, fetchedAt, { table: "zt_pool" });
+    }
+    const table = POOL_SPECS[poolEndpoint].table as "zt_pool" | "zb_pool" | "dt_pool";
+    const snap = await loadDailySnapshot(iso, o);
+    const data = await loadDuckPool(table, iso, snap, o);
+    if (!data.exists) throw new HistoryDbError("unavailable", `历史数据库缺少表 ${table}`);
+    if (!data.covered || !data.rows.length) return null;
+    const industry = await loadIndustryMap(data.rows.map((r) => r.code), iso, o);
+    const rows = poolRowsFromDuck(poolEndpoint, data.rows, industry, iso);
+    return buildPoolEnvelope(poolEndpoint, iso, rows, args, fetchedAt, { table });
+  } catch (e) {
+    throw unavailableError(e, "读取历史池/情绪失败");
+  }
+}
+
 /**
- * 历史端点分流入口:目前只处理 `em_daily_dragon_tiger` 的历史日期。
+ * 历史端点分流入口:
+ * - `em_daily_dragon_tiger`: trade_date 的历史日期读本地历史龙虎榜;
+ * - DuckDB 模式下额外支持 `em_zt_pool` / `em_zb_pool` / `em_dt_pool` / `em_yzt_pool` /
+ *   `em_limit_up_sentiment` 的 `date` / `trade_date` / `date_compact`(YYYYMMDD/YYYY-MM-DD)
+ *   历史日期;今日/未覆盖/fresh 返回 null。
  * 命中时返回与 `fetchEndpoint` 的 `FetchResult` 兼容的对象(null = 不适用,继续原路径)。
- *
- * @param ctxOrDataRoot ServiceContext(可带 repoRoot 读取端点元信息)或 dataRoot 字符串
- * @param endpoint 注册表端点 id
- * @param args 已通过 assertArgs 校验的端点参数(读取 trade_date / limit / min_net_buy)
- * @param now 可选时钟,默认当前时间(按 Asia/Shanghai 判断"今天")
  */
-export function historyEndpointResult(
+export async function historyEndpointResult(
   ctxOrDataRoot: DataRootArg,
   endpoint: string,
   args?: Record<string, unknown> | null,
   now: Date = new Date(),
-): FetchResult | null {
-  if (endpoint !== ENDPOINT) return null;
+  signal?: AbortSignal,
+): Promise<FetchResult | null> {
   if (!args || typeof args !== "object" || Array.isArray(args)) return null;
-  const rawDate = args.trade_date;
-  if (typeof rawDate !== "string" || rawDate.trim() === "") return null;
   const { dataRoot, repoRoot } = resolveRoot(ctxOrDataRoot);
-  return archiveDailyDragonTiger(dataRoot, rawDate, {
-    limit: args.limit,
-    minNetBuy: args.min_net_buy,
-    now,
-    repoRoot,
-  });
+  if (endpoint === ENDPOINT) {
+    const rawDate = args.trade_date;
+    if (typeof rawDate !== "string" || rawDate.trim() === "") return null;
+    return archiveDailyDragonTiger(dataRoot, rawDate, {
+      limit: args.limit,
+      minNetBuy: args.min_net_buy,
+      now,
+      repoRoot,
+      signal,
+    });
+  }
+  if (isDuckDbHistoryEnabled() && POOL_ENDPOINTS.has(endpoint)) {
+    const rawDate = typeof args.date === "string"
+      ? args.date
+      : typeof args.trade_date === "string"
+        ? args.trade_date
+        : typeof args.date_compact === "string"
+          ? args.date_compact
+          : "";
+    if (rawDate.trim() === "") return null;
+    const iso = normalizeHistoryDate(rawDate);
+    if (!iso) return null;
+    return archivePoolEndpoint(dataRoot, endpoint, iso, args, now, signal);
+  }
+  return null;
 }

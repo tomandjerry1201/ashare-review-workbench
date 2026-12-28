@@ -320,7 +320,7 @@ export async function runDoctor(opts: {
   if (!dataRootOk) add({ id: "plugin_checks", title: "垂类体检项", status: "skip", detail: "数据根边界未通过" });
   else {
     try {
-      for (const c of currentPlugin().doctorChecks?.({ dataRoot, repoRoot }) ?? []) add(c as never);
+      for (const c of (await currentPlugin().doctorChecks?.({ dataRoot, repoRoot })) ?? []) add(c as never);
     } catch (e) { add({ id: "plugin_checks", title: "垂类体检项", status: "warn", detail: sub(e instanceof Error ? e.message : String(e)) }); }
   }
 
@@ -410,7 +410,7 @@ export async function runDoctor(opts: {
     try {
       if (pc) {
         const probe = await fetchEndpoint(ctx, { endpoint: pc.endpoint, ...(pc.symbol ? { symbol: pc.symbol } : {}), session: "doctor", timeout_ms: 60_000, consistency: { mode: "fresh" } });
-        injected = pc.resolve(probe.envelope)?.inject ?? {};
+        injected = (await pc.resolve(probe.envelope))?.inject ?? {};
       }
     } catch { /* 下面按"拿不到上下文"报 */ }
     if (!Object.keys(injected).length) add({ id: "inject_format", title: "上下文注入的取值写法", status: "warn", detail: "拿不到上下文,没法核写法", fix: "先看「数据源连通」那项" });

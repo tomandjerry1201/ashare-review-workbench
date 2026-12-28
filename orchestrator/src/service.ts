@@ -33,7 +33,7 @@ import { loadProductConfig } from "./productConfig.ts";
 import { apiCapabilityOf, apiVerificationOf, loadProviderProfile, withOutputSchema } from "./providers.ts";
 import { REGISTRY_REL, buildStagePlan, fetchArgv, loadRegistry, type EndpointDef } from "./registry.ts";
 import { productVersion } from "./version.ts";
-import { DEFAULT_CONSISTENCY, readSnapshot, snapshotKey, snapshotUsable, writeSnapshot, type Consistency } from "./snapshot.ts";
+import { DEFAULT_CONSISTENCY, PARTIAL_MAX_STALE_MS, readSnapshot, snapshotKey, snapshotStaleMaxAgeMs, snapshotStaleUsable, snapshotUsable, writeSnapshot, type Consistency, type SnapshotScope } from "./snapshot.ts";
 import { currentPlugin } from "./plugin.ts";
 import { ReportLibraryError, addReport, listReports as listStoredReports, removeReport, reportCitationErrors, reportCitations, reportContextAsync, reportFile, reportRecallPlan, reportText, type ReportRecord } from "./report_library.ts";
 import { GuidedToolError, guidedToolTurn as guidedToolTurnCore, type GuidedToolReply } from "./guided_tool.ts";
@@ -44,8 +44,11 @@ import { EXA_KEY_VAR } from "./search_key.ts";
 import { runMetrics, type RunMetrics } from "./run_compare.ts";
 import { AuditError, appendAudit, checkHead, formatHead, ledgerSeal, registerAudit, verifyAudit, type AuditInput, type AuditReport, type AuditSnapshot, type HeadCheck } from "./audit_chain.ts";
 import { PRODUCT_NAME } from "./brand.ts";
+import { ServiceError, activeFetchProcessCount, abortAllFetchProcesses, fetchProcessEnvOverrides, runFetchProcess } from "./fetch_process.ts";
+import { logEvent, recordFetchBreakerReject, recordFetchBreakerTrip, recordFetchCacheHit, recordFetchCacheStale, slowQueryThresholdMs } from "./observability.ts";
 
 export { redact } from "./service_redact.ts";
+export { ServiceError, activeFetchProcessCount, abortAllFetchProcesses };
 
 
 export interface ServiceContext { repoRoot: string; dataRoot: string; python: string; node: string }
@@ -60,11 +63,6 @@ export function serviceContext(opts: { repoRoot?: string; python?: string; env?:
   const repoRoot = path.resolve(opts.repoRoot ?? env.VRA_REPO_ROOT ?? repoRootFromHere());
   const pc = loadProductConfig(repoRoot, { env });
   return { repoRoot, dataRoot: pc.resolved.dataRoot, python: opts.python ?? pc.python ?? "python3", node: process.execPath };
-}
-
-export class ServiceError extends Error {
-  code: string;
-  constructor(code: string, message: string) { super(message); this.code = code; }
 }
 
 const SYMBOL_RE = /^[A-Za-z0-9.\-]{1,12}$/;       // 主体代码:数字 / 字母 / 点 / 连字符,长度 1-12
@@ -248,6 +246,10 @@ export interface FetchResult {
   cached: boolean;
   /** 这份数据是什么时候取到的。**界面必须显示它** —— 拿旧数据不说是旧的等于骗人 */
   fetched_at: string;
+  /** true = 上游本次失败/超时/熔断,返回的是更早的旧快照;界面必须显示这个标记与原因 */
+  stale?: boolean;
+  /** 为什么拿旧快照(上游错误摘要,已脱敏) */
+  stale_reason?: string;
 }
 
 /**
@@ -256,6 +258,179 @@ export interface FetchResult {
  *
  * 🔴 失败 / 空信封**不写快照**:否则一次网络抖动会被记住,下次打开还是那次失败,而且永远不会自愈。
  */
+const HISTORY_FAILURE_CODES = new Set(["locked", "maintenance", "unavailable", "timeout", "aborted"]);
+
+/** 识别垂类历史适配层抛出的 HistoryDbError(避免 Core 静态依赖垂类包)。 */
+function historyFailureOf(e: unknown): { code: string; message: string } | null {
+  if (!e || typeof e !== "object") return null;
+  const o = e as { name?: unknown; code?: unknown; message?: unknown };
+  if (o.name !== "HistoryDbError" || typeof o.code !== "string" || !HISTORY_FAILURE_CODES.has(o.code)) return null;
+  return { code: o.code, message: typeof o.message === "string" ? o.message : "历史数据库不可用" };
+}
+
+function envelopeFailureReason(envelope: unknown): string {
+  const e = (envelope ?? {}) as { reason?: unknown; error?: unknown; missing?: unknown };
+  const firstMissing = Array.isArray(e.missing) ? (e.missing[0] as { reason?: unknown } | undefined)?.reason : undefined;
+  const why = [e.reason, e.error, firstMissing].find((x): x is string => typeof x === "string" && x.trim() !== "");
+  return why ? redact(why, 180) : "";
+}
+
+/**
+ * 失败熔断(负缓存):同一数据根 + 同一查询在上游失败后短时间内不再重复打主源(以及多主机回退)。
+ * 默认 90 秒,可用 VRA_FETCH_BREAKER_TTL_MS 调整;VRA_FETCH_BREAKER=0 关闭。
+ * 熔断期间若有可接受的旧快照就带 stale 返回,否则立刻报 circuit_open,让页面快速走 fallback。
+ */
+interface BreakerEntry { until: number; reason: string }
+const fetchBreakers = new Map<string, BreakerEntry>();
+
+export function fetchBreakerTtlMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.VRA_FETCH_BREAKER_TTL_MS);
+  const ms = Number.isFinite(raw) && raw >= 0 ? raw : 90_000;
+  return Math.min(Math.max(ms, 10), 600_000);
+}
+
+/** 测试用:清空内存熔断表 */
+export function resetFetchBreaker(): void {
+  fetchBreakers.clear();
+}
+
+function breakerKeyOf(dataRoot: string, snapKey: string): string {
+  let root = dataRoot;
+  try { root = fs.realpathSync(path.resolve(dataRoot)); } catch { root = path.resolve(dataRoot); }
+  return `${root}\u0000${snapKey}`;
+}
+
+function breakerLookup(key: string, now = Date.now()): BreakerEntry | null {
+  const e = fetchBreakers.get(key);
+  if (!e) return null;
+  if (e.until <= now) { fetchBreakers.delete(key); return null; }
+  return e;
+}
+
+function breakerRecordFailure(key: string, reason: string): void {
+  if (process.env.VRA_FETCH_BREAKER === "0") return;
+  fetchBreakers.set(key, { until: Date.now() + fetchBreakerTtlMs(), reason: redact(reason, 200) });
+  recordFetchBreakerTrip();
+}
+
+function breakerClear(key: string): void {
+  fetchBreakers.delete(key);
+}
+
+/**
+ * 上游失败 / 超时 / 熔断时读旧快照兜底:只接受有证据的 ok / partial 信封,且不超过 stale 上限。
+ * 返回结果显式带 `cached: true`、`stale: true`、`stale_reason`(已脱敏)与旧的 `fetched_at`。
+ */
+function staleSnapshotResult(
+  ctx: ServiceContext,
+  snapKey: string,
+  epMaxAge: number | null,
+  reason: string,
+  maxAgeMs = snapshotStaleMaxAgeMs(),
+  callerMaxAgeMs?: number,
+): FetchResult | null {
+  try {
+    const snap = readSnapshot<FetchResult>(ctx.dataRoot, snapKey);
+    if (!snap) return null;
+    if (!snapshotStaleUsable(snap, { endpointMaxAgeMs: epMaxAge, callerMaxAgeMs, maxAgeMs, partialMaxAgeMs: PARTIAL_MAX_STALE_MS })) return null;
+    const payload = snap.payload as FetchResult | null | undefined;
+    const env = payload?.envelope as { status?: unknown; evidence?: unknown } | null | undefined;
+    if (!payload || !env || (env.status !== "ok" && env.status !== "partial")) return null;
+    if (!Array.isArray(env.evidence) || env.evidence.length === 0) return null;
+    recordFetchCacheStale();
+    return {
+      ...payload,
+      cached: true,
+      stale: true,
+      stale_reason: redact(reason || "上游本次取数失败", 200),
+      fetched_at: snap.fetched_at,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const HISTORY_DATE_ARG_KEYS = ["date", "trade_date", "date_compact"] as const;
+const HISTORY_DUCKDB_NAMESPACE = "duckdb-v2";
+const HISTORY_DUCKDB_SOURCE = "history_duckdb";
+
+function hasHistoryDateArg(args: Record<string, unknown>): boolean {
+  return HISTORY_DATE_ARG_KEYS.some(
+    (k) => typeof args[k] === "string" && (args[k] as string).trim() !== "",
+  );
+}
+
+function callerMaxAgeOf(c: Consistency): number | undefined {
+  return c.mode === "prefer_cache" || c.mode === "cache_only" ? c.max_age_ms : undefined;
+}
+
+async function historyDuckDbScope(): Promise<SnapshotScope | null> {
+  try {
+    const m = await import("./finance/history_duckdb.ts");
+    if (!m.isDuckDbHistoryEnabled()) return null;
+    return { namespace: HISTORY_DUCKDB_NAMESPACE, source: HISTORY_DUCKDB_SOURCE, version: m.duckDbGeneration() };
+  } catch {
+    return null;
+  }
+}
+
+/** 历史日期请求在 DuckDB 启用时使用独立快照作用域;旧 .local 回退保持无作用域(兼容旧快照)。 */
+async function historyScopeForRequest(endpoint: string, args: Record<string, unknown>): Promise<SnapshotScope | null> {
+  if (!hasHistoryDateArg(args)) return null;
+  try {
+    const m = await import("./finance/history_endpoints.ts");
+    if (!m.isHistoryEndpoint(endpoint)) return null;
+  } catch {
+    return null;
+  }
+  return await historyDuckDbScope();
+}
+
+function historyRawBindingOf(result: FetchResult): string {
+  const extra = (result.envelope as { extra?: unknown } | null | undefined)?.extra;
+  if (!extra || typeof extra !== "object" || Array.isArray(extra)) return "";
+  const raw = (extra as { raw_binding?: unknown }).raw_binding;
+  return typeof raw === "string" ? raw : "";
+}
+
+function historyResultUsable(result: FetchResult): boolean {
+  const env = result.envelope as { status?: unknown; evidence?: unknown } | null | undefined;
+  const st = typeof env?.status === "string" ? env.status : "";
+  return (st === "ok" || st === "partial") && Array.isArray(env?.evidence) && env.evidence.length > 0;
+}
+
+function scopeMeta(scope: SnapshotScope): SnapshotScope {
+  return {
+    ...(scope.namespace !== undefined ? { namespace: scope.namespace } : {}),
+    ...(scope.source !== undefined ? { source: scope.source } : {}),
+    ...(scope.version !== undefined ? { version: scope.version } : {}),
+  };
+}
+
+/** 页面层超时(外层 deadline/race 先于取数进程超时)时,按与 fetchEndpoint 相同的规则算快照键与端点上限。 */
+async function snapshotKeyForRequest(
+  ctx: ServiceContext,
+  endpoint: string,
+  req: { symbol?: string; args?: Record<string, unknown> },
+  consistency: Consistency = DEFAULT_CONSISTENCY,
+): Promise<{ key: string; epMaxAge: number | null } | null> {
+  try {
+    const ep = endpointDef(ctx, endpoint);
+    const needSymbol = ep.symbol_kind !== "none" || ep.module === "legacy";
+    let symbol = "";
+    if (needSymbol) {
+      if (req.symbol === undefined) return null;
+      symbol = assertSymbol(req.symbol, ep.symbol_kind === "none" ? "cn6" : ep.symbol_kind);
+    }
+    const args = assertArgs(ep, req.args);
+    const epMaxAge = typeof ep.cache_max_age_sec === "number" ? ep.cache_max_age_sec * 1000 : null;
+    const scope = consistency.mode !== "fresh" ? await historyScopeForRequest(ep.id, args) : null;
+    return { key: snapshotKey(ep.id, symbol, args, scope ?? undefined), epMaxAge };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchEndpoint(
   ctx: ServiceContext,
   req: {
@@ -264,6 +439,8 @@ export async function fetchEndpoint(
     refresh?: boolean;
     consistency?: Consistency;
     signal?: AbortSignal;
+    /** 页面取数显式允许:即使本次是 fresh,上游失败时也返回可接受的过期快照(带 stale)供降级展示 */
+    allow_stale_on_error?: boolean;
   },
 ): Promise<FetchResult> {
   if (req.signal?.aborted) throw new ServiceError("cancelled", "取数已取消");
@@ -289,26 +466,93 @@ export async function fetchEndpoint(
     symbol = assertSymbol(req.symbol, ep.symbol_kind === "none" ? "cn6" : ep.symbol_kind);
   }
   const args = assertArgs(ep, req.args);
-  // 快照键在**参数校验之后**算:用校验过的 args,免得同一份查询因为写法不同算出两把键
-  const snapKey = snapshotKey(ep.id, symbol, args);
   const consistency: Consistency = req.consistency ?? (req.refresh ? { mode: "fresh" } : DEFAULT_CONSISTENCY);
   // 端点自己声明的缓存上限(秒)。**调用方放宽不了** —— 它是数据本身的性质:
   // 产出里含"按此刻算出来"的字段时,缓存住就会被永久冻结(上午算的状态晚上还在读)。
   const epMaxAge = typeof ep.cache_max_age_sec === "number" ? ep.cache_max_age_sec * 1000 : null;
+  const hasHistoryDate = hasHistoryDateArg(args);
+  let historyScope = consistency.mode !== "fresh" && hasHistoryDate ? await historyScopeForRequest(ep.id, args) : null;
+  // 快照键在**参数校验之后**算:用校验过的 args,免得同一份查询因为写法不同算出两把键。
+  // DuckDB 历史来源带独立作用域,旧 .local 回退保持无作用域(旧快照兼容)。
+  let snapKey = snapshotKey(ep.id, symbol, args, historyScope ?? undefined);
   const hit = readSnapshot<FetchResult>(ctx.dataRoot, snapKey);
   if (snapshotUsable(hit, consistency, epMaxAge)) {
+    recordFetchCacheHit();
     return { ...(hit as NonNullable<typeof hit>).payload, cached: true, fetched_at: (hit as NonNullable<typeof hit>).fetched_at };
   }
   // 历史日期(已过去且在本地只读派生数据覆盖范围内):直接由本地派生数据返回端点结果,
-  // 不联网、不写盘、不写/不覆盖快照;今日/未来/未覆盖/无数据返回 null 走原路径。显式 fresh 保持原行为。
+  // 不联网、不写 raw/fetch;DuckDB 命中写入带作用域的快照,旧 .local 回退不写快照。
+  // 今日/未来/未覆盖/无数据返回 null 走原路径。显式 fresh 保持原行为。
+  // 日期参数名因端点而异:`em_daily_dragon_tiger` 用 `trade_date`,三池/情绪用 `date`;
+  // `pageQuery` 会先按块的 injectAs 把上下文里的 `date` / `date_compact` 改名成端点认的参数名再传进来。
   // 按需加载垂类历史适配层,避免 Core 静态依赖垂类包。
-  if (consistency.mode !== "fresh" && typeof args.trade_date === "string" && args.trade_date !== "") {
+  // fresh(医生探针 / 正式研究)默认不走旧快照;页面取数显式允许降级时才可以。
+  const allowStale = consistency.mode !== "fresh" || req.allow_stale_on_error === true;
+  const staleMaxAgeMs = snapshotStaleMaxAgeMs();
+  const callerMaxAgeMs = callerMaxAgeOf(consistency);
+  const staleFallback = (reason: string): FetchResult | null =>
+    staleSnapshotResult(ctx, snapKey, epMaxAge, reason, staleMaxAgeMs, callerMaxAgeMs);
+  let breakerKey = breakerKeyOf(ctx.dataRoot, snapKey);
+  if (consistency.mode !== "fresh" && hasHistoryDate) {
     const { historyEndpointResult } = await import("./finance/history_endpoints.ts");
-    const historical = historyEndpointResult(ctx, ep.id, args);
-    if (historical) return historical;
+    try {
+      const historical = await historyEndpointResult(ctx, ep.id, args, new Date(), req.signal);
+      if (historical) {
+        if (historyScope) {
+          // 首次查询会打开只读连接并推进代次:写快照前按查询后的代次重算作用域键。
+          const refreshed = await historyDuckDbScope();
+          if (refreshed) {
+            historyScope = refreshed;
+            snapKey = snapshotKey(ep.id, symbol, args, historyScope);
+            breakerKey = breakerKeyOf(ctx.dataRoot, snapKey);
+          }
+          const binding = historyRawBindingOf(historical);
+          if (historyResultUsable(historical) && (binding === "duckdb" || binding === "duckdb-lhb")) {
+            const st = String((historical.envelope as { status?: unknown }).status ?? "");
+            const snap = writeSnapshot(
+              ctx.dataRoot,
+              snapKey,
+              { endpoint: ep.id, symbol, ...scopeMeta(historyScope) },
+              historical,
+              historyResultUsable,
+              st === "partial" ? { partial: true } : undefined,
+            );
+            if (snap) return { ...historical, fetched_at: snap.fetched_at };
+          }
+        }
+        return historical;
+      }
+      if (historyScope) {
+        const refreshed = await historyDuckDbScope();
+        if (refreshed) {
+          historyScope = refreshed;
+          snapKey = snapshotKey(ep.id, symbol, args, historyScope);
+          breakerKey = breakerKeyOf(ctx.dataRoot, snapKey);
+        }
+      }
+    } catch (e) {
+      const h = historyFailureOf(e);
+      if (!h) throw e;
+      if (h.code === "aborted") throw new ServiceError("cancelled", "取数已取消");
+      const why = `历史库 ${h.code}: ${h.message}`;
+      breakerRecordFailure(breakerKey, why);
+      if (allowStale) {
+        const stale = staleFallback(why);
+        if (stale) return stale;
+      }
+      throw new ServiceError(`history_${h.code}`, h.message);
+    }
   }
   if (consistency.mode === "cache_only") {
     throw new ServiceError("no_snapshot", `端点 ${ep.id} 没有可用快照,而本次要求只读缓存(不联网)`);
+  }
+  const openBreaker = allowStale ? breakerLookup(breakerKey) : null;
+  if (openBreaker) {
+    const why = `熔断中(上次失败:${openBreaker.reason})`;
+    const stale = staleFallback(why);
+    if (stale) return stale;
+    recordFetchBreakerReject();
+    throw new ServiceError("circuit_open", `端点 ${ep.id} 刚失败,${Math.ceil((openBreaker.until - Date.now()) / 1000)} 秒内处于熔断期,暂不重试:${redact(openBreaker.reason, 120)}`);
   }
   // 🔴 single-flight:同一份查询并发进来时只真取一次。
   //    没有它,一屏五个卡片指向同一端点就会打五次上游;更糟的是**先发后回**的慢请求
@@ -318,36 +562,62 @@ export async function fetchEndpoint(
   if (flying) return subscribeFlight(flying, req.signal);
   const controller = new AbortController();
   const run = (async (): Promise<FetchResult> => {
-    const argv = fetchArgv(ep, ep.id, { scriptsDir, symbol, runDir: outDir });
-    if (Object.keys(args).length) {
-      if (ep.module === "legacy") throw new ServiceError("args_unsupported", `端点 ${ep.id} 是 legacy 脚本,不接受 args`);
-      argv.push("--args", JSON.stringify(args));
+    try {
+      const argv = fetchArgv(ep, ep.id, { scriptsDir, symbol, runDir: outDir });
+      if (Object.keys(args).length) {
+        if (ep.module === "legacy") throw new ServiceError("args_unsupported", `端点 ${ep.id} 是 legacy 脚本,不接受 args`);
+        argv.push("--args", JSON.stringify(args));
+      }
+      // 取数进程:最小环境 + 该端点声明的 auth_env(只此一个;垂类声明过的另认设置页保存的)+ 用户显式的 TLS 降级开关
+      const extra: Record<string, string> = { ...fetchProcessEnvOverrides() };
+      const authValue = ep.auth_env ? authEnvValue(ep.auth_env, ctx.dataRoot) : undefined;
+      if (ep.auth_env && authValue) extra[ep.auth_env] = authValue;
+      if (process.env.VRA_ALLOW_INSECURE_TLS) extra.VRA_ALLOW_INSECURE_TLS = process.env.VRA_ALLOW_INSECURE_TLS;
+      const timeout = Math.min(Math.max(Number(req.timeout_ms) || 180_000, 1_000), 600_000);
+      const t0 = Date.now();
+      // 🔴 **必须是异步 spawn,不能用 spawnSync** —— spawnSync 会阻塞整个 Node 事件循环,
+      //    HTTP 服务在取数期间连别的请求都收不下:实测 3 个并发请求墙钟 ≈ 串行合计,
+      //    某个自报 132ms 的请求实际等了 1.83s(全在排队)。看板一屏要打五六个端点,这是致命的。
+      //    并发安全性已核实:取数器把信封原子写到 fetch/<script>.json,raw 文件名带时间戳+pid+随机,
+      //    且调用方拿的是 stdout 不是文件 —— 同端点并发不会互相污染。
+      const p = await runFetchProcess(ctx.python, argv, { cwd: ctx.repoRoot, env: fetchEnv(extra), timeout, signal: controller.signal });
+      const dur = Date.now() - t0;
+      let envelope: Record<string, unknown>;
+      try { envelope = JSON.parse(p.stdout) as Record<string, unknown>; }
+      catch { throw new ServiceError("bad_envelope", `取数器未输出合法 JSON(退出码 ${p.status}):${redact(p.stderr || "", 200)}`); }
+      const result: FetchResult = { envelope, exit_code: p.status, out_dir: rel(ctx, outDir), duration_ms: dur, stderr_tail: redact(p.stderr || "", 300), cached: false, fetched_at: nowIso() };
+      const env = envelope as { status?: unknown; evidence?: unknown };
+      const status = typeof env.status === "string" ? env.status : "";
+      const hasEvidence = Array.isArray(env.evidence) && env.evidence.length > 0;
+      const transportOk = (status === "ok" || status === "partial") && (p.status === 0 || (status === "partial" && p.status === 2));
+      if (!transportOk) {
+        // 上游失败:记熔断 + 若有可接受的旧快照就显式带 stale 返回;不写快照(不覆盖旧的好数据)
+        const why = `取数信封 ${status || "unknown"}(退出码 ${String(p.status)})${envelopeFailureReason(envelope) ? `:${envelopeFailureReason(envelope)}` : ""}`;
+        breakerRecordFailure(breakerKey, why);
+        if (allowStale) { const stale = staleFallback(why); if (stale) return stale; }
+        return result;
+      }
+      breakerClear(breakerKey);
+      // 🔴 只有"真取到了"才写快照:ok 与有证据的 partial 可以写(partial 带短 TTL / 短 stale 上限);
+      //    failed 或一条证据都没有就不写 —— 一次网络抖动不该被记住,更不能覆盖上次可用数据。
+      const snap = writeSnapshot(ctx.dataRoot, snapKey, { endpoint: ep.id, symbol, ...(historyScope ? scopeMeta(historyScope) : {}) }, result, (r) => {
+        const e = r.envelope as { status?: unknown; evidence?: unknown; extra?: unknown };
+        const st = typeof e.status === "string" ? e.status : "";
+        const exitOk = r.exit_code === 0 || (st === "partial" && r.exit_code === 2);
+        // 尚未定盘(如盘中/尚未定盘的短线读数,extra.settled=false)不写快照,下次仍现取
+        const extra = e.extra && typeof e.extra === "object" ? e.extra as { settled?: unknown } : null;
+        if (extra?.settled === false) return false;
+        return exitOk && (st === "ok" || st === "partial") && Array.isArray(e.evidence) && e.evidence.length > 0;
+      }, status === "partial" ? { partial: true } : undefined);
+      return snap ? { ...result, fetched_at: snap.fetched_at } : result;
+    } catch (e) {
+      if (!(e instanceof ServiceError && e.code === "cancelled")) {
+        const msg = e instanceof Error ? e.message : String(e);
+        breakerRecordFailure(breakerKey, msg);
+        if (allowStale) { const stale = staleFallback(msg); if (stale) return stale; }
+      }
+      throw e;
     }
-    // 取数进程:最小环境 + 该端点声明的 auth_env(只此一个;垂类声明过的另认设置页保存的)+ 用户显式的 TLS 降级开关
-    const extra: Record<string, string> = {};
-    const authValue = ep.auth_env ? authEnvValue(ep.auth_env, ctx.dataRoot) : undefined;
-    if (ep.auth_env && authValue) extra[ep.auth_env] = authValue;
-    if (process.env.VRA_ALLOW_INSECURE_TLS) extra.VRA_ALLOW_INSECURE_TLS = process.env.VRA_ALLOW_INSECURE_TLS;
-    const timeout = Math.min(Math.max(Number(req.timeout_ms) || 180_000, 1_000), 600_000);
-    const t0 = Date.now();
-    // 🔴 **必须是异步 spawn,不能用 spawnSync** —— spawnSync 会阻塞整个 Node 事件循环,
-    //    HTTP 服务在取数期间连别的请求都收不下:实测 3 个并发请求墙钟 ≈ 串行合计,
-    //    某个自报 132ms 的请求实际等了 1.83s(全在排队)。看板一屏要打五六个端点,这是致命的。
-    //    并发安全性已核实:取数器把信封原子写到 fetch/<script>.json,raw 文件名带时间戳+pid+随机,
-    //    且调用方拿的是 stdout 不是文件 —— 同端点并发不会互相污染。
-    const p = await runFetchProcess(ctx.python, argv, { cwd: ctx.repoRoot, env: fetchEnv(extra), timeout, signal: controller.signal });
-    const dur = Date.now() - t0;
-    let envelope: Record<string, unknown>;
-    try { envelope = JSON.parse(p.stdout) as Record<string, unknown>; }
-    catch { throw new ServiceError("bad_envelope", `取数器未输出合法 JSON(退出码 ${p.status}):${redact(p.stderr || "", 200)}`); }
-    const result: FetchResult = { envelope, exit_code: p.status, out_dir: rel(ctx, outDir), duration_ms: dur, stderr_tail: redact(p.stderr || "", 300), cached: false, fetched_at: nowIso() };
-    // 🔴 只有"真取到了"才写快照。判据取信封自己的 status 与证据条数 ——
-    //    `failed` 或一条证据都没有,就是这次没取到,别让它变成用户下次打开看到的东西。
-    const snap = writeSnapshot(ctx.dataRoot, snapKey, { endpoint: ep.id, symbol }, result, (r) => {
-      const env = r.envelope as { status?: unknown; evidence?: unknown };
-      return r.exit_code === 0 && env.status !== "failed" && Array.isArray(env.evidence) && env.evidence.length > 0;
-    });
-    return snap ? { ...result, fetched_at: snap.fetched_at } : result;
   })();
   const flight: FetchFlight = { promise: run, controller, subscribers: 0, remove: () => {
     if (inFlight.get(flightKey) === flight) inFlight.delete(flightKey);
@@ -364,6 +634,20 @@ export async function fetchEndpoint(
  */
 interface FetchFlight { promise: Promise<FetchResult>; controller: AbortController; subscribers: number; remove: () => void }
 const inFlight = new Map<string, FetchFlight>();
+
+/** 优雅退出/服务关闭时中止全部在途取数(配合 abortAllFetchProcesses 一起调用)。 */
+export function abortAllInFlightFetches(): number {
+  const flights = [...inFlight.values()];
+  for (const flight of flights) {
+    try { flight.controller.abort(); } catch { /* ignore */ }
+  }
+  return flights.length;
+}
+
+/** 当前在途取数数量(指标/就绪检查用)。 */
+export function inFlightFetchCount(): number {
+  return inFlight.size;
+}
 
 /** 每个等待者独立取消;最后一个离开才停共享子进程,并立即允许新请求。 */
 function subscribeFlight(flight: FetchFlight, signal?: AbortSignal): Promise<FetchResult> {
@@ -384,82 +668,6 @@ function subscribeFlight(flight: FetchFlight, signal?: AbortSignal): Promise<Fet
     flight.promise.then(result => finish(null, result), error => finish(error));
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
-  });
-}
-
-const FETCH_MAX_BUFFER = 64 * 1024 * 1024;
-/** 超时后给 SIGTERM 留的收尾时间,过了再 SIGKILL */
-const KILL_GRACE_MS = 2_000;
-
-/**
- * 跑取数子进程。等价于原来的 `spawnSync`,但**不阻塞事件循环**。
- * spawnSync 的三条语义都得手工复刻,漏一条就是"看着一样、行为不同":
- * ① `timeout` 到点杀进程 ② `maxBuffer` 超了要中止(否则一个疯狂输出的脚本能把内存吃光)
- * ③ 起不来(ENOENT / EACCES)要报 spawn_failed —— 与旧的 `p.error` 分支同一个错误码。
- * ⚠️ 用 `close` 而不是 `exit`:`exit` 时 stdout 可能还没读完,会拿到截断的 JSON。
- */
-function runFetchProcess(
-  cmd: string,
-  argv: string[],
-  opts: { cwd: string; env: Record<string, string>; timeout: number; input?: string; signal?: AbortSignal },
-): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    // stdin 只在**真要喂东西**时才开管道:取数那条路一直是 "ignore",
-    // 改成无条件 "pipe" 会让不读 stdin 的脚本在管道满时挂住。
-    const child = spawn(cmd, argv, {
-      cwd: opts.cwd, env: opts.env, windowsHide: true,
-      stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-    });
-    if (opts.input !== undefined) {
-      // EPIPE:子进程没读完就退了 —— 交给下面的退出码分支去报,不要在这里炸掉整个 Promise
-      child.stdin?.on("error", () => undefined);
-      child.stdin?.end(opts.input);
-    }
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let outLen = 0;
-    let errLen = 0;
-    let aborted: "timeout" | "overflow" | "cancelled" | null = null;
-    let hardKill: NodeJS.Timeout | null = null;
-
-    const stop = (why: "timeout" | "overflow" | "cancelled") => {
-      if (aborted) return;
-      aborted = why;
-      child.kill("SIGTERM");
-      hardKill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
-      hardKill.unref();
-    };
-    const timer = setTimeout(() => stop("timeout"), opts.timeout);
-    timer.unref();
-    const abort = () => stop("cancelled");
-    opts.signal?.addEventListener("abort", abort, { once: true });
-    if (opts.signal?.aborted) stop("cancelled");
-
-    const take = (buf: Buffer[], chunk: Buffer, len: number): number => {
-      const next = len + chunk.length;
-      if (next > FETCH_MAX_BUFFER) { stop("overflow"); return next; }
-      buf.push(chunk);
-      return next;
-    };
-    child.stdout?.on("data", (c: Buffer) => { outLen = take(out, c, outLen); });
-    child.stderr?.on("data", (c: Buffer) => { errLen = take(err, c, errLen); });
-
-    const done = () => { clearTimeout(timer); if (hardKill) clearTimeout(hardKill); opts.signal?.removeEventListener("abort", abort); };
-    child.on("error", (e) => {
-      done();
-      reject(new ServiceError("spawn_failed", `取数进程失败:${redact(e.message, 120)}`));
-    });
-    child.on("close", (code) => {
-      done();
-      if (aborted === "timeout") {
-        return reject(new ServiceError("spawn_failed", `取数进程超时(${Math.round(opts.timeout / 1000)} 秒)已终止`));
-      }
-      if (aborted === "overflow") {
-        return reject(new ServiceError("spawn_failed", `取数进程输出超过 ${FETCH_MAX_BUFFER / 1024 / 1024} MB 已终止`));
-      }
-      if (aborted === "cancelled") return reject(new ServiceError("cancelled", "取数已取消"));
-      resolve({ status: code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
-    });
   });
 }
 
@@ -910,6 +1118,10 @@ export interface PageBlockResult {
   /** 取不到时说清是什么问题(界面要显示,不能只留空白) */
   error?: string;
   fetched_at?: string; cached?: boolean;
+  /** true = 本次上游失败/超时,这一块展示的是旧快照(必须显式标出,不能冒充新鲜数据) */
+  stale?: boolean;
+  /** 为什么用了旧快照(上游错误摘要) */
+  stale_reason?: string;
   /**
    * 这一块允许用户改的参数键 + 当前生效值。
    * 🔴 界面**照它渲染选择器**,不自己写死一份可选项 —— 写死的那份迟早与后端对不上,
@@ -932,6 +1144,10 @@ export interface PageResult {
   /** 业务日期上下文(这一页在看哪一天、为什么)。不需要解析的页面为 null */
   context: Record<string, unknown> | null;
   blocks: PageBlockResult[];
+  /** 上下文探针/本地降级失败或降级时的明确原因(界面要显示,不要静默) */
+  context_error?: string;
+  /** true = 业务日是本地缓存/本地日历 + 北京时间推算出来的,不是线上日历给的 */
+  context_partial?: boolean;
   /** 整屏最旧的取数时刻。**整页的新鲜度不能好过它最差的那一块** */
   oldest_fetched_at: string | null;
   /**
@@ -1005,12 +1221,86 @@ function envelopeWhy(envelope: unknown): string | undefined {
   return typeof why === "string" ? why.slice(0, 300) : undefined;
 }
 
+export interface PageTimeoutConfig {
+  /** 业务上下文探针(如日历端点)的超时;超时后走本地降级,不让整页 400 */
+  contextMs: number;
+  /** 单个块的取数超时(单次请求) */
+  blockMs: number;
+  /** 整页从进入到返回的总 deadline */
+  deadlineMs: number;
+  /** 有 fallback 的块,主源先用这个更短的超时,失败后尽快切备用源 */
+  fallbackPrimaryMs: number;
+}
+
+export const PAGE_TIMEOUT_DEFAULTS: Readonly<PageTimeoutConfig> = {
+  contextMs: 9_000,
+  blockMs: 20_000,
+  deadlineMs: 45_000,
+  fallbackPrimaryMs: 12_000,
+};
+
+function envMs(env: NodeJS.ProcessEnv, key: string, fallback: number, min: number, max: number): number {
+  const raw = Number(env[key]);
+  if (!Number.isFinite(raw) || raw <= 0) return fallback;
+  return Math.min(Math.max(Math.round(raw), min), max);
+}
+
+/** 页面取数超时集中配置(可用 VRA_PAGE_*_TIMEOUT_MS / VRA_PAGE_DEADLINE_MS 覆盖) */
+export function pageTimeoutConfig(env: NodeJS.ProcessEnv = process.env): PageTimeoutConfig {
+  return {
+    contextMs: envMs(env, "VRA_PAGE_CONTEXT_TIMEOUT_MS", PAGE_TIMEOUT_DEFAULTS.contextMs, 100, 60_000),
+    blockMs: envMs(env, "VRA_PAGE_BLOCK_TIMEOUT_MS", PAGE_TIMEOUT_DEFAULTS.blockMs, 100, 120_000),
+    deadlineMs: envMs(env, "VRA_PAGE_DEADLINE_MS", PAGE_TIMEOUT_DEFAULTS.deadlineMs, 100, 180_000),
+    fallbackPrimaryMs: envMs(env, "VRA_PAGE_FALLBACK_PRIMARY_TIMEOUT_MS", PAGE_TIMEOUT_DEFAULTS.fallbackPrimaryMs, 100, 120_000),
+  };
+}
+
+function positiveMs(v: unknown, fallback: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
+}
+
+export interface PageBlockLog {
+  type: "block";
+  query: string;
+  block: string;
+  endpoint: string;
+  duration_ms: number;
+  status: PageBlockResult["status"];
+  cached: boolean;
+  stale: boolean;
+  timeout: boolean;
+  fallback: boolean;
+  error?: string;
+  stale_reason?: string;
+  /** 关联的 HTTP 请求 ID(经由 api.ts 传入) */
+  request_id?: string;
+}
+
+export interface PageQueryLog {
+  type: "query";
+  query: string;
+  duration_ms: number;
+  blocks: number;
+  ok: number;
+  missing: number;
+  slow?: boolean;
+  request_id?: string;
+}
+
 export async function pageQuery(
   ctx: ServiceContext,
-  req: { query: string; symbol?: string; refresh?: boolean; blockArgs?: Record<string, Record<string, unknown>>; mode?: string; signal?: AbortSignal },
-  /** 只给测试换掉真实取数;生产路径一律是 fetchEndpoint */
-  deps: { fetch?: typeof fetchEndpoint } = {},
+  req: { query: string; symbol?: string; refresh?: boolean; blockArgs?: Record<string, Record<string, unknown>>; mode?: string; signal?: AbortSignal; request_id?: string },
+  /** 只给测试换掉真实取数/超时/日志;生产路径一律是 fetchEndpoint + 默认配置 */
+  deps: {
+    fetch?: typeof fetchEndpoint;
+    timeouts?: Partial<PageTimeoutConfig>;
+    log?: (entry: PageBlockLog) => void;
+    /** 整页取数完成后的汇总日志(测试与结构化日志可订阅) */
+    onQueryLog?: (entry: PageQueryLog) => void;
+  } = {},
 ): Promise<PageResult> {
+  const pageStart = Date.now();
   const fetch = deps.fetch ?? fetchEndpoint;
   const defs = currentPlugin().pageQueries ?? {};
   const name = String(req.query ?? "");
@@ -1027,39 +1317,181 @@ export async function pageQuery(
       throw new ServiceError("bad_mode", `这一页不支持看法 ${show(mode)}(可选:${allowed.join(", ") || "无"})`);
     }
   }
+  const cfg0 = pageTimeoutConfig();
+  const cfg: PageTimeoutConfig = {
+    contextMs: positiveMs(deps.timeouts?.contextMs, cfg0.contextMs),
+    blockMs: positiveMs(deps.timeouts?.blockMs, cfg0.blockMs),
+    deadlineMs: positiveMs(deps.timeouts?.deadlineMs, cfg0.deadlineMs),
+    fallbackPrimaryMs: positiveMs(deps.timeouts?.fallbackPrimaryMs, cfg0.fallbackPrimaryMs),
+  };
+  const parentSignal = req.signal;
+  const deadlineAt = Date.now() + cfg.deadlineMs;
+  const isCancelled = (e: unknown) => e instanceof ServiceError && e.code === "cancelled";
+  const logBlock = deps.log ?? ((entry: PageBlockLog) => logEvent("info", "page_query_block", { ...entry }));
 
-  // ① 先解析业务日期(如果这一页要)。日历端点自己声明了"从不缓存",所以这里拿到的是当下的时段。
+  /**
+   * 带独立 timeout + 整页 deadline 的单次取数:
+   *  - 即使底层 fetch 不理会 AbortSignal(如测试替身 / 卡死的下游),race 也保证按时返回;
+   *  - 同时 abort 传给 fetchEndpoint 的 signal,让单飞订阅退出并在无人等待时杀掉取数子进程。
+   */
+  const budgetedFetch = async (
+    endpoint: string,
+    timeoutMs: number,
+    opts: Record<string, unknown>,
+  ): Promise<FetchResult> => {
+    if (parentSignal?.aborted) throw new ServiceError("cancelled", "取数已取消");
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) throw new ServiceError("timeout", `整页取数超过 ${cfg.deadlineMs}ms 上限,已中止 ${endpoint}`);
+    const budget = Math.max(1, Math.min(timeoutMs, remaining));
+    const ac = new AbortController();
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    let rejectAbort!: (e: unknown) => void;
+    const fail = (code: string, msg: string) => {
+      if (settled) return;
+      ac.abort();
+      rejectAbort(new ServiceError(code, msg));
+    };
+    const onParentAbort = () => fail("cancelled", "取数已取消");
+    const abortP = new Promise<never>((_, reject) => {
+      rejectAbort = reject;
+      timer = setTimeout(() => {
+        const deadlineHit = budget < timeoutMs || Date.now() >= deadlineAt;
+        fail("timeout", deadlineHit
+          ? `整页取数超过 ${cfg.deadlineMs}ms 上限,已中止 ${endpoint}`
+          : `取数超时(${Math.round(budget / 100) / 10}s),已中止 ${endpoint}`);
+      }, budget);
+      timer.unref?.();
+      if (parentSignal) {
+        if (parentSignal.aborted) onParentAbort();
+        else parentSignal.addEventListener("abort", onParentAbort, { once: true });
+      }
+    });
+    try {
+      const p = fetch(ctx, { ...opts, endpoint, timeout_ms: budget, signal: ac.signal } as never);
+      return await Promise.race([p, abortP]);
+    } finally {
+      settled = true;
+      if (timer) clearTimeout(timer);
+      parentSignal?.removeEventListener("abort", onParentAbort);
+    }
+  };
+
+  // ① 先解析业务日期(如果这一页要)。有界超时;失败/超时走本地安全回退,绝不 400 整页。
   let context: Record<string, unknown> | null = null;
   let injected: Record<string, unknown> = {};
   /** 上下文没解析出来 —— 吃上下文的块要如实失败,不许按上游默认值取数 */
   let ctxUnavailable = false;
+  let contextError: string | undefined;
+  let contextPartial = false;
   const ctxDef = currentPlugin().pageContext;
   if (def.needsContext && ctxDef) {
-    // 🔴 解析上下文的那次取数**必须 fresh**:它算的是"此刻"(如当前时段),缓存住会被永久冻结。
-    //    端点自己也声明了从不缓存,这里是第二道 —— 同一个不变量两边都守,不指望另一边。
-    const probe = await fetch(ctx, {
-      endpoint: ctxDef.endpoint,
-      ...(ctxDef.symbol ?? req.symbol ? { symbol: ctxDef.symbol ?? req.symbol } : {}),
-      consistency: { mode: "fresh" },
-      signal: req.signal,
-    });
-    const resolved = ctxDef.resolve(probe.envelope, mode);
+    const probeSymbol = ctxDef.symbol ?? req.symbol;
+    let resolved: { values: Record<string, unknown>; inject: Record<string, unknown> } | null = null;
+    let probeError: string | undefined;
+    try {
+      // 🔴 解析上下文的那次取数**必须 fresh**:它算的是"此刻"(如当前时段),缓存住会被永久冻结。
+      //    端点自己也声明了从不缓存,这里是第二道 —— 同一个不变量两边都守,不指望另一边。
+      const probe = await budgetedFetch(ctxDef.endpoint, cfg.contextMs, {
+        ...(probeSymbol ? { symbol: probeSymbol } : {}),
+        consistency: { mode: "fresh" },
+      });
+      resolved = await ctxDef.resolve(probe.envelope, mode);
+      if (!resolved) {
+        const st = String((probe.envelope as { status?: unknown } | null)?.status ?? "unknown");
+        probeError = envelopeFailureReason(probe.envelope) || `上下文取数未返回可解析结果(状态 ${st})`;
+      }
+    } catch (e) {
+      if (isCancelled(e)) throw e;
+      probeError = e instanceof Error ? e.message : String(e);
+    }
+    if (!resolved) {
+      // 本地安全回退:把上次成功日历快照与本机历史日历提供给垂类 resolve,由它结合北京时间保守推算。
+      // 旧缓存日期绝不会被当成"今天";推不出来就如实标 context 错误,不猜。
+      let cached: { envelope: unknown; fetched_at: string } | null = null;
+      if (typeof ctx.dataRoot === "string" && ctx.dataRoot) {
+        const symbols = [...new Set([probeSymbol ?? "", ""])];
+        for (const sym of symbols) {
+          try {
+            const snap = readSnapshot<FetchResult>(ctx.dataRoot, snapshotKey(ctxDef.endpoint, sym, {}));
+            if (snap?.payload?.envelope) { cached = { envelope: snap.payload.envelope, fetched_at: snap.fetched_at }; break; }
+          } catch { /* 快照坏 / 不可读:按没有缓存处理 */ }
+        }
+      }
+      try {
+        const fb = await ctxDef.resolve({
+          __contextFallback: {
+            dataRoot: typeof ctx.dataRoot === "string" ? ctx.dataRoot : "",
+            now: new Date().toISOString(),
+            error: probeError ?? ctxDef.unavailable,
+            cached,
+          },
+        }, mode);
+        if (fb) {
+          resolved = fb;
+          contextPartial = true;
+          contextError = probeError ?? "线上上下文取数失败,已使用本地回退";
+        }
+      } catch { resolved = null; }
+    }
     if (resolved) {
       context = resolved.values;
       injected = resolved.inject;
+      if (contextPartial) {
+        context = { ...context, context_partial: true, ...(contextError ? { context_error: contextError } : {}) };
+      }
     } else {
       // 🔴 拿不到就**说出来**,别默默按默认值取 —— 那会让整页显示错误的业务日期且看不出来
       ctxUnavailable = true;
-      context = { error: ctxDef.unavailable };
+      contextError = probeError ?? ctxDef.unavailable;
+      context = { error: ctxDef.unavailable, context_error: contextError };
     }
   }
 
-  // ② 各块并发取(single-flight 会把指向同一端点的块合并成一次真取数)
-  const blocks = await Promise.all(
-    def.blocks.map(async (b): Promise<PageBlockResult> => {
-      const used = pickUserArgs(b, req.blockArgs?.[b.id]);
-      const head = { id: b.id, title: b.title, ...(b.note ? { note: b.note } : {}), ...(b.collapsed ? { collapsed: true } : {}) };
-      const primary = await (async (): Promise<PageBlockResult> => { try {
+  // ② 各块并发取(每块独立超时 + 整页 deadline + Promise.allSettled 隔离)
+  const runBlock = async (b: (typeof def.blocks)[number]): Promise<PageBlockResult> => {
+    const blockStart = Date.now();
+    const used = pickUserArgs(b, req.blockArgs?.[b.id]);
+    const head = { id: b.id, title: b.title, ...(b.note ? { note: b.note } : {}), ...(b.collapsed ? { collapsed: true } : {}) };
+    let timeoutFlag = false;
+    const finish = (res: PageBlockResult, extra: { endpoint?: string; fallback?: boolean } = {}): PageBlockResult => {
+      logBlock({
+        type: "block", query: name, block: b.id, endpoint: extra.endpoint ?? b.endpoint,
+        duration_ms: Date.now() - blockStart, status: res.status, cached: res.cached === true, stale: res.stale === true,
+        timeout: timeoutFlag, fallback: extra.fallback === true,
+        ...(res.error ? { error: redact(res.error, 140) } : {}),
+        ...(res.stale_reason ? { stale_reason: redact(res.stale_reason, 140) } : {}),
+        ...(req.request_id ? { request_id: req.request_id } : {}),
+      });
+      return res;
+    };
+    const symbol = b.symbol ?? req.symbol;
+    const userArgs = b.userArgs?.length ? { user_args: b.userArgs, applied_args: { ...(b.args ?? {}), ...used } } : {};
+    /**
+     * 页面层的 timeout/deadline 由外层 race 触发(常先于取数进程自己的 timeout),
+     * 这时子进程已被 abort,不会走 fetchEndpoint 的失败兜底。这里补上同一套:
+     * 记短时熔断,若有可接受旧快照就显式标 stale 返回,而不是每次打开都重新等超时。
+     */
+    const staleOnTimeout = async (
+      endpoint: string,
+      sym: string | undefined,
+      args: Record<string, unknown>,
+      reason: string,
+    ): Promise<FetchResult | null> => {
+      const info = await snapshotKeyForRequest(ctx, endpoint, { ...(sym ? { symbol: sym } : {}), args }, consistency);
+      if (!info) return null;
+      breakerRecordFailure(breakerKeyOf(ctx.dataRoot, info.key), reason);
+      return staleSnapshotResult(ctx, info.key, info.epMaxAge, reason, snapshotStaleMaxAgeMs(), callerMaxAgeOf(consistency));
+    };
+    const staleBlock = (stale: FetchResult, extra: Partial<PageBlockResult> = {}): PageBlockResult => ({
+      ...head, ...userArgs, status: blockStatusFromEnvelope(stale.envelope),
+      fetched_at: stale.fetched_at, cached: true,
+      ...(stale.stale ? { stale: true, ...(stale.stale_reason ? { stale_reason: stale.stale_reason } : {}) } : {}),
+      ...extra, envelope: stale.envelope,
+    });
+    const primary = await (async (): Promise<PageBlockResult> => {
+      let blockArgs: Record<string, unknown> | null = null;
+      try {
         /**
          * 🔴 上下文没解析出来(如日历取不到)时,吃上下文的块**不许照常取**:
          *    端点会按自己的默认值(通常是"最近一期")给数,页面上那一屏顶着
@@ -1068,52 +1500,101 @@ export async function pageQuery(
          */
         if (b.injectContext && ctxUnavailable)
           throw new ServiceError("context_unavailable", ctxDef?.unavailable ?? "拿不到这一屏的上下文");
-        const r = await fetch(ctx, {
-          endpoint: b.endpoint,
-          ...(b.symbol ?? req.symbol ? { symbol: b.symbol ?? req.symbol } : {}),
+        const primaryTimeout = b.fallback ? Math.min(cfg.fallbackPrimaryMs, cfg.blockMs) : cfg.blockMs;
+        blockArgs = { ...(b.args ?? {}), ...(b.injectContext ? selectInject(injected, b.injectAs) : {}), ...used };
+        const r = await budgetedFetch(b.endpoint, primaryTimeout, {
+          ...(symbol ? { symbol } : {}),
           // 只有声明了 injectContext 的块才吃上下文参数 —— 不吃的端点会被参数校验当场拒
           // 🔴 用户改的参数**只认白名单里的键**:调用方传来的任何其它键一律丢掉。
           //    白名单是垂类声明的(`userArgs`),没声明就是一个都不许改。
           // 注入前先按块声明的改名表改键(端点之间同一概念参数名不同 —— 见 injectAs)
-          args: { ...(b.args ?? {}), ...(b.injectContext ? selectInject(injected, b.injectAs) : {}), ...used },
+          args: blockArgs,
           consistency,
-          signal: req.signal,
-        });
-        const userArgs = b.userArgs?.length ? { user_args: b.userArgs, applied_args: { ...(b.args ?? {}), ...used } } : {};
-        const st = blockStatusFromEnvelope(r.envelope);
-        return { ...head, ...userArgs, status: st, fetched_at: r.fetched_at, cached: r.cached, envelope: r.envelope };
-      } catch (e) {
-        // 一块取不到不该让整屏空白 —— 但也**不能装作没事**:如实标出来
-        return { ...head, status: "missing", error: e instanceof Error ? e.message : String(e) };
-      } })();
-      if (!b.fallback || primary.status === "ok" || primary.status === "partial") return primary;
-      // 主源没取到 → 换垂类声明的备用端点。备源不吃上下文与用户参数(注册期已禁止同用)
-      const primaryError = primary.error ?? envelopeWhy(primary.envelope);
-      try {
-        const r = await fetch(ctx, {
-          endpoint: b.fallback.endpoint,
-          ...(b.symbol ?? req.symbol ? { symbol: b.symbol ?? req.symbol } : {}),
-          args: { ...(b.fallback.args ?? {}) },
-          consistency,
-          signal: req.signal,
+          allow_stale_on_error: true,
         });
         const st = blockStatusFromEnvelope(r.envelope);
-        // 备源也失败 → 仍报主源的状态,另带备源的原因;**不拿一个失败的备源信封顶替**
-        if (st === "failed") return { ...primary, fallback_error: envelopeWhy(r.envelope) ?? "备用来源也没取到" };
         return {
-          ...head, status: st, fetched_at: r.fetched_at, cached: r.cached, envelope: r.envelope,
-          via_fallback: { note: b.fallback.note, primary_status: primary.status === "missing" ? "missing" : "failed", ...(primaryError ? { primary_error: primaryError } : {}) },
+          ...head, ...userArgs, status: st, fetched_at: r.fetched_at, cached: r.cached,
+          ...(r.stale ? { stale: true, ...(r.stale_reason ? { stale_reason: r.stale_reason } : {}) } : {}),
+          envelope: r.envelope,
         };
       } catch (e) {
-        return { ...primary, fallback_error: e instanceof Error ? e.message : String(e) };
+        if (isCancelled(e)) throw e;
+        const msg = e instanceof Error ? e.message : String(e);
+        if (e instanceof ServiceError && e.code === "timeout") {
+          timeoutFlag = true;
+          if (blockArgs) {
+            const stale = await staleOnTimeout(b.endpoint, symbol, blockArgs, msg);
+            if (stale) return staleBlock(stale);
+          }
+        }
+        // 一块取不到不该让整屏空白 —— 但也**不能装作没事**:如实标出来
+        return { ...head, status: "missing", error: msg };
       }
-    }),
-  );
+    })();
+    if (!b.fallback || primary.status === "ok" || primary.status === "partial") return finish(primary);
+    // 主源没取到 → 换垂类声明的备用端点。备源不吃上下文与用户参数(注册期已禁止同用)
+    const primaryError = primary.error ?? envelopeWhy(primary.envelope);
+    const fallbackArgs = { ...(b.fallback.args ?? {}) };
+    try {
+      const r = await budgetedFetch(b.fallback.endpoint, cfg.blockMs, {
+        ...(symbol ? { symbol } : {}),
+        args: fallbackArgs,
+        consistency,
+        allow_stale_on_error: true,
+      });
+      const st = blockStatusFromEnvelope(r.envelope);
+      // 备源也失败 → 仍报主源的状态,另带备源的原因;**不拿一个失败的备源信封顶替**
+      if (st === "failed") return finish({ ...primary, fallback_error: envelopeWhy(r.envelope) ?? "备用来源也没取到" }, { endpoint: b.fallback.endpoint, fallback: true });
+      return finish({
+        ...head, ...userArgs, status: st, fetched_at: r.fetched_at, cached: r.cached,
+        ...(r.stale ? { stale: true, ...(r.stale_reason ? { stale_reason: r.stale_reason } : {}) } : {}),
+        envelope: r.envelope,
+        via_fallback: { note: b.fallback.note, primary_status: primary.status === "missing" ? "missing" : "failed", ...(primaryError ? { primary_error: primaryError } : {}) },
+      }, { endpoint: b.fallback.endpoint, fallback: true });
+    } catch (e) {
+      if (isCancelled(e)) throw e;
+      const msg = e instanceof Error ? e.message : String(e);
+      if (e instanceof ServiceError && e.code === "timeout") {
+        timeoutFlag = true;
+        const stale = await staleOnTimeout(b.fallback.endpoint, symbol, fallbackArgs, msg);
+        if (stale) return finish(staleBlock(stale, {
+          via_fallback: { note: b.fallback.note, primary_status: primary.status === "missing" ? "missing" : "failed", ...(primaryError ? { primary_error: primaryError } : {}) },
+        }), { endpoint: b.fallback.endpoint, fallback: true });
+      }
+      return finish({ ...primary, fallback_error: msg }, { endpoint: b.fallback.endpoint, fallback: true });
+    }
+  };
+  const settled = await Promise.allSettled(def.blocks.map(runBlock));
+  if (parentSignal?.aborted) throw new ServiceError("cancelled", "取数已取消");
+  const blocks: PageBlockResult[] = settled.map((s, i) => {
+    if (s.status === "fulfilled") return s.value;
+    const b = def.blocks[i]!;
+    return {
+      id: b.id, title: b.title, ...(b.note ? { note: b.note } : {}), ...(b.collapsed ? { collapsed: true } : {}),
+      status: "missing", error: s.reason instanceof Error ? s.reason.message : String(s.reason),
+    };
+  });
 
   const times = blocks.map((b) => b.fetched_at).filter((t): t is string => Boolean(t));
   const days = new Set(times.map((t) => t.slice(0, 10)));
+  const durationMs = Math.max(0, Date.now() - pageStart);
+  const queryLog: PageQueryLog = {
+    type: "query",
+    query: name,
+    duration_ms: durationMs,
+    blocks: blocks.length,
+    ok: blocks.filter((b) => b.status === "ok" || b.status === "partial").length,
+    missing: blocks.filter((b) => b.status === "missing" || b.status === "failed").length,
+    ...(durationMs >= slowQueryThresholdMs() ? { slow: true } : {}),
+    ...(req.request_id ? { request_id: req.request_id } : {}),
+  };
+  const logQuery = deps.onQueryLog ?? ((entry: PageQueryLog) => logEvent(entry.slow ? "warn" : "info", "page_query", { ...entry }));
+  try { logQuery(queryLog); } catch { /* 日志失败不影响返回 */ }
   return {
     query: name, title: def.title, intent: def.intent, context, blocks,
+    ...(contextError ? { context_error: contextError } : {}),
+    ...(contextPartial ? { context_partial: true } : {}),
     oldest_fetched_at: times.length ? times.reduce((a, b) => (a < b ? a : b)) : null,
     mixed_ages: days.size > 1,
   };
@@ -1754,7 +2235,7 @@ export function assistantTools(ctx: ServiceContext, llm?: LlmOverride, proposals
 async function retrievePublicWeb(ctx: ServiceContext, input: unknown, signal: AbortSignal): Promise<unknown> {
   // 联网搜索可填自己的 Exa API Key(设置页保存或环境变量);只交给检索子进程,不放进全局取数白名单
   const exaKey = authEnvValue(EXA_KEY_VAR, ctx.dataRoot);
-  const extra: Record<string, string> = {};
+  const extra: Record<string, string> = { ...fetchProcessEnvOverrides() };
   if (exaKey) extra[EXA_KEY_VAR] = exaKey;
   const result = await runFetchProcess(ctx.python, ["-m", "core.retrieval_cli"], {
     cwd: path.join(ctx.repoRoot, ".agents", "skills", "data-access", "scripts"),
@@ -2081,7 +2562,7 @@ export async function runTool(
   const r = await runFetchProcess(ctx.python, ["-m", spec.module], {
     cwd: ctx.repoRoot,
     // 普通工具不调用模型；沿用取数基础白名单，不继承 provider key 或 VRA_* 私密配置——只加它自己声明的 authEnv。
-    env: fetchEnv(toolAuthEnv(ctx, spec.authEnv)),
+    env: fetchEnv({ ...fetchProcessEnvOverrides(), ...toolAuthEnv(ctx, spec.authEnv) }),
     timeout: spec.timeoutMs ?? TOOL_DEFAULT_TIMEOUT_MS,
     input,
     signal,

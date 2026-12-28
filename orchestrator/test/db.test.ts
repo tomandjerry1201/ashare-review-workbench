@@ -18,6 +18,9 @@ import {
   closeDb,
   configureDbPragmas,
   DB_FILE_NAME,
+  DEFAULT_BUSY_RETRIES,
+  DEFAULT_BUSY_TIMEOUT_MS,
+  MAX_SYNC_RETRY_SLEEP_MS,
   DB_SCHEMA_VERSION,
   DB_SIDECAR_SUFFIXES,
   DB_STORAGE_VERSION,
@@ -216,7 +219,7 @@ test("openDb：建库、PRAGMA、元数据与 kv 辅助，迁移幂等且重启�
     assert.equal(pragma("journal_mode")?.journal_mode, "wal");
     assert.equal(pragma("synchronous")?.synchronous, 1);
     assert.equal(pragma("foreign_keys")?.foreign_keys, 1);
-    assert.equal(pragma("busy_timeout")?.timeout, 5000);
+    assert.equal(pragma("busy_timeout")?.timeout, DEFAULT_BUSY_TIMEOUT_MS);
     assert.equal(pragma("temp_store")?.temp_store, 2);
     assert.equal(readUserVersion(db), DB_SCHEMA_VERSION);
 
@@ -525,6 +528,50 @@ test("tx：提交、回滚、嵌套保存点、外部事务与异步回调拒绝
     resetDbForTests();
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("busy 重试默认值有界：最坏同步阻塞大幅降低，重试仍按上限工作", () => {
+  const singleOpWorstMs = DEFAULT_BUSY_TIMEOUT_MS * (DEFAULT_BUSY_RETRIES + 1) + MAX_SYNC_RETRY_SLEEP_MS;
+  const oldSingleOpWorstMs = 5000 * 6 + (10 + 20 + 40 + 80 + 160);
+  assert.ok(DEFAULT_BUSY_TIMEOUT_MS <= 1000, `默认 busy_timeout 应不超过 1000ms：${DEFAULT_BUSY_TIMEOUT_MS}`);
+  assert.ok(DEFAULT_BUSY_RETRIES >= 1 && DEFAULT_BUSY_RETRIES <= 3, `默认重试次数应在 1–3：${DEFAULT_BUSY_RETRIES}`);
+  assert.ok(MAX_SYNC_RETRY_SLEEP_MS <= 500, `同步退避预算应不超过 500ms：${MAX_SYNC_RETRY_SLEEP_MS}`);
+  assert.ok(singleOpWorstMs <= 2500, `单个 BEGIN/COMMIT 最坏阻塞应 ≤ 2.5s：${singleOpWorstMs}ms`);
+  assert.ok(singleOpWorstMs * 10 < oldSingleOpWorstMs, `应比旧的 30s 级最坏阻塞降低一个数量级：${singleOpWorstMs}ms vs ${oldSingleOpWorstMs}ms`);
+
+  const busyError = () => {
+    const error = new Error("database is locked");
+    (error as { errcode?: number }).errcode = 5;
+    return error;
+  };
+  const calls: string[] = [];
+  let begins = 0;
+  const flaky = {
+    isOpen: true,
+    isTransaction: false,
+    exec(sql: string) {
+      calls.push(sql);
+      if (sql === "BEGIN IMMEDIATE" && ++begins <= 2) throw busyError();
+    },
+  } as unknown as DatabaseSync;
+  assert.equal(tx(flaky, () => { calls.push("work"); return "ok"; }), "ok");
+  assert.equal(begins, 3, "失败两次后第三次成功，仍会重试");
+  assert.deepEqual(calls, ["BEGIN IMMEDIATE", "BEGIN IMMEDIATE", "BEGIN IMMEDIATE", "work", "COMMIT"]);
+
+  let attempts = 0;
+  const stuck = {
+    isOpen: true,
+    isTransaction: false,
+    exec(sql: string) {
+      if (sql === "BEGIN IMMEDIATE") { attempts += 1; throw busyError(); }
+    },
+  } as unknown as DatabaseSync;
+  const started = performance.now();
+  expectDbError(() => tx(stuck, () => 1), "db_busy");
+  const elapsed = performance.now() - started;
+  assert.equal(attempts, DEFAULT_BUSY_RETRIES + 1);
+  assert.ok(elapsed < 1000, `默认重试耗尽应快速失败（耗时 ${elapsed.toFixed(1)}ms）`);
+  assert.ok(elapsed >= 40, `仍应做短退避而不是零等待（耗时 ${elapsed.toFixed(1)}ms）`);
 });
 
 test("多进程并发写：等待锁释放后成功；超时耗尽报 db_busy 且无半写", async () => {
@@ -907,7 +954,7 @@ test("configureDbPragmas：不支持 WAL 的连接标记回退", () => {
     assert.equal(result.walFallback, true);
     assert.notEqual(result.journalMode, "wal");
     assert.equal(mem.prepare("PRAGMA foreign_keys").get()?.foreign_keys, 1);
-    assert.equal(mem.prepare("PRAGMA busy_timeout").get()?.timeout, 5000);
+    assert.equal(mem.prepare("PRAGMA busy_timeout").get()?.timeout, DEFAULT_BUSY_TIMEOUT_MS);
     assert.equal(mem.prepare("PRAGMA temp_store").get()?.temp_store, 2);
   } finally {
     if (mem.isOpen) mem.close();

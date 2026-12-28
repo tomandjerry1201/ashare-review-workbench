@@ -115,8 +115,8 @@ function seedBackfill(dataRoot: string): void {
   }
 }
 
-function historyCheck(dataRoot: string): Check {
-  const checks = currentPlugin().doctorChecks!({ dataRoot, repoRoot: REPO });
+async function historyCheck(dataRoot: string): Promise<Check> {
+  const checks = await currentPlugin().doctorChecks!({ dataRoot, repoRoot: REPO });
   const c = checks.find((x) => x.id === "history_store");
   assert.ok(c, "doctorChecks 必须包含 history_store");
   return c as Check;
@@ -142,10 +142,10 @@ function seedRepo(): string {
   return repo;
 }
 
-test("history_store doctor:无历史库 → skip(可选能力);不使新用户体检失败", (t) => {
+test("history_store doctor:无历史库 → skip(可选能力);不使新用户体检失败", async (t) => {
   const dataRoot = makeDataRoot();
   t.after(() => cleanup(dataRoot));
-  const c = historyCheck(dataRoot);
+  const c = await historyCheck(dataRoot);
   assert.equal(c.status, "skip");
   assert.match(c.detail, /历史数据包未安装.*可选能力/);
   assert.match(c.detail, /可选能力/);
@@ -153,13 +153,13 @@ test("history_store doctor:无历史库 → skip(可选能力);不使新用户�
   assert.ok(c.detail.length > 0);
 });
 
-test("history_store doctor:合成完整历史库 → ok,detail 含日期范围/行数/源包日期;backfill 可选", (t) => {
+test("history_store doctor:合成完整历史库 → ok,detail 含日期范围/行数/源包日期;backfill 可选", async (t) => {
   const dataRoot = makeDataRoot();
   t.after(() => cleanup(dataRoot));
   seedPack(dataRoot, 4);
   seedDerived(dataRoot);
   seedBackfill(dataRoot);
-  const c = historyCheck(dataRoot);
+  const c = await historyCheck(dataRoot);
   assert.equal(c.status, "ok", c.detail);
   assert.match(c.detail, /2025-01-02~2026-12-24/);
   assert.match(c.detail, /2 交易日/);
@@ -172,11 +172,11 @@ test("history_store doctor:合成完整历史库 → ok,detail 含日期范围/�
   t.after(() => cleanup(dataRoot2));
   seedPack(dataRoot2, 4);
   seedDerived(dataRoot2);
-  const c2 = historyCheck(dataRoot2);
+  const c2 = await historyCheck(dataRoot2);
   assert.equal(c2.status, "ok", c2.detail);
 });
 
-test("history_store doctor:损坏/版本不符/缺表/补全库损坏 → fail", (t) => {
+test("history_store doctor:损坏/版本不符/缺表/补全库损坏 → fail", async (t) => {
   const cases: { name: string; seed: (root: string) => void; pattern: RegExp }[] = [
     { name: "损坏 derived", seed: (root) => { seedPack(root, 4); seedDerived(root, { corrupted: true }); }, pattern: /不可用|损坏|not a database|格式/i },
     { name: "schema_version 不符", seed: (root) => { seedPack(root, 4); seedDerived(root, { schemaVersion: "99" }); }, pattern: /schema_version/ },
@@ -186,7 +186,7 @@ test("history_store doctor:损坏/版本不符/缺表/补全库损坏 → fail",
     const dataRoot = makeDataRoot();
     t.after(() => cleanup(dataRoot));
     tc.seed(dataRoot);
-    const c = historyCheck(dataRoot);
+    const c = await historyCheck(dataRoot);
     assert.equal(c.status, "fail", `${tc.name}: ${c.detail}`);
     assert.match(c.detail, tc.pattern, tc.name);
     assert.ok(c.fix && c.fix.length > 0, `${tc.name}: 应有修复提示`);
@@ -197,16 +197,16 @@ test("history_store doctor:损坏/版本不符/缺表/补全库损坏 → fail",
   seedPack(dataRoot, 4);
   seedDerived(dataRoot);
   fs.writeFileSync(path.join(path.dirname(historyDerivedPath(dataRoot)), "backfill.sqlite3"), "bad sqlite");
-  const c = historyCheck(dataRoot);
+  const c = await historyCheck(dataRoot);
   assert.equal(c.status, "fail", c.detail);
   assert.match(c.detail, /补全库/);
 });
 
-test("history_store doctor:仅原始包存在/派生库缺失 → warn;无源包但派生库可用 → warn", (t) => {
+test("history_store doctor:仅原始包存在/派生库缺失 → warn;无源包但派生库可用 → warn", async (t) => {
   const dataRoot = makeDataRoot();
   t.after(() => cleanup(dataRoot));
   seedPack(dataRoot, 4);
-  let c = historyCheck(dataRoot);
+  let c = await historyCheck(dataRoot);
   assert.equal(c.status, "warn");
   assert.match(c.detail, /派生库不存在/);
   assert.match(c.fix ?? "", /refresh_history/);
@@ -215,7 +215,7 @@ test("history_store doctor:仅原始包存在/派生库缺失 → warn;无源包
   t.after(() => cleanup(dataRoot2));
   seedDerived(dataRoot2);
   seedPack(dataRoot2, 1); // 只有 zt_pool.db
-  c = historyCheck(dataRoot2);
+  c = await historyCheck(dataRoot2);
   assert.equal(c.status, "warn", c.detail);
   assert.match(c.detail, /缺失 3\/4/);
 });

@@ -7,6 +7,9 @@
  *   外层可以决定继续或回滚；`ROLLBACK TO` 后再 `RELEASE`，不会误提交外层事务。
  * - `BEGIN IMMEDIATE` 与 `COMMIT` 遇到 SQLITE_BUSY / SQLITE_LOCKED 时做有限重试（指数退避），
  *   配合连接级 `busy_timeout` 覆盖短时间锁竞争；耗尽后抛 `DbError("db_busy")`，不伪装成功。
+ * - 重试是同步的（`DatabaseSync` 无法在等待期间让出事件循环）：默认最坏阻塞被压到约 2 秒/单个
+ *   BEGIN 或 COMMIT（500ms × 4 次尝试 + 70ms 同步退避），不再累积到 30 秒级；退避另有 200ms
+ *   总预算硬上限，避免以后调大重试次数时再次长时间卡住主线程。
  * - 回调必须是同步函数：返回 Promise 会立刻回滚并抛 `DbError("db_transaction_async")`，
  *   避免在持有写锁期间等待网络、模型或子进程。
  */
@@ -14,11 +17,14 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { asDbError, DbError, isSqliteBusy } from "./errors.ts";
 
-/** 连接级 busy_timeout 默认值（毫秒）。 */
-export const DEFAULT_BUSY_TIMEOUT_MS = 5000;
+/** 连接级 busy_timeout 默认值（毫秒）。同步 API 下不宜过长，避免锁竞争卡住主线程/事件循环。 */
+export const DEFAULT_BUSY_TIMEOUT_MS = 500;
 
 /** 除 SQLite 自身 busy_timeout 之外，对 BEGIN/COMMIT 的额外重试次数。 */
-export const DEFAULT_BUSY_RETRIES = 5;
+export const DEFAULT_BUSY_RETRIES = 3;
+
+/** 同步退避等待的累计上限（毫秒）：无论重试次数怎么调，同步睡眠总时长不超过这个值。 */
+export const MAX_SYNC_RETRY_SLEEP_MS = 200;
 
 const RETRY_BASE_DELAY_MS = 10;
 
@@ -45,6 +51,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 
 function retryOnBusy<T>(action: () => T, label: string): T {
   let attempt = 0;
+  let sleptMs = 0;
   for (;;) {
     try {
       return action();
@@ -53,7 +60,12 @@ function retryOnBusy<T>(action: () => T, label: string): T {
         throw asDbError(error, label, "db_transaction_failed");
       }
       attempt += 1;
-      sleepSync(RETRY_BASE_DELAY_MS * 2 ** (attempt - 1));
+      const wanted = RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
+      const delay = Math.min(wanted, MAX_SYNC_RETRY_SLEEP_MS - sleptMs);
+      if (delay > 0) {
+        sleepSync(delay);
+        sleptMs += delay;
+      }
     }
   }
 }

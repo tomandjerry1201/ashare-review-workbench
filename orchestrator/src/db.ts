@@ -13,6 +13,11 @@
  *   坏库、更新版本的库或迁移失败都保留原文件，不覆盖、不重建。
  * - WAL 不可用时回退 `DELETE` journal，并通过连接信息标记 `walFallback` 与告警日志记录。
  * - 正常关闭时先 `PRAGMA wal_checkpoint(TRUNCATE)` 再关闭连接；所有事务只做同步短操作。
+ *
+ * ⚠️ 同步边界：`node:sqlite` 的 `DatabaseSync` 是同步 API，`openDb` 首次打开时的 `quick_check`/迁移、
+ *    `backupDb` 的 `VACUUM INTO`、`integrityCheck` 都会阻塞调用线程。这些只应出现在启动、迁移和
+ *    维护/导出路径（当前没有 HTTP 路由调用 `backupDb`/`integrityCheck`）；请勿在请求处理中调用。
+ *    事务锁等待的默认值已缩短（见 `db/tx.ts`），但同步事务回调本身仍应保持短小。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -28,7 +33,7 @@ import {
   sqliteErrorText,
   type DbErrorCode,
 } from "./db/errors.ts";
-import { DEFAULT_BUSY_RETRIES, DEFAULT_BUSY_TIMEOUT_MS, tx } from "./db/tx.ts";
+import { DEFAULT_BUSY_RETRIES, DEFAULT_BUSY_TIMEOUT_MS, MAX_SYNC_RETRY_SLEEP_MS, tx } from "./db/tx.ts";
 import {
   DB_SCHEMA_VERSION,
   DB_STORAGE_VERSION,
@@ -40,6 +45,7 @@ import {
   type MigrationResult,
 } from "./db_migrations.ts";
 import { NOFOLLOW_FLAG, restrictPrivateFile } from "./fsutil.ts";
+import { recordSqliteError } from "./observability.ts";
 
 export {
   asDbError,
@@ -68,14 +74,14 @@ export const DB_SIDECAR_SUFFIXES = ["-wal", "-shm", "-journal"] as const;
 export const META_STORAGE_VERSION_KEY = "storage_version";
 export const META_IMPORTED_FROM_JSON_KEY = "imported_from_json";
 
-export { DEFAULT_BUSY_RETRIES, DEFAULT_BUSY_TIMEOUT_MS };
+export { DEFAULT_BUSY_RETRIES, DEFAULT_BUSY_TIMEOUT_MS, MAX_SYNC_RETRY_SLEEP_MS };
 
 export interface OpenDbOptions {
   /** 默认 true：按 `PRAGMA user_version` 应用未执行的迁移。 */
   migrate?: boolean;
   /** 默认 true：打开前执行 `PRAGMA quick_check`；坏库拒绝打开并保留原文件。 */
   verify?: boolean;
-  /** 连接级 `busy_timeout`（毫秒），默认 5000。 */
+  /** 连接级 `busy_timeout`（毫秒），默认见 `DEFAULT_BUSY_TIMEOUT_MS`（500）。 */
   busyTimeoutMs?: number;
 }
 
@@ -453,8 +459,9 @@ export function openDb(dataRoot: string, options: OpenDbOptions = {}): DatabaseS
         /* 关闭失败不覆盖原始错误 */
       }
     }
-    if (error instanceof DbError) throw error;
-    throw asDbError(error, `打开数据库失败 ${dbPath}`, "db_open_failed");
+    const dbErr = error instanceof DbError ? error : asDbError(error, `打开数据库失败 ${dbPath}`, "db_open_failed");
+    recordSqliteError(dbErr.code);
+    throw dbErr;
   }
 }
 
@@ -487,6 +494,7 @@ export function closeDb(dataRoot: string): boolean {
   connections.delete(entry.key);
   const error = checkpointAndClose(entry);
   if (error) {
+    recordSqliteError(isSqliteBusy(error) ? "db_busy" : "db_io_failed");
     throw new DbError("db_io_failed", `关闭数据库失败（${entry.dbPath}）：${sqliteErrorText(error)}`, { cause: error });
   }
   return true;
@@ -502,6 +510,7 @@ export function closeAllDbs(): void {
     if (error && firstError === null) firstError = error;
   }
   if (firstError) {
+    recordSqliteError(isSqliteBusy(firstError) ? "db_busy" : "db_io_failed");
     throw new DbError("db_io_failed", `关闭数据库失败：${sqliteErrorText(firstError)}`, { cause: firstError });
   }
 }
@@ -536,6 +545,77 @@ export function getDbInfo(dataRoot: string): DbInfo | null {
 export function isDbOpen(dataRoot: string): boolean {
   const entry = findEntry(dataRoot);
   return !!entry && entry.db.isOpen;
+}
+
+export interface DbHealth {
+  ok: boolean;
+  code: string | null;
+  /** 安全的状态短语(不含本机路径) */
+  detail: "open" | "read_only" | "not_created" | "busy" | "corrupt" | "unavailable";
+}
+
+/**
+ * 就绪检查用的 SQLite 探测:只读打开(或复用已有连接)并执行一条小查询,
+ * 不创建/迁移数据库,不扫描大表,错误文本不暴露路径。
+ */
+export function checkDbHealth(dataRoot: string): DbHealth {
+  if (typeof dataRoot !== "string" || dataRoot.trim() === "") {
+    return { ok: false, code: "db_invalid_root", detail: "unavailable" };
+  }
+  const resolved = path.resolve(dataRoot);
+  let entry = findEntry(resolved);
+  if (entry && !entry.db.isOpen) {
+    connections.delete(entry.key);
+    entry = undefined;
+  }
+  if (entry) {
+    try {
+      entry.db.prepare("SELECT name FROM sqlite_master LIMIT 1").get();
+      return { ok: true, code: null, detail: "open" };
+    } catch (error) {
+      const dbErr = asDbError(error, "数据库健康检查失败", "db_io_failed");
+      recordSqliteError(dbErr.code);
+      return {
+        ok: false,
+        code: dbErr.code,
+        detail: dbErr.code === "db_busy" ? "busy" : dbErr.code === "db_corrupt" ? "corrupt" : "unavailable",
+      };
+    }
+  }
+  const realRoot = realpathIfExists(resolved) ?? resolved;
+  const dbPath = path.join(realRoot, DB_FILE_NAME);
+  let stat: fs.Stats | null;
+  try {
+    stat = lstatIfExists(dbPath);
+  } catch (error) {
+    const dbErr = asDbError(error, "数据库路径检查失败", "db_io_failed");
+    recordSqliteError(dbErr.code);
+    return { ok: false, code: dbErr.code, detail: "unavailable" };
+  }
+  if (!stat) return { ok: true, code: null, detail: "not_created" };
+  if (stat.isSymbolicLink()) return { ok: false, code: "db_symlink", detail: "unavailable" };
+  if (!stat.isFile()) return { ok: false, code: "db_not_regular_file", detail: "unavailable" };
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 500");
+    db.prepare("SELECT name FROM sqlite_master LIMIT 1").get();
+    return { ok: true, code: null, detail: "read_only" };
+  } catch (error) {
+    const dbErr = asDbError(error, "数据库健康检查失败", "db_io_failed");
+    recordSqliteError(dbErr.code);
+    return {
+      ok: false,
+      code: dbErr.code,
+      detail: dbErr.code === "db_busy" ? "busy" : dbErr.code === "db_corrupt" ? "corrupt" : "unavailable",
+    };
+  } finally {
+    try {
+      if (db?.isOpen) db.close();
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -717,6 +797,8 @@ function prepareBackupTarget(dest: string): { finalPath: string; parent: string 
 
 /**
  * 把主库完整备份到 `dest`。
+ *
+ * ⚠️ 同步执行 `VACUUM INTO`：大库会阻塞当前线程，属于维护/导出能力，不应在 HTTP 请求路径调用。
  *
  * - 使用 `VACUUM INTO` 生成独立、可直接打开且已压缩的完整数据库文件；
  *   不自动创建、迁移或改动源库：源库不存在报 `db_not_found`，未缓存时以只读连接备份。
@@ -917,7 +999,7 @@ export function integrityCheck(dataRoot: string): IntegrityCheckResult {
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
-    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec(`PRAGMA busy_timeout = ${DEFAULT_BUSY_TIMEOUT_MS}`);
     let version: number | null = null;
     try {
       version = readUserVersion(db);

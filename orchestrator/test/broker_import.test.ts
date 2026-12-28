@@ -293,3 +293,84 @@ test("隐私:trade 仍 hiddenFromAssistant;read_ledger 不返回新字段、券�
     assert.equal(text.includes(secret), false, `返回里不该出现 ${secret}`);
   }
 }));
+
+test("导入服务端幂等:相同 source_ref 第二次导入跳过并返回 skipped_duplicates,不新增台账/不重复备份;旧 CSV 无 source_ref 行为不变", withRoot(async (ctx) => {
+  const rows = [
+    { symbol: "000001", name: "合成甲", type: "buy", date: "2026-04-01", shares: 100, price: 10, fee: 2.01, ...brokerFields(30) },
+    { symbol: "000001", name: "合成甲", type: "sell", date: "2026-04-02", shares: 40, price: 11, fee: 2.01, ...brokerFields(31) },
+  ];
+  type Imported = { backup: string; imported: number; ids: string[]; skipped_duplicates: number };
+  const first = (await holdingsAct(ctx, { action: "import", rows, method: "average" }, sig, NOW)) as { imported: Imported };
+  assert.equal(first.imported.imported, 2);
+  assert.equal(first.imported.skipped_duplicates, 0);
+  assert.equal(ledgerList(ctx, "trade").trade!.length, 2);
+  const backupsBefore = importBackups(ctx).length;
+
+  const second = (await holdingsAct(ctx, { action: "import", rows, method: "average" }, sig, NOW)) as { imported: Imported };
+  assert.equal(second.imported.imported, 0);
+  assert.equal(second.imported.skipped_duplicates, 2);
+  assert.deepEqual(second.imported.ids, []);
+  assert.equal(second.imported.backup, "", "全是重复时不写也不产生新备份");
+  assert.equal(ledgerList(ctx, "trade").trade!.length, 2, "台账总数不变");
+  assert.equal(importBackups(ctx).length, backupsBefore, "没有新的备份");
+
+  // 混合:一笔已存在 + 一笔新 → 只写新的,跳过旧的
+  const extra = { symbol: "600000", name: "合成乙", type: "buy", date: "2026-04-03", shares: 50, price: 8, fee: 1, ...brokerFields(32) };
+  const mixed = (await holdingsAct(ctx, { action: "import", rows: [rows[0], extra], method: "average" }, sig, NOW)) as { imported: Imported };
+  assert.equal(mixed.imported.imported, 1);
+  assert.equal(mixed.imported.skipped_duplicates, 1);
+  assert.equal(ledgerList(ctx, "trade").trade!.length, 3);
+
+  // 同一批里重复出现相同 source_ref:只写第一笔
+  const dupBatch = [
+    { symbol: "600001", type: "buy", date: "2026-04-04", shares: 10, price: 5, fee: 0, ...brokerFields(33) },
+    { symbol: "600001", type: "buy", date: "2026-04-04", shares: 10, price: 5, fee: 0, ...brokerFields(33) },
+  ];
+  const within = (await holdingsAct(ctx, { action: "import", rows: dupBatch, method: "average" }, sig, NOW)) as { imported: Imported };
+  assert.equal(within.imported.imported, 1);
+  assert.equal(within.imported.skipped_duplicates, 1);
+  assert.equal(ledgerList(ctx, "trade").trade!.length, 4);
+
+  // 旧 CSV(无 source_ref)照旧全部写入,不做 source_ref 去重
+  const legacyRows = [
+    { symbol: "600519", type: "buy", date: "2026-05-01", shares: 100, price: 10 },
+    { symbol: "600519", type: "buy", date: "2026-05-01", shares: 100, price: 10 },
+  ];
+  const legacy = (await holdingsAct(ctx, { action: "import", rows: legacyRows, method: "average" }, sig, NOW)) as { imported: Imported };
+  assert.equal(legacy.imported.imported, 2);
+  assert.equal(legacy.imported.skipped_duplicates, 0);
+  assert.equal(ledgerList(ctx, "trade").trade!.length, 6);
+}));
+
+test("导入预览:接受所选成本法 method;跨分片 prior 前缀参与重放,第二片卖出不误报超过持有", withRoot(async (ctx) => {
+  const sell = { symbol: "000001", name: "合成甲", type: "sell", date: "2026-03-05", shares: 100, price: 12, fee: 5, ...brokerFields(40) };
+  const alone = (await holdingsAct(ctx, { action: "import_preview", rows: [sell], selected: [true] }, sig, NOW)) as PreviewResp;
+  assert.match(alone.preview[0]!.skip_reason ?? "", /卖出 100 股,超过当时持有的 0 股/);
+
+  const withPrior = (await holdingsAct(ctx, {
+    action: "import_preview", rows: [sell], selected: [true], method: "fifo", prior: ["000001|2026-03-04|b|100"],
+  }, sig, NOW)) as PreviewResp;
+  assert.equal(withPrior.preview[0]!.problem, null);
+  assert.equal(withPrior.preview[0]!.duplicate, null);
+  assert.equal(withPrior.preview[0]!.skip_reason, null, "前面分片买入计入后不再误报超过持有");
+
+  // 前端兼容槽:selected 传对象 { selected, method, prior }
+  const viaSlot = (await holdingsAct(ctx, {
+    action: "import_preview", rows: [sell],
+    selected: { selected: [true], method: "average", prior: ["000001|2026-03-04|b|100"] },
+  }, sig, NOW)) as PreviewResp;
+  assert.equal(viaSlot.preview[0]!.skip_reason, null);
+
+  // 前缀里只有别的代码不生效
+  const otherSymbol = (await holdingsAct(ctx, {
+    action: "import_preview", rows: [sell], selected: [true], prior: ["600123|2026-03-04|b|100"],
+  }, sig, NOW)) as PreviewResp;
+  assert.match(otherSymbol.preview[0]!.skip_reason ?? "", /超过当时持有的 0 股/);
+
+  // 成本法非法明确报参数错误
+  await assert.rejects(
+    holdingsAct(ctx, { action: "import_preview", rows: [sell], method: "bad" }, sig, NOW),
+    (e: unknown) => e instanceof ServiceError && /成本法只能/.test(e.message),
+  );
+  assert.equal(ledgerList(ctx, "trade").trade!.length, 0, "预览不写库");
+}));

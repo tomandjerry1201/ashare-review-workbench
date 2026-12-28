@@ -264,7 +264,9 @@ export interface Plugin {
   readonly seriesFor?: (dataRoot: string, endpoint: string) =>
     { observations: unknown[]; exists: boolean; unreadable: boolean; dropped: number };
   /** 垂类自己的**体检项**(可选):doctor 会把它们并进报告。原本 doctor 直接 import 垂类模块。 */
-  readonly doctorChecks?: (ctx: { dataRoot: string; repoRoot: string }) => { id: string; title: string; status: string; detail: string; fix?: string }[];
+  readonly doctorChecks?: (
+    ctx: { dataRoot: string; repoRoot: string },
+  ) => { id: string; title: string; status: string; detail: string; fix?: string }[] | Promise<{ id: string; title: string; status: string; detail: string; fix?: string }[]>;
   /**
    * 研究列表显示的主体名称从哪几份取数产物里找(按顺序,找到即停)。只用于列表展示,不当证据。
    * 不提供 = 列表不显示名称。原来这三份文件名写死在 Core 里(第四轮审计 A6)。
@@ -588,7 +590,10 @@ export interface PageContextDef {
    * 从取数信封解析。拿不到就返回 null —— **别编一个默认值**:
    * 编出来的业务日期会让整页显示错误的日子,而且看不出来。
    */
-  readonly resolve: (envelope: unknown, mode?: string) => { values: Record<string, unknown>; inject: Record<string, unknown> } | null;
+  readonly resolve: (
+    envelope: unknown,
+    mode?: string,
+  ) => { values: Record<string, unknown>; inject: Record<string, unknown> } | null | Promise<{ values: Record<string, unknown>; inject: Record<string, unknown> } | null>;
   /** 拿不到时给用户看的话 */
   readonly unavailable: string;
   /**

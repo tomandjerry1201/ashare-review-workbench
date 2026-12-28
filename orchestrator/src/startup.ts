@@ -27,15 +27,18 @@ export interface StartupArgs {
   rotateAccess: boolean;
   /** 用已经打包好的页面（desktop/dist，由 vite preview 提供），不起开发服务器、不重新打包。免安装包用它 */
   prebuilt: boolean;
+  /** 生产静态模式：由内置静态服务器托管 desktop/dist（不用 Vite dev / preview），适用于 systemd / nginx 反代部署 */
+  prodStatic: boolean;
   /** 用户指定的页面 / 本机 API 端口；null = 用默认（被占用或被系统保留时自动换），见 startup_ports.ts */
   port: number | null;
   apiPort: number | null;
 }
 
 const USAGE = [
-  "用法: scripts/start [--no-open] [--prebuilt] [--port <端口>] [--api-port <端口>] [--remote [--public-url <地址>] [--rotate-access]]",
+  "用法: scripts/start [--no-open] [--prebuilt] [--prod-static] [--port <端口>] [--api-port <端口>] [--remote [--public-url <地址>] [--rotate-access]]",
   "  --no-open          启动后不自动打开浏览器",
   "  --prebuilt         用已经打包好的页面（desktop/dist），不起开发服务器；远程模式下也不再重新打包",
+  "  --prod-static      生产静态模式：用内置静态服务托管 desktop/dist（不启动 Vite 开发服务器 / vite preview），适合 systemd 或反向代理部署；需先构建页面",
   `  --port <端口>       页面端口。默认 ${DEFAULT_UI_PORT}，被占用或被系统保留时自动换一个空闲的，打开的就是实际用的地址；`,
   "                     指定了就只用它，不能用直接报错。远程访问模式下页面端口不自动换",
   `  --api-port <端口>   本机 API 端口（默认 ${DEFAULT_API_PORT}，规则同上）。两个端口也可以用环境变量 VRA_UI_PORT / VRA_API_PORT 指定`,
@@ -48,7 +51,7 @@ const USAGE = [
 export function parseStartupArgs(args: readonly string[]): StartupArgs {
   const ports = takePortArgs(args);
   const out: StartupArgs = {
-    openBrowser: true, help: false, remote: false, publicUrl: null, rotateAccess: false, prebuilt: false, port: ports.ui, apiPort: ports.api,
+    openBrowser: true, help: false, remote: false, publicUrl: null, rotateAccess: false, prebuilt: false, prodStatic: false, port: ports.ui, apiPort: ports.api,
   };
   if (out.port !== null && out.port === out.apiPort) throw new Error(`--port 和 --api-port 不能相同（都是 ${out.port}）`);
   args = ports.rest;
@@ -60,13 +63,14 @@ export function parseStartupArgs(args: readonly string[]): StartupArgs {
     else if (arg === "--remote") out.remote = true;
     else if (arg === "--rotate-access") out.rotateAccess = true;
     else if (arg === "--prebuilt") out.prebuilt = true;
+    else if (arg === "--prod-static") out.prodStatic = true;
     else if (arg === "--public-url" || arg.startsWith("--public-url=")) {
       const value = arg === "--public-url" ? args[++i] : arg.slice("--public-url=".length);
       if (!value || value.startsWith("--")) throw new Error("--public-url 后面要跟地址，如 --public-url https://xxx.example.app");
       out.publicUrl = normalizePublicUrl(value);
     } else unknown.push(arg);
   }
-  if (unknown.length > 0) throw new Error(`未知参数:${unknown.join(", ")}（可用:--no-open、--prebuilt、--port、--api-port、--remote、--public-url、--rotate-access、--help）`);
+  if (unknown.length > 0) throw new Error(`未知参数:${unknown.join(", ")}（可用:--no-open、--prebuilt、--prod-static、--port、--api-port、--remote、--public-url、--rotate-access、--help）`);
   if (!out.remote && (out.publicUrl !== null || out.rotateAccess)) throw new Error("--public-url 和 --rotate-access 只能和 --remote 一起用");
   return out;
 }
@@ -207,14 +211,65 @@ function childFailure(label: string, child: ChildProcess, launchError: Error | n
   return null;
 }
 
-function stopChild(child: ChildProcess): void {
-  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+export interface StopChildOptions {
+  /** SIGTERM 后等待子进程退出的宽限(默认 VRA_CHILD_STOP_GRACE_MS / 8000ms),超时升级 SIGKILL */
+  graceMs?: number;
+  /** 测试注入:替代真实信号发送 */
+  signalChild?: (child: ChildProcess, signal: NodeJS.Signals) => void;
+}
+
+export const DEFAULT_CHILD_STOP_GRACE_MS = 8_000;
+
+export function childStopGraceMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.VRA_CHILD_STOP_GRACE_MS;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_CHILD_STOP_GRACE_MS;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_CHILD_STOP_GRACE_MS;
+  return Math.min(120_000, Math.max(50, Math.trunc(n)));
+}
+
+function defaultSignalChild(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
   try {
-    if (process.platform !== "win32") process.kill(-child.pid, "SIGTERM");
-    else child.kill("SIGTERM");
+    if (process.platform !== "win32") process.kill(-child.pid, signal);
+    else child.kill(signal);
   } catch {
-    try { child.kill("SIGTERM"); } catch { /* 已退出 */ }
+    try { child.kill(signal); } catch { /* 已退出 */ }
   }
+}
+
+/** 等待子进程退出;宽限内不退则升级 SIGKILL(启动器自身退出流程用,避免留下孤儿进程)。 */
+export function stopChild(child: ChildProcess, opts: StopChildOptions = {}): Promise<void> {
+  const alive = (): boolean => child.exitCode === null && child.signalCode === null;
+  if (!alive() || child.pid === undefined) return Promise.resolve();
+  const graceMs = Math.max(0, opts.graceMs ?? childStopGraceMs());
+  const signalChild = opts.signalChild ?? defaultSignalChild;
+  let graceTimer: NodeJS.Timeout | undefined;
+  let forceTimer: NodeJS.Timeout | undefined;
+  return new Promise<void>((resolve) => {
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      if (graceTimer) clearTimeout(graceTimer);
+      if (forceTimer) clearTimeout(forceTimer);
+      child.removeListener("exit", onExit);
+      child.removeListener("close", onExit);
+      resolve();
+    };
+    const onExit = (): void => finish();
+    child.once("exit", onExit);
+    child.once("close", onExit);
+    const escalate = (): void => {
+      if (!alive()) return finish();
+      try { signalChild(child, "SIGKILL"); } catch { /* ignore */ }
+      forceTimer = setTimeout(finish, 1_000);
+      forceTimer.unref?.();
+    };
+    try { signalChild(child, "SIGTERM"); } catch { /* ignore */ }
+    if (!alive()) return finish();
+    graceTimer = setTimeout(escalate, graceMs);
+  });
 }
 
 function openBrowser(url: string): void {
@@ -268,7 +323,9 @@ export function createShutdownMonitor(
   };
   const apiExit = (code: number | null, signal: NodeJS.Signals | null) => exited("本机 API", code, signal);
   const uiExit = (code: number | null, signal: NodeJS.Signals | null) => exited("浏览器界面", code, signal);
-  for (const [signal, handler] of signalHandlers) signalSource.once(signal, handler);
+  // 用 on 而不是 once:首个信号已触发退出流程后,后续重复信号仍由 finish 幂等忽略,
+  // 不能因为监听器被移除而落回默认语义把启动器当场杀掉。
+  for (const [signal, handler] of signalHandlers) signalSource.on(signal, handler);
   api.once("exit", apiExit);
   ui.once("exit", uiExit);
 
@@ -295,9 +352,9 @@ export async function runStartup(
     throw new Error(args.remote ? "远程访问模式目前只支持 macOS / Linux。" : "Windows 请运行 scripts\\start.cmd。");
   }
 
-  const missing = startupMissingFiles(repoRoot, env, args.prebuilt);
+  const missing = startupMissingFiles(repoRoot, env, args.prebuilt || args.prodStatic);
   if (missing.length > 0) {
-    throw new Error(`还没有完成安装（缺少:${missing.join("、")}）。请先运行 scripts/setup${args.prebuilt ? "；用 --prebuilt 还要先在 desktop 目录运行 npm run build" : ""}。`);
+    throw new Error(`还没有完成安装（缺少:${missing.join("、")}）。请先运行 scripts/setup${args.prebuilt || args.prodStatic ? "；用 --prebuilt / --prod-static 还要先在 desktop 目录运行 npm run build（生产部署要带 VRA_BASE_PATH）" : ""}。`);
   }
   // 局域网模式对外开放页面:必须先有单用户登录密码,没设置就拒绝启动,不能裸奔
   const lanAuth = !args.remote && env.VRA_LAN === "1" ? loadUserAuth(repoRoot, env) : null;
@@ -313,6 +370,7 @@ export async function runStartup(
   const access = args.remote ? ensureAccessToken(repoRoot, env, args.rotateAccess) : null;
   const desktopDir = path.join(repoRoot, "desktop");
   const viteBin = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
+  const staticUiServer = path.join(desktopDir, "static-server.ts");
   const { apiEnv, uiEnv } = startupChildEnvs(env, access, args.publicUrl, ports);
   if (access && !args.prebuilt) {
     console.log("[start] 远程访问模式：先打包页面（首次约半分钟）…");
@@ -323,12 +381,15 @@ export async function runStartup(
   const api = spawn(process.execPath, ["orchestrator/src/api.ts", "--port", String(ports.api), "--host", "127.0.0.1"], {
     cwd: repoRoot, env: apiEnv, detached, stdio: "inherit",
   });
-  // 绑定策略交给 Vite 配置：默认回环；VRA_LAN=1 开放开发界面；远程模式由 vite preview 对外。API 始终只绑回环。
-  // 打包好的页面（--prebuilt）本机模式也由 vite preview 提供，同样只听回环。
+  // 绑定策略：默认回环；VRA_LAN=1 开放界面；远程模式由页面服务对外。API 始终只绑回环。
+  // 生产静态模式（--prod-static）用内置静态服务托管 desktop/dist，不启动 Vite；
+  // 打包好的页面（--prebuilt）本机模式仍由 vite preview 提供，同样只听回环。
   const uiBase = `http://127.0.0.1:${ports.ui}${pageBase}`;
-  const ui = access || args.prebuilt
-    ? spawn(process.execPath, [viteBin, "preview"], { cwd: desktopDir, env: uiEnv, detached, stdio: "inherit" })
-    : spawn("npm", ["run", "dev", "--prefix", "desktop"], { cwd: repoRoot, env: uiEnv, detached, stdio: "inherit" });
+  const ui = args.prodStatic
+    ? spawn(process.execPath, [staticUiServer], { cwd: repoRoot, env: uiEnv, detached, stdio: "inherit" })
+    : access || args.prebuilt
+      ? spawn(process.execPath, [viteBin, "preview"], { cwd: desktopDir, env: uiEnv, detached, stdio: "inherit" })
+      : spawn("npm", ["run", "dev", "--prefix", "desktop"], { cwd: repoRoot, env: uiEnv, detached, stdio: "inherit" });
   let apiLaunchError: Error | null = null;
   let uiLaunchError: Error | null = null;
   api.once("error", (error) => { apiLaunchError = error; });
@@ -363,8 +424,7 @@ export async function runStartup(
     if (stopOutcome.kind === "child_exit") throw new Error(stopOutcome.message);
   } finally {
     shutdown.dispose();
-    stopChild(ui);
-    stopChild(api);
+    await Promise.all([stopChild(ui), stopChild(api)]);
   }
 }
 

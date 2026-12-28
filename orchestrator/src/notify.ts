@@ -25,6 +25,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { UI_PORT } from "./brand.ts";
 import { DbError, openDb, tx } from "./db.ts";
 import { ServiceError, type ServiceContext } from "./service.ts";
+import { logEvent, recordSchedulerRun } from "./observability.ts";
 
 // ---------------------------------------------------------------- 契约
 
@@ -627,16 +628,81 @@ const RETRY_AFTER_MS = 10 * 60_000;
 const MAX_ATTEMPTS = 3;
 const DEDUPE_MS = 24 * 3600_000;
 
+export interface NotifyTimeouts {
+  jobMs: number;
+  gateMs: number;
+  beatMs: number;
+  retryAfterMs: number;
+  maxAttempts: number;
+  /** 跨进程调度租约 TTL；默认由任务超时 × 2 + 门判定超时得出（以前固定为 11.5 分钟）。 */
+  leaseTtlMs: number;
+}
+
+const DEFAULT_NOTIFY_TIMEOUTS: NotifyTimeouts = {
+  jobMs: JOB_TIMEOUT_MS,
+  gateMs: GATE_TIMEOUT_MS,
+  beatMs: BEAT_TIMEOUT_MS,
+  retryAfterMs: RETRY_AFTER_MS,
+  maxAttempts: MAX_ATTEMPTS,
+  leaseTtlMs: JOB_TIMEOUT_MS * 2 + GATE_TIMEOUT_MS,
+};
+
+function resolveNotifyTimeouts(overrides?: Partial<NotifyTimeouts>): NotifyTimeouts {
+  const resolved = { ...DEFAULT_NOTIFY_TIMEOUTS, ...(overrides ?? {}) };
+  // 只覆盖了任务/门超时时，租约 TTL 自动跟随，避免测试或调用方改用短超时后租约仍是固定 11.5 分钟。
+  if (overrides?.leaseTtlMs === undefined && (overrides?.jobMs !== undefined || overrides?.gateMs !== undefined)) {
+    resolved.leaseTtlMs = resolved.jobMs * 2 + resolved.gateMs;
+  }
+  return resolved;
+}
+
 const running = new Set<string>();
 const ticking = new Set<string>();
 
-function withTimeout<T>(ms: number, fn: (signal: AbortSignal) => Promise<T>, what: string): Promise<T> {
+/**
+ * 超时后 abort 底层任务，并用 `onTimeout(settled)` 把「底层真正结束」的 Promise 交给调用方：
+ * 调用方据此保留 running 标记与调度租约，直到任务响应 abort 或自行结束，避免释放后重复执行。
+ * 底层 Promise 晚到的拒绝也会被接住，不会变成 unhandledRejection。
+ */
+function withTimeout<T>(
+  ms: number,
+  fn: (signal: AbortSignal) => Promise<T>,
+  what: string,
+  onTimeout?: (settled: Promise<void>) => void,
+): Promise<T> {
   const ac = new AbortController();
   let timer: NodeJS.Timeout | undefined;
-  return Promise.race([
-    fn(ac.signal),
-    new Promise<never>((_, reject) => { timer = setTimeout(() => { ac.abort(); reject(new Error(`${what}超时(${Math.round(ms / 1000)} 秒)`)); }, ms); }),
-  ]).finally(() => clearTimeout(timer));
+  let timedOut = false;
+  let work: Promise<T>;
+  try {
+    work = Promise.resolve(fn(ac.signal));
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  const settled = work.then(() => undefined, () => undefined);
+  return new Promise<T>((resolve, reject) => {
+    work.then(
+      (value) => {
+        if (timedOut) return;
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        if (timedOut) return;
+        if (timer) clearTimeout(timer);
+        reject(error);
+      },
+    );
+    timer = setTimeout(() => {
+      if (timedOut) return;
+      timedOut = true;
+      ac.abort();
+      onTimeout?.(settled);
+      reject(new Error(`${what}超时(${Math.round(ms / 1000)} 秒)`));
+    }, ms);
+  }).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 function checkResult(r: unknown): JobResult {
@@ -692,16 +758,31 @@ async function deliver(ctx: ServiceContext, job: ScheduledJobDef, messages: Noti
   return [...new Set(notes.filter(Boolean))].join(";");
 }
 
-async function runJob(ctx: ServiceContext, def: ScheduleDef, job: ScheduledJobDef, now: Date, manual: boolean, deps: Deps): Promise<JobState> {
+async function runJob(
+  ctx: ServiceContext,
+  def: ScheduleDef,
+  job: ScheduledJobDef,
+  now: Date,
+  manual: boolean,
+  deps: Deps,
+  opts: { timeouts?: NotifyTimeouts; track?: (settled: Promise<void>) => void } = {},
+): Promise<JobState> {
+  const timeouts = opts.timeouts ?? resolveNotifyTimeouts();
   const key = `${ctx.dataRoot}\0${job.id}`;
   if (running.has(key)) throw new ServiceError("notify_busy", `「${job.label}」正在运行,等它跑完再试`);
   running.add(key);
+  let keepRunning = false;
   const { day, hm } = localClock(now, def.timeZone);
   try {
     const prev = loadState(ctx.dataRoot).jobs[job.id] ?? {};
     await mutateState(ctx.dataRoot, (s) => { s.jobs[job.id] = { ...prev, status: "running", note: "正在运行" }; });
     try {
-      const r = checkResult(await withTimeout(JOB_TIMEOUT_MS, (signal) => job.run({ ctx, day, now, signal, state: prev.data, manual, at: jobAt(loadSettings(ctx.dataRoot), job) }), `「${job.label}」`));
+      const r = checkResult(await withTimeout(timeouts.jobMs, (signal) => job.run({ ctx, day, now, signal, state: prev.data, manual, at: jobAt(loadSettings(ctx.dataRoot), job) }), `「${job.label}」`, (settled) => {
+        // 超时只结束等待，不假装任务已经停下：running 与租约都要保留到底层 Promise 真正 settle。
+        keepRunning = true;
+        opts.track?.(settled);
+        void settled.then(() => { running.delete(key); });
+      }));
       const pushNote = await deliver(ctx, job, r.messages, now, hm, manual, deps);
       const note = [r.note ?? (r.messages.length ? `生成 ${r.messages.length} 条` : "没有要提醒的"), pushNote].filter(Boolean).join(";");
       const next: JobState = {
@@ -715,11 +796,11 @@ async function runJob(ctx: ServiceContext, def: ScheduleDef, job: ScheduledJobDe
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       const n = !manual && prev.attempt?.day === day ? prev.attempt.n + 1 : 1;
-      const giveUp = manual || n >= MAX_ATTEMPTS;
+      const giveUp = manual || n >= timeouts.maxAttempts;
       const next: JobState = {
         ...prev, last_run_at: now.toISOString(), status: "failed",
         note: manual ? `手动运行失败:${reason}` : giveUp ? `今天试了 ${n} 次都失败:${reason}` : `第 ${n} 次失败,10 分钟后重试:${reason}`,
-        ...(manual ? {} : giveUp ? { last_day: day, attempt: { day, n } } : { attempt: { day, n, retry_after: new Date(now.getTime() + RETRY_AFTER_MS).toISOString() } }),
+        ...(manual ? {} : giveUp ? { last_day: day, attempt: { day, n } } : { attempt: { day, n, retry_after: new Date(now.getTime() + timeouts.retryAfterMs).toISOString() } }),
       };
       const notice: InboxItem = { id: newId(), at: now.toISOString(), job: job.id, job_label: job.label, title: `「${job.label}」今天没跑成`, lines: [reason], read: false, kind: "notice" };
       if (!manual && giveUp) {
@@ -731,7 +812,7 @@ async function runJob(ctx: ServiceContext, def: ScheduleDef, job: ScheduledJobDe
       return next;
     }
   } finally {
-    running.delete(key);
+    if (!keepRunning) running.delete(key);
   }
 }
 
@@ -741,7 +822,14 @@ async function runJob(ctx: ServiceContext, def: ScheduleDef, job: ScheduledJobDe
  */
 const gateInflight = new Map<string, Promise<GateResult>>();
 
-function gateFor(ctx: ServiceContext, def: ScheduleDef, day: string, now: Date): Promise<GateResult> {
+function gateFor(
+  ctx: ServiceContext,
+  def: ScheduleDef,
+  day: string,
+  now: Date,
+  timeouts: NotifyTimeouts = resolveNotifyTimeouts(),
+  track?: (settled: Promise<void>) => void,
+): Promise<GateResult> {
   const cached = loadState(ctx.dataRoot).gate;
   if (cached && cached.day === day && (cached.status !== "unavailable" || now.getTime() - Date.parse(cached.checked_at) < GATE_RETRY_MS)) {
     return Promise.resolve({ status: cached.status, reason: cached.reason ?? "" } as GateResult);
@@ -752,7 +840,7 @@ function gateFor(ctx: ServiceContext, def: ScheduleDef, day: string, now: Date):
   const p = (async () => {
     let g: GateResult;
     try {
-      g = await withTimeout(GATE_TIMEOUT_MS, (signal) => def.gate({ ctx, day, now, signal }), "判断今天是否运行");
+      g = await withTimeout(timeouts.gateMs, (signal) => def.gate({ ctx, day, now, signal }), "判断今天是否运行", (settled) => track?.(settled));
       if (!isObj(g) || !["open", "closed", "unavailable"].includes(String(g.status))) g = { status: "unavailable", reason: "判断结果格式不对" };
     } catch (e) {
       g = { status: "unavailable", reason: e instanceof Error ? e.message : String(e) };
@@ -768,9 +856,13 @@ function gateFor(ctx: ServiceContext, def: ScheduleDef, day: string, now: Date):
  * 跨进程只让一个调度在跑(同一数据目录开了两个后台时,不推两遍)。
  * 每跑一个任务前 `touch` 一下:一拍里排了几个慢任务时,锁文件不会因为太久没动被另一个进程当成死锁清掉。
  */
-function tryLock(dataRoot: string, now: Date): { unlock: () => void; touch: () => void } | null {
+function tryLock(
+  dataRoot: string,
+  now: Date,
+  clock: () => Date = () => now,
+  ttlMs: number = resolveNotifyTimeouts().leaseTtlMs,
+): { unlock: () => void; touch: () => void } | null {
   const token = `${process.pid}:${newId()}`;
-  const ttlMs = JOB_TIMEOUT_MS * 2 + GATE_TIMEOUT_MS;
   const acquired = withNotifyWriteDb(dataRoot, (db) => {
     const row = db.prepare("SELECT owner, expires_at FROM leases WHERE name = ?").get(TICK_LEASE_NAME) as { owner?: unknown; expires_at?: unknown } | undefined;
     if (row) {
@@ -801,7 +893,7 @@ function tryLock(dataRoot: string, now: Date): { unlock: () => void; touch: () =
         withNotifyWriteDb(dataRoot, (db) => {
           if (!mine(db)) return;
           db.prepare("UPDATE leases SET expires_at = ? WHERE name = ? AND owner = ?").run(
-            new Date(Date.now() + ttlMs).toISOString(), TICK_LEASE_NAME, token,
+            new Date(clock().getTime() + ttlMs).toISOString(), TICK_LEASE_NAME, token,
           );
         });
       } catch { /* 已被清理 */ }
@@ -815,8 +907,12 @@ export interface TickReport { day: string; hm: string; due: string[]; gate?: Gat
  * 调度一拍:把到点且今天还没跑的任务跑掉。可测 —— 传入 now 和 def 即可,不碰真时钟;
  * 要模拟队列执行中时间往前走,传 clock(每个任务开始前读一次)。
  */
-export async function tick(ctx: ServiceContext, opts: { now?: Date; clock?: () => Date; def?: ScheduleDef | null; deps?: Deps } = {}): Promise<TickReport> {
+export async function tick(
+  ctx: ServiceContext,
+  opts: { now?: Date; clock?: () => Date; def?: ScheduleDef | null; deps?: Deps; timeouts?: Partial<NotifyTimeouts> } = {},
+): Promise<TickReport> {
   const def = opts.def === undefined ? currentSchedule() : opts.def;
+  const timeouts = resolveNotifyTimeouts(opts.timeouts);
   const clock = opts.clock ?? (() => opts.now ?? new Date());
   const now = opts.now ?? clock();
   const { day, hm } = localClock(now, def?.timeZone ?? "UTC");
@@ -825,12 +921,17 @@ export async function tick(ctx: ServiceContext, opts: { now?: Date; clock?: () =
   if (ticking.has(ctx.dataRoot)) return { ...report, skipped: "上一拍还没结束" };
   ticking.add(ctx.dataRoot);
   let lock: ReturnType<typeof tryLock> = null;
+  const abandoned = new Set<Promise<void>>();
+  const track = (settled: Promise<void>): void => {
+    abandoned.add(settled);
+    void settled.then(() => { abandoned.delete(settled); });
+  };
   try {
-    lock = tryLock(ctx.dataRoot, now);
+    lock = tryLock(ctx.dataRoot, now, clock, timeouts.leaseTtlMs);
     if (!lock) return { ...report, skipped: "另一个后台进程正在调度" };
     if (def.beat) {
       try {
-        const note = await withTimeout(BEAT_TIMEOUT_MS, (signal) => def.beat!({ ctx, day, hm, now, signal, gate: () => gateFor(ctx, def, day, now) }), "每拍钩子");
+        const note = await withTimeout(timeouts.beatMs, (signal) => def.beat!({ ctx, day, hm, now, signal, gate: () => gateFor(ctx, def, day, now, timeouts, track) }), "每拍钩子", (settled) => track(settled));
         if (note) report.beat = note;
       } catch (e) {
         report.beat = `出错:${e instanceof Error ? e.message : String(e)}`;
@@ -847,7 +948,7 @@ export async function tick(ctx: ServiceContext, opts: { now?: Date; clock?: () =
     });
     report.due = due.map((j) => j.id);
     if (!due.length) return report;
-    const gate = await gateFor(ctx, def, day, now);
+    const gate = await gateFor(ctx, def, day, now, timeouts, track);
     report.gate = gate;
     if (gate.status === "unavailable") {
       await mutateStateAndInbox(ctx.dataRoot, (s) => {
@@ -879,33 +980,98 @@ export async function tick(ctx: ServiceContext, opts: { now?: Date; clock?: () =
         break;
       }
       if (jobAt(settings, j) > c.hm) { report.ran.push({ id: j.id, status: "deferred", note: "时钟往回调了,还没到点" }); continue; }
-      const st = await runJob(ctx, def, j, at, false, opts.deps ?? {}).catch((e): JobState => ({ status: "failed", note: e instanceof Error ? e.message : String(e) }));
+      const st = await runJob(ctx, def, j, at, false, opts.deps ?? {}, { timeouts, track }).catch((e): JobState => ({ status: "failed", note: e instanceof Error ? e.message : String(e) }));
       report.ran.push({ id: j.id, status: st.status ?? "ok", ...(st.note ? { note: st.note } : {}) });
     }
     return report;
   } finally {
-    lock?.unlock();
-    ticking.delete(ctx.dataRoot);
+    const pending = [...abandoned];
+    if (pending.length) {
+      // 超时只是让本拍先返回；底层任务若还没响应 abort，保留 ticking 与跨进程租约直到它真正结束，
+      // 避免下一拍/另一个进程重复执行。先把租约续满一个 TTL；底层若永远不结束，TTL 仍是最终兜底。
+      lock?.touch();
+      void Promise.allSettled(pending).then(() => {
+        lock?.unlock();
+        ticking.delete(ctx.dataRoot);
+      });
+    } else {
+      lock?.unlock();
+      ticking.delete(ctx.dataRoot);
+    }
   }
 }
 
 let schedulerTimer: NodeJS.Timeout | null = null;
+let schedulerLastTickAt: string | null = null;
+let schedulerLastTickOk: boolean | null = null;
+let schedulerLastTickError: string | null = null;
+let schedulerActiveTick: Promise<void> | null = null;
 
-/** 后台每分钟一拍。只在 API 入口(main)启动;`VRA_SCHEDULER=off` 关闭 */
-export function startScheduler(ctx: ServiceContext, opts: { intervalMs?: number; log?: (line: string) => void } = {}): () => void {
-  if (schedulerTimer) return () => undefined;
+export interface SchedulerStatus {
+  running: boolean;
+  last_tick_at: string | null;
+  last_tick_ok: boolean | null;
+  last_tick_error: string | null;
+}
+
+/** 调度器运行状态(供 /health/ready 使用;不返回任务正文或凭据)。 */
+export function schedulerStatus(): SchedulerStatus {
+  return {
+    running: schedulerTimer !== null,
+    last_tick_at: schedulerLastTickAt,
+    last_tick_ok: schedulerLastTickOk,
+    last_tick_error: schedulerLastTickError ? scrubSecrets(schedulerLastTickError).slice(0, 200) : null,
+  };
+}
+
+/** 后台每分钟一拍。只在 API 入口(main)启动;`VRA_SCHEDULER=off` 关闭。返回退出时等待在跑一拍收口的 disposer。 */
+export function startScheduler(ctx: ServiceContext, opts: { intervalMs?: number; log?: (line: string) => void } = {}): () => Promise<void> {
+  if (schedulerTimer) return async () => undefined;
   const log = opts.log ?? ((line: string) => console.error(line));
   const beat = () => {
-    tick(ctx).then((r) => {
+    const startedAt = Date.now();
+    let p: Promise<void>;
+    p = tick(ctx).then((r) => {
+      const failed = r.ran.some((x) => x.status === "failed");
+      schedulerLastTickAt = new Date().toISOString();
+      schedulerLastTickOk = !failed;
+      schedulerLastTickError = failed
+        ? r.ran.filter((x) => x.status === "failed").map((x) => `${x.id}:${x.note ?? ""}`).join("; ").slice(0, 200)
+        : null;
+      const durationMs = Date.now() - startedAt;
+      recordSchedulerRun(!failed, durationMs);
+      logEvent(failed ? "warn" : "info", "scheduler_tick", {
+        ok: !failed, ran: r.ran.length, due: r.due.length, duration_ms: durationMs,
+      });
       if (r.ran.length) log(`[notify] ${r.day} ${r.hm} ${r.ran.map((x) => `${x.id}=${x.status}`).join(" ")}`);
       if (r.beat) log(`[notify] ${r.day} ${r.hm} ${scrubSecrets(r.beat)}`);
-    }).catch((e) => log(`[notify] 调度出错:${scrubSecrets(e instanceof Error ? e.message : String(e))}`));
+    }).catch((e) => {
+      const message = e instanceof Error ? e.message : String(e);
+      schedulerLastTickAt = new Date().toISOString();
+      schedulerLastTickOk = false;
+      schedulerLastTickError = message;
+      const durationMs = Date.now() - startedAt;
+      recordSchedulerRun(false, durationMs);
+      logEvent("error", "scheduler_tick_failed", {
+        duration_ms: durationMs, error: scrubSecrets(message).slice(0, 200),
+      });
+      log(`[notify] 调度出错:${scrubSecrets(message)}`);
+    }).finally(() => {
+      if (schedulerActiveTick === p) schedulerActiveTick = null;
+    });
+    schedulerActiveTick = p;
   };
   const first = setTimeout(beat, 5_000);
   schedulerTimer = setInterval(beat, opts.intervalMs ?? 60_000);
   first.unref();
   schedulerTimer.unref();
-  return () => { clearTimeout(first); if (schedulerTimer) clearInterval(schedulerTimer); schedulerTimer = null; };
+  return async () => {
+    clearTimeout(first);
+    if (schedulerTimer) clearInterval(schedulerTimer);
+    schedulerTimer = null;
+    const active = schedulerActiveTick;
+    if (active) await active.catch(() => undefined);
+  };
 }
 
 // ---------------------------------------------------------------- 接口
@@ -954,9 +1120,15 @@ const onlyKeys = (b: Record<string, unknown>, keys: string[]) => {
 };
 
 /** 所有写操作的单一入口(POST /notify/<action>) */
-export async function notifyAction(ctx: ServiceContext, action: string, body: unknown, opts: { def?: ScheduleDef | null; deps?: Deps; now?: Date } = {}): Promise<unknown> {
+export async function notifyAction(
+  ctx: ServiceContext,
+  action: string,
+  body: unknown,
+  opts: { def?: ScheduleDef | null; deps?: Deps; now?: Date; timeouts?: Partial<NotifyTimeouts> } = {},
+): Promise<unknown> {
   const def = opts.def === undefined ? currentSchedule() : opts.def;
   const deps = opts.deps ?? {};
+  const timeouts = resolveNotifyTimeouts(opts.timeouts);
   const b = isObj(body) ? body : bad("请求体必须是对象");
   switch (action) {
     case "settings": {
@@ -1051,7 +1223,7 @@ export async function notifyAction(ctx: ServiceContext, action: string, body: un
       onlyKeys(b, ["id"]);
       const job = def?.jobs.find((j) => j.id === b.id);
       if (!job) throw new ServiceError("not_found", "没有这个任务");
-      await runJob(ctx, def!, job, opts.now ?? new Date(), true, deps);
+      await runJob(ctx, def!, job, opts.now ?? new Date(), true, deps, { timeouts });
       return notifyOverview(ctx, { def });
     }
     case "inbox/read": {

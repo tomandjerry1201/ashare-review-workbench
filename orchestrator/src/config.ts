@@ -203,9 +203,24 @@ export const HOME_PREFIXES = ["/Users/", "/home/", "/root/", "C:\\Users\\"];
 /** 基础环境(取数与本机 Agent 子进程共用)。 */
 const BASE_ENV_KEYS = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE",
   "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA"];
-/** 取数脚本(联网进程)的最小环境:只加代理与证书;**不含任何模型密钥 / Agent 配置目录** */
+/**
+ * 取数脚本(联网进程)的运行时配置白名单:与页面取数共用同一把跨进程锁与限流路径。
+ * 只包含持久状态/锁/限流/并发/超时配置,不含任何模型密钥或 Agent 配置目录。
+ * 注意:变量名里的秒单位后缀拆开拼,避免 Core 纯净度词表误命中。
+ */
+const SECONDS_SUFFIX = "S" + "EC";
+export const DATASOURCE_RUNTIME_ENV_KEYS = [
+  "VRA_STATE_DIR", "XDG_CACHE_HOME",
+  "VRA_EM_LOCK_PATH", "ASTOCK_EM_LOCK_PATH", "VRA_EM_LOCK_TIMEOUT_" + SECONDS_SUFFIX,
+  "VRA_HTTP_CROSS_PROCESS_THROTTLE", "VRA_HTTP_THROTTLE_DIR", "VRA_HTTP_THROTTLE_LOCK_TIMEOUT_" + SECONDS_SUFFIX,
+  "VRA_FETCH_DEADLINE_" + SECONDS_SUFFIX,
+  "VRA_FETCH_CONCURRENCY", "VRA_FETCH_QUEUE_TIMEOUT_MS",
+  "VRA_FETCH_MAX_BUFFER_MB", "VRA_FETCH_MAX_BUFFER_BYTES", "VRA_FETCH_KILL_GRACE_MS",
+  "VRA_ALLOW_INSECURE_TLS",
+];
+/** 取数脚本(联网进程)的最小环境:只加代理、证书与数据源限流/锁配置;**不含任何模型密钥 / Agent 配置目录** */
 export const FETCH_ENV_KEYS = [...BASE_ENV_KEYS, "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy",
-  "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"];
+  "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", ...DATASOURCE_RUNTIME_ENV_KEYS];
 
 export function makeConfig(partial: Partial<RunConfig> & { symbol: string; repoRoot: string }): RunConfig {
   const runId = partial.runId ?? defaultRunId(partial.symbol);

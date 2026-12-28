@@ -72,7 +72,7 @@ export interface ImportPreviewRow {
 }
 /** 导入预览:逐行结果 + 已记的流水里会因为这批新流水变成算不了的(写进去之前能算、写进去以后不能算) */
 export interface ImportPreview { rows: ImportPreviewRow[]; existing_issues: { id: string; symbol: string; date: string; type: string; why: string }[] }
-export interface ImportResult { backup: string; imported: number; ids: string[] }
+export interface ImportResult { backup: string; imported: number; ids: string[]; skipped_duplicates: number }
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -338,8 +338,65 @@ function sameTradeKey(t: Trade): string {
 const importTrade = (rec: Record<string, unknown>, i: number): Trade =>
   tradeOf({ ...rec, id: `import:${i}`, kind: "trade", created_at: `~${String(i).padStart(5, "0")}`, updated_at: "" } as LedgerRecord);
 
-export function previewImport(ctx: ServiceContext, rawRows: unknown, rawSelected?: unknown): ImportPreview {
+/**
+ * 跨分片预览的已选前缀:界面把前面分片已勾选的记录压成 `代码|日期|b/s|股数` 一起发来,
+ * 这里还原成只影响股数重放的占位流水(价格/费用给占位值,只用来判断「卖出超过持有」)。
+ * 也兼容直接传完整记录对象(测试/调试用)。
+ */
+function priorTradesOf(raw: unknown): Trade[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new ServiceError("bad_request", "跨分片前缀 prior 要是数组");
+  const out: Trade[] = [];
+  raw.forEach((item, i) => {
+    const id = `0prior:${String(i).padStart(5, "0")}`;
+    const created_at = `~${String(i).padStart(5, "0")}`;
+    if (typeof item === "string") {
+      const parts = item.split("|");
+      if (parts.length < 4) throw new ServiceError("bad_request", `跨分片前缀第 ${i + 1} 项格式不对`);
+      const [symbol = "", date = "", kind = "", qtyRaw = ""] = parts;
+      const type = kind === "b" ? "buy" : kind === "s" ? "sell" : kind === "o" ? "opening" : kind === "p" ? "split" : "";
+      const qty = Number(qtyRaw);
+      if (!type || !Number.isFinite(qty) || qty <= 0) throw new ServiceError("bad_request", `跨分片前缀第 ${i + 1} 项格式不对`);
+      out.push({
+        id, symbol, name: "", account: "", type, date,
+        shares: type === "split" ? null : qty,
+        price: type === "split" ? null : 1,
+        fee: 0, amount: null, ratio: type === "split" ? qty : null,
+        note: "", migrated_from: "", created_at,
+      });
+      return;
+    }
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new ServiceError("bad_request", `跨分片前缀第 ${i + 1} 项不是流水`);
+    const t = tradeOf({ ...(item as Record<string, unknown>), id, kind: "trade", created_at, updated_at: "" } as LedgerRecord);
+    // 占位流水只差股数/比例的校验:价格缺了会触发 tradeProblem,补 1 不漏掉它的股数变化
+    if ((t.type === "buy" || t.type === "sell" || t.type === "opening") && (t.price === null || t.price <= 0)) t.price = 1;
+    if (t.type === "buy" || t.type === "sell") t.shares = t.shares === null ? 0 : Math.abs(t.shares);
+    out.push(t);
+  });
+  return out;
+}
+
+function previewArgs(rawSelected: unknown, rawMethod: unknown, rawPrior: unknown): { selected: unknown; method: unknown; prior: unknown } {
+  if (rawSelected && typeof rawSelected === "object" && !Array.isArray(rawSelected)) {
+    const o = rawSelected as Record<string, unknown>;
+    if ("selected" in o || "method" in o || "prior" in o) {
+      return {
+        selected: "selected" in o ? o.selected : undefined,
+        method: rawMethod ?? o.method,
+        prior: rawPrior ?? o.prior,
+      };
+    }
+  }
+  return { selected: rawSelected, method: rawMethod, prior: rawPrior };
+}
+
+export function previewImport(
+  ctx: ServiceContext, rawRows: unknown, rawSelected?: unknown, rawMethod?: unknown, rawPrior?: unknown,
+): ImportPreview {
   const rows = importRows(rawRows);
+  const { selected: selRaw, method: methodRaw, prior } = previewArgs(rawSelected, rawMethod, rawPrior);
+  const method = methodOf(methodRaw);
+  const priorTrades = priorTradesOf(prior);
   const snap = ledgerSnapshot(ctx);
   const bad = new Set((snap.issues.trade ?? []).map((i) => i.id));
   const existing = (snap.records.trade ?? []).map(tradeOf);
@@ -377,16 +434,17 @@ export function previewImport(ctx: ServiceContext, rawRows: unknown, rawSelected
     };
   });
   // 勾选哪些由界面决定;没给就按默认:数据对、且不和已记的重复
-  const sel = Array.isArray(rawSelected) && rawSelected.length === rows.length
-    ? rawSelected.map((v) => v === true)
+  const sel = Array.isArray(selRaw) && selRaw.length === rows.length
+    ? selRaw.map((v) => v === true)
     : out.map((r) => r.problem === null && r.duplicate !== "existing");
   const chosen = trades.filter((_, i) => sel[i] && out[i]!.problem === null);
   const usable = existing.filter((t) => !bad.has(t.id));
-  const replay = replayTrades([...usable, ...chosen], "average");
+  const replay = replayTrades([...usable, ...priorTrades, ...chosen], method);
   const why = new Map(replay.issues.map((x) => [x.id, x.why]));
   trades.forEach((t, i) => { if (sel[i] && out[i]!.problem === null) out[i]!.skip_reason = why.get(t.id) ?? null; });
   // 已记的流水:写进去之前能算、写进去以后不能算的,单独列出来(本来就算不了的不重复说)
-  const already = new Set(replayTrades(usable, "average").issues.map((x) => x.id));
+  const baseline = replayTrades([...usable, ...priorTrades], method);
+  const already = new Set(baseline.issues.map((x) => x.id));
   const existingIds = new Set(usable.map((t) => t.id));
   const existing_issues = replay.issues.filter((x) => existingIds.has(x.id) && !already.has(x.id));
   return { rows: out, existing_issues };
@@ -399,9 +457,26 @@ export function importTrades(ctx: ServiceContext, rawRows: unknown, now = new Da
   if (problems.length) {
     throw new ServiceError("bad_request", `有 ${problems.length} 条数据不对,这次一条都没写:${problems.slice(0, 5).join(";")}${problems.length > 5 ? " …" : ""}`);
   }
-  const dir = backup(ctx, now, `从表格导入 ${rows.length} 笔交易流水`, IMPORT_BACKUP_PREFIX);
-  const added = ledgerInsertMany(ctx, { kind: "trade", records: rows });
-  return { backup: dir, imported: added.length, ids: added.map((r) => r.id) };
+  // 服务端 source_ref 幂等保护:同一条来源指纹已在台账里(或同批重复出现)时跳过,不重复写。
+  // 没有 source_ref 的旧 CSV / 手动导入行为完全不变。
+  const existingRefs = new Set<string>();
+  for (const rec of ledgerList(ctx, "trade").trade ?? []) {
+    const ref = str(rec.source_ref);
+    if (ref) existingRefs.add(ref);
+  }
+  const seenNew = new Set<string>();
+  const toWrite: Record<string, unknown>[] = [];
+  let skippedDuplicates = 0;
+  for (const rec of rows) {
+    const ref = str(rec.source_ref);
+    if (ref && (existingRefs.has(ref) || seenNew.has(ref))) { skippedDuplicates++; continue; }
+    if (ref) seenNew.add(ref);
+    toWrite.push(rec);
+  }
+  if (!toWrite.length) return { backup: "", imported: 0, ids: [], skipped_duplicates: skippedDuplicates };
+  const dir = backup(ctx, now, `从表格导入 ${toWrite.length} 笔交易流水`, IMPORT_BACKUP_PREFIX);
+  const added = ledgerInsertMany(ctx, { kind: "trade", records: toWrite });
+  return { backup: dir, imported: added.length, ids: added.map((r) => r.id), skipped_duplicates: skippedDuplicates };
 }
 
 /** 旧持有记录的三个动作:migrate / adopt / discard */
@@ -418,7 +493,7 @@ export async function legacyAct(ctx: ServiceContext, body: Record<string, unknow
 /** `POST /view/holdings` 的入口:导入两个动作在这里,其余交给 legacyAct */
 export async function holdingsAct(ctx: ServiceContext, body: Record<string, unknown>, signal?: AbortSignal, now = new Date()): Promise<unknown> {
   if (body.action === "import_preview") {
-    const p = previewImport(ctx, body.rows, body.selected);
+    const p = previewImport(ctx, body.rows, body.selected, body.method, body.prior);
     return { preview: p.rows, existing_issues: p.existing_issues };
   }
   if (body.action === "import") {

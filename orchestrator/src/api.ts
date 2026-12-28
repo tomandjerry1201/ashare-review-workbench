@@ -9,9 +9,10 @@
  *      Cookie 只对白名单只读 GET 有效(COOKIE_GET_ROUTES:/ui、/ui/runs/:id、/runs、/runs/:id/viewer|report|status);其余 GET 与所有 POST 只认 Bearer(防 CSRF);所有响应带 SECURITY_HEADERS。
  */
 import fs from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { productVersion } from "./version.ts";
 import http from "node:http";
-import { cancelResearch, confirmChatResearch } from "./service.ts";
+import { abortAllInFlightFetches, cancelResearch, confirmChatResearch, inFlightFetchCount } from "./service.ts";
 import path from "node:path";
 
 import crypto from "node:crypto";
@@ -22,24 +23,114 @@ import { savedCredential } from "./saved_credentials.ts";
 import { NOFOLLOW_FLAG, restrictPrivateFile } from "./fsutil.ts";
 import { resumeUnifiedTask, runUnifiedTask } from "./task_service.ts";
 import { deepTargetResolverFor } from "./deep_target_registry.ts";
-import { notifyAction, notifyOverview, startScheduler } from "./notify.ts";
+import { notifyAction, notifyOverview, schedulerStatus, startScheduler } from "./notify.ts";
 import { runView, runViewAction } from "./views.ts";
+import { abortAllFetchProcesses, activeFetchProcessCount, queuedFetchProcessCount, waitForFetchProcesses } from "./fetch_process.ts";
+import { closeAllDbs } from "./db.ts";
+import { logEvent, recordFetchProcessAborted, recordHttpRequest, redactQuery, renderMetrics, resolveRequestId, safeLogPath, slowRequestThresholdMs } from "./observability.ts";
+import { collectReadiness, type HistoryReadiness } from "./readiness.ts";
+import { createGracefulShutdown, getShutdownHook, shutdownGraceMs } from "./shutdown.ts";
 
 
 // **composition root**:插件在入口注册,Core 模块一律不 import 它
 // (Core 消费者靠副作用 import 硬接某个包,换垂类时靠入口 import 恢复不了 —— ESM 会缓存)。
 import "./finance/register_tasks.ts";
 import { VIEWER_CSP } from "./viewer.ts";
-import { loadSavedAgentPaths } from "./local_agent_runtime.ts";
+import { cleanupLocalAgentsOnShutdown, loadSavedAgentPaths, setParentShutdownDelegate } from "./local_agent_runtime.ts";
 import { updateAction, updateStatus } from "./update_check.ts";
 import { API_COOKIE, API_PORT, PRODUCT_NAME } from "./brand.ts";
 const MAX_BODY = 256 * 1024;
+/** 读取请求体的总时限（毫秒，含慢连接逐字节拖拽）；可用 VRA_BODY_TIMEOUT_MS 覆盖。 */
+export const DEFAULT_BODY_TIMEOUT_MS = 30_000;
+/** 整个 HTTP 请求接收时限（毫秒）；可用 VRA_REQUEST_TIMEOUT_MS 覆盖。 */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+/** 大请求体上传（/import、/reports）允许同时在处理的请求数；可用 VRA_MAX_CONCURRENT_UPLOADS 覆盖。 */
+export const DEFAULT_MAX_CONCURRENT_UPLOADS = 1;
+/** 响应分块发送阈值：超过后按块写入并在背压时等待 drain，避免整份响应再复制一份 Buffer。 */
+const SEND_CHUNK_BYTES = 64 * 1024;
+const SEND_CHUNK_CHARS = 32 * 1024;
 
-function send(res: http.ServerResponse, code: number, body: unknown, type = "application/json; charset=utf-8", htmlCsp = HTML_CSP): void {
-  const data = typeof body === "string" ? body : JSON.stringify(body);
+function readEnvInt(env: NodeJS.ProcessEnv, key: string, fallback: number, min: number, max: number): number {
+  const raw = env[key];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+const RESPONSE_ERROR_CODE = Symbol("vra.responseErrorCode");
+const RETRYABLE_SERVICE_CODES = new Set([
+  "spawn_failed", "bad_envelope", "cancelled", "run_in_progress", "timeout", "circuit_open",
+  "history_locked", "history_maintenance", "history_unavailable", "history_timeout",
+  "notify_busy", "chat_busy", "chat_capacity", "agent_busy",
+]);
+
+export function isRetryableServiceErrorCode(code: string): boolean {
+  return RETRYABLE_SERVICE_CODES.has(code);
+}
+
+function waitForResponseDrain(res: http.ServerResponse): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      res.removeListener("drain", finish);
+      res.removeListener("close", finish);
+      res.removeListener("error", finish);
+      resolve();
+    };
+    res.once("drain", finish);
+    res.once("close", finish);
+    res.once("error", finish);
+  });
+}
+
+async function streamResponseBody(res: http.ServerResponse, data: string): Promise<void> {
+  try {
+    let offset = 0;
+    while (offset < data.length) {
+      if (res.destroyed || res.writableEnded) return;
+      const next = Math.min(data.length, offset + SEND_CHUNK_CHARS);
+      const ok = res.write(data.slice(offset, next));
+      offset = next;
+      if (!ok) await waitForResponseDrain(res);
+    }
+    if (!res.destroyed && !res.writableEnded) res.end();
+  } catch {
+    try { res.destroy(); } catch { /* ignore */ }
+  }
+}
+
+function send(
+  res: http.ServerResponse,
+  code: number,
+  body: unknown,
+  type = "application/json; charset=utf-8",
+  htmlCsp = HTML_CSP,
+): void | Promise<void> {
+  if (res.destroyed || res.writableEnded) return;
+  if (code >= 400 && body && typeof body === "object" && !Array.isArray(body)) {
+    const err = (body as { error?: unknown }).error;
+    if (typeof err === "string" && err.length > 0 && err.length <= 64) {
+      (res as http.ServerResponse & { [RESPONSE_ERROR_CODE]?: string })[RESPONSE_ERROR_CODE] = err;
+    }
+  }
+  const data = typeof body === "string" ? body : (JSON.stringify(body) ?? "");
+  const length = Buffer.byteLength(data);
   const csp = type.startsWith("text/html") ? { "Content-Security-Policy": htmlCsp } : {};
-  res.writeHead(code, { "Content-Type": type, "Content-Length": Buffer.byteLength(data), ...SECURITY_HEADERS, ...csp });
-  res.end(data);
+  res.writeHead(code, { "Content-Type": type, "Content-Length": length, ...SECURITY_HEADERS, ...csp });
+  // 小响应一次写完；大响应分块写并尊重背压，避免 JSON 字符串之外再整份复制成 Buffer。
+  if (length <= SEND_CHUNK_BYTES) {
+    res.end(data);
+    return;
+  }
+  return streamResponseBody(res, data);
 }
 
 function sendFile(res: http.ServerResponse, file: string, name: string, type: string): void {
@@ -71,8 +162,27 @@ function reportMime(ext: string): string {
   return "text/plain; charset=utf-8";
 }
 
-/** 所有响应统一带:不缓存、不发 Referer(登录 URL 含 token)、禁止 MIME 嗅探 */
-const SECURITY_HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" } as const;
+/**
+ * 所有响应统一带:不缓存、不发 Referer(登录 URL 含 token)、禁止 MIME 嗅探、禁止被嵌入、
+ * 最小化浏览器权限。与 `desktop/security-headers.ts` 的基线保持一致(API 是 Core,不 import desktop)。
+ */
+const SECURITY_HEADERS = {
+  "Cache-Control": "no-store",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), accelerometer=()",
+} as const;
+const HSTS_HEADER = "max-age=31536000; includeSubDomains";
+
+/** 只有经 HTTPS 代理(X-Forwarded-Proto: https 等)或显式开启 VRA_HSTS=1 才发 HSTS;本机明文 HTTP 不发 */
+function apiRequestIsHttps(req: http.IncomingMessage): boolean {
+  const proto = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]?.trim().toLowerCase();
+  if (proto === "https") return true;
+  if (/(?:^|[;,\s])proto="?https"?(?:[;,\s]|$)/i.test(String(req.headers.forwarded ?? ""))) return true;
+  if (String(req.headers["x-forwarded-ssl"] ?? "").toLowerCase() === "on") return true;
+  return String(process.env.VRA_HSTS ?? "").trim() === "1";
+}
 
 /**
  * HTML 响应额外的 CSP。
@@ -80,7 +190,7 @@ const SECURITY_HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-r
  *    一旦里面混进 `<script>`,脚本就在"已认证的源"里跑 —— 可以用 cookie 拉别的运行报告再发出去。
  *    普通 HTML 禁止脚本；viewer 路由另用源码内固定脚本的哈希白名单，仍保持隔离源与禁止联网。
  */
-const HTML_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; sandbox";
+const HTML_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox";
 
 /**
  * /ui 与 /ui/runs/:id 是本服务自己拼的页面(运行 ID、报告正文都先转义),不带脚本,只靠普通链接互相跳转。
@@ -88,44 +198,132 @@ const HTML_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; 
  * (Sec-Fetch-Site: cross-site 被拒成 403;SameSite=Strict 的 cookie 也不带,成 401)(#27)。
  * 这两页加 allow-same-origin 让同源链接照常带 cookie;仍不许脚本(没有 allow-scripts、没有 script-src)、表单和外部资源。
  */
-const UI_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; sandbox allow-same-origin";
+const UI_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-same-origin";
 
 /** Cookie 只对这些只读 GET 路由有效(白名单,而不是"任何 GET");其余路由只认 Bearer */
 export const COOKIE_GET_ROUTES: readonly RegExp[] = [/^\/ui$/, /^\/ui\/runs\/[^/]+$/, /^\/runs$/, /^\/runs\/[^/]+\/(viewer|report|status)$/];
 
-/** `max` 只对明确需要大体积的路由放宽(导入要带 base64 文件);其余一律用默认 256KB */
-function readBody(req: http.IncomingMessage, max = MAX_BODY): Promise<Record<string, unknown>> {
+/**
+ * 读取 JSON 请求体；`max` 只对明确需要大体积的路由放宽(导入要带 base64 文件);其余一律用默认 256KB。
+ *
+ * 安全边界：
+ * - 按**字节**计上限（`chunk.length`），不是按字符数；UTF-8 解码用 `StringDecoder` 避免 chunk 边界切坏字符，
+ *   也避免先攒 Buffer 再 `Buffer.concat` 造成整份复制。
+ * - 整个请求体有总时限（默认 30s，`VRA_BODY_TIMEOUT_MS` / 服务端选项可配），慢连接不会无限占住处理槽。
+ * - 超限/超时后立刻停止接收并暂停流；由响应侧带 `Connection: close`、写完响应后销毁请求（见 closeConnectionAfterResponse）。
+ */
+function readBodyImpl(
+  req: http.IncomingMessage,
+  max = MAX_BODY,
+  timeoutMs = DEFAULT_BODY_TIMEOUT_MS,
+): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
-    // 🔴 按**字节**计,不按字符计。原来 `buf += c` 先把 chunk 解码成字符串,再拿 `buf.length`
-    //    (UTF-16 码元数)跟字节上限比 —— 一个中文字 3 字节只算 1,256KB 的上限实际能塞进约 768KB。
-    //    顺带:攒 Buffer 也避免了在 chunk 边界上把多字节字符切成两半。
-    const chunks: Buffer[] = [];
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
     let bytes = 0;
-    let over = false;
-    req.on("data", (c: Buffer) => {
-      if (over) return; // 已经判超限了:继续把数据读完丢掉,别再累计也别再攒
-      bytes += c.length;
+    let text = "";
+    const decoder = new StringDecoder("utf8");
+
+    const cleanup = (): void => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      req.removeListener("data", onData);
+      req.removeListener("end", onEnd);
+      req.removeListener("aborted", onAborted);
+      req.removeListener("close", onClose);
+    };
+    const finishError = (error: unknown, pause = false): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      text = "";
+      if (pause) {
+        try { req.pause(); } catch { /* ignore */ }
+      }
+      reject(error);
+    };
+    const finishOk = (value: Record<string, unknown>): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      text = "";
+      resolve(value);
+    };
+    const onData = (chunk: Buffer): void => {
+      if (settled) return;
+      bytes += chunk.length;
       if (bytes > max) {
-        // 超限之后:**继续读、但一律丢掉**。
-        // 🔴 两条更"干脆"的做法都试过,都是错的:
-        //    ① `req.destroy()` —— 掐断连接,客户端拿到 EPIPE / "network error",
-        //       看不到那句"请求体过大",只会以为网断了;
-        //    ② `req.pause()` —— 不读了但也不收,客户端卡在上传上、连接被长期占住;
-        //       想在响应 flush 之后再 destroy socket 也不行:客户端还在写,照样 EPIPE。
-        //    ⇒ 只有边读边丢才能同时做到:内存有界(丢掉不攒)、客户端写得完、
-        //      写完就能读到我们回的 413。这也是通用 HTTP 服务器的常规做法。
-        if (!over) {
-          over = true;
-          chunks.length = 0;
-          reject(new ServiceError("body_too_large", "请求体过大"));
-        }
+        finishError(new ServiceError("body_too_large", "请求体过大"), true);
         return;
       }
-      chunks.push(c);
-    });
-    req.on("end", () => { const buf = Buffer.concat(chunks).toString("utf8"); if (!buf.trim()) return resolve({}); try { const v = JSON.parse(buf); resolve(v && typeof v === "object" && !Array.isArray(v) ? v : {}); } catch { reject(new ServiceError("bad_json", "请求体不是合法 JSON")); } });
-    req.on("error", reject);
+      text += decoder.write(chunk);
+    };
+    const onEnd = (): void => {
+      if (settled) return;
+      text += decoder.end();
+      const raw = text.trim();
+      if (!raw) {
+        finishOk({});
+        return;
+      }
+      try {
+        const value: unknown = JSON.parse(raw);
+        finishOk(value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
+      } catch {
+        finishError(new ServiceError("bad_json", "请求体不是合法 JSON"));
+      }
+    };
+    const onAborted = (): void => finishError(new ServiceError("request_aborted", "请求已中断"), true);
+    const onClose = (): void => {
+      if (!settled && !req.readableEnded) finishError(new ServiceError("request_aborted", "请求已中断"), true);
+    };
+    const onError = (error: Error): void => finishError(error, true);
+
+    req.on("error", onError);
+    if (req.destroyed || req.aborted) {
+      finishError(new ServiceError("request_aborted", "请求已中断"), true);
+      return;
+    }
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("aborted", onAborted);
+    req.on("close", onClose);
+
+    const declared = req.headers["content-length"];
+    if (declared !== undefined) {
+      const rawDeclared = Array.isArray(declared) ? declared[0] : declared;
+      const declaredBytes = Number(rawDeclared);
+      if (Number.isFinite(declaredBytes) && declaredBytes > max) {
+        finishError(new ServiceError("body_too_large", "请求体过大"), true);
+        return;
+      }
+    }
+    timer = setTimeout(() => {
+      finishError(new ServiceError("body_timeout", `读取请求体超时（${timeoutMs}ms）`), true);
+    }, timeoutMs);
+    timer.unref?.();
   });
+}
+
+/** 对 413/408/429 这类中途拒绝的请求：停止读取，响应带 Connection: close，响应写完后销毁请求/连接，避免慢连接长期占用。 */
+function closeConnectionAfterResponse(req: http.IncomingMessage, res: http.ServerResponse): void {
+  res.setHeader("Connection", "close");
+  try { req.pause(); } catch { /* ignore */ }
+  let destroyed = false;
+  const destroy = (): void => {
+    if (destroyed) return;
+    destroyed = true;
+    res.removeListener("finish", destroy);
+    res.removeListener("close", destroy);
+    try { if (!req.destroyed) req.destroy(); } catch { /* ignore */ }
+  };
+  if (res.writableFinished || res.destroyed) destroy();
+  else {
+    res.once("finish", destroy);
+    res.once("close", destroy);
+  }
 }
 
 /** 浏览器跨站防护:带 Origin 的请求只接受本机来源;POST 必须是 application/json(浏览器表单 / text/plain 的无预检请求一律拒绝) */
@@ -165,8 +363,10 @@ async function withRequestAbort<T>(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   run: (signal: AbortSignal) => Promise<T>,
+  registry?: Set<AbortController>,
 ): Promise<T> {
   const ac = new AbortController();
+  if (registry) registry.add(ac);
   const abort = () => ac.abort();
   const responseClosed = () => { if (!res.writableEnded) abort(); };
   req.once("aborted", abort);
@@ -175,17 +375,132 @@ async function withRequestAbort<T>(
     if (req.aborted) ac.abort();
     return await run(ac.signal);
   } finally {
+    if (registry) registry.delete(ac);
     req.removeListener("aborted", abort);
     res.removeListener("close", responseClosed);
   }
 }
 
-export function createApiServer(ctx: ServiceContext, opts: { token: string; cookieLogin?: boolean }): http.Server {
+/** 优雅退出时中止本 API 实例里所有带 AbortSignal 的在途请求,返回中止数量。 */
+export function abortApiRequests(server: http.Server): number {
+  const set = serverRequestAborts.get(server);
+  if (!set) return 0;
+  const controllers = [...set];
+  for (const ac of controllers) {
+    try { ac.abort(); } catch { /* ignore */ }
+  }
+  return controllers.length;
+}
+
+export function activeApiRequestCount(server: http.Server): number {
+  return serverRequestAborts.get(server)?.size ?? 0;
+}
+
+const serverRequestAborts = new WeakMap<http.Server, Set<AbortController>>();
+
+export interface ApiServerOptions {
+  token: string;
+  cookieLogin?: boolean;
+  /** 读取请求体的总时限（毫秒），默认 VRA_BODY_TIMEOUT_MS 或 30s。 */
+  bodyTimeoutMs?: number;
+  /** 大请求体上传并发上限，默认 VRA_MAX_CONCURRENT_UPLOADS 或 1。 */
+  maxConcurrentUploads?: number;
+  /** 单请求接收时限（毫秒），默认 VRA_REQUEST_TIMEOUT_MS 或 max(bodyTimeout+5s, 60s)。 */
+  requestTimeoutMs?: number;
+}
+
+export function createApiServer(ctx: ServiceContext, opts: ApiServerOptions): http.Server {
   if (!opts.token || opts.token.length < 16) throw new Error("API token 必须 ≥ 16 字符(默认随机生成并写入 .local/api.token)");
   const cookieLogin = opts.cookieLogin !== false;  // 非本机绑定(明文 HTTP)时由 main 关闭:cookie 会被网络观察者截获
-  return http.createServer(async (req, res) => {
+  const bodyTimeoutMs = clampInt(
+    opts.bodyTimeoutMs,
+    readEnvInt(process.env, "VRA_BODY_TIMEOUT_MS", DEFAULT_BODY_TIMEOUT_MS, 10, 600_000),
+    10,
+    600_000,
+  );
+  const maxConcurrentUploads = clampInt(
+    opts.maxConcurrentUploads,
+    readEnvInt(process.env, "VRA_MAX_CONCURRENT_UPLOADS", DEFAULT_MAX_CONCURRENT_UPLOADS, 1, 16),
+    1,
+    16,
+  );
+  const requestTimeoutMs = clampInt(
+    opts.requestTimeoutMs,
+    readEnvInt(
+      process.env,
+      "VRA_REQUEST_TIMEOUT_MS",
+      Math.max(bodyTimeoutMs + 5_000, DEFAULT_REQUEST_TIMEOUT_MS),
+      50,
+      3_600_000,
+    ),
+    50,
+    3_600_000,
+  );
+  const readBody = (req: http.IncomingMessage, max = MAX_BODY): Promise<Record<string, unknown>> =>
+    readBodyImpl(req, max, bodyTimeoutMs);
+  let activeUploads = 0;
+  const withUploadSlot = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (activeUploads >= maxConcurrentUploads) {
+      throw new ServiceError("upload_busy", "已有上传请求在处理，请稍后再试");
+    }
+    activeUploads += 1;
     try {
+      return await fn();
+    } finally {
+      activeUploads = Math.max(0, activeUploads - 1);
+    }
+  };
+  const activeAborts = new Set<AbortController>();
+  const withAbort = <T>(req: http.IncomingMessage, res: http.ServerResponse, run: (signal: AbortSignal) => Promise<T>): Promise<T> =>
+    withRequestAbort(req, res, run, activeAborts);
+  const server = http.createServer(async (req, res) => {
+    const startedAt = performance.now();
+    const requestId = resolveRequestId(req.headers["x-request-id"]);
+    res.setHeader("X-Request-Id", requestId);
+    let logPath = safeLogPath(String(req.url ?? "/").split("?")[0] ?? "/");
+    let logQuery = redactQuery(String(req.url ?? "").split("?")[1] ?? "");
+    let finalized = false;
+    const finalize = (): void => {
+      if (finalized) return;
+      finalized = true;
+      const durationMs = Math.max(0, performance.now() - startedAt);
+      const status = res.headersSent ? res.statusCode : 0;
+      const errorCode = (res as http.ServerResponse & { [RESPONSE_ERROR_CODE]?: string })[RESPONSE_ERROR_CODE];
+      const method = String(req.method ?? "UNKNOWN").toUpperCase();
+      const threshold = slowRequestThresholdMs(process.env);
+      const slow = durationMs >= threshold;
+      logEvent(slow ? "warn" : "info", "http_request", {
+        request_id: requestId,
+        method,
+        path: logPath,
+        status,
+        duration_ms: Math.round(durationMs * 10) / 10,
+        ...(logQuery ? { query: logQuery } : {}),
+        ...(errorCode ? { error_code: errorCode } : {}),
+        slow,
+        ...(slow ? { slow_threshold_ms: threshold } : {}),
+      });
+      if (slow) {
+        logEvent("warn", "slow_request", {
+          request_id: requestId,
+          method,
+          path: logPath,
+          status,
+          duration_ms: Math.round(durationMs * 10) / 10,
+          threshold_ms: threshold,
+        });
+      }
+      recordHttpRequest(method, status, durationMs);
+    };
+    res.once("finish", finalize);
+    res.once("close", finalize);
+    try {
+      // 先给每个响应带上统一安全头(含错误 / 重定向);writeHead 里同名头显式覆盖,不会互相冲突。
+      for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+      if (apiRequestIsHttps(req)) res.setHeader("Strict-Transport-Security", HSTS_HEADER);
       const url = new URL(req.url ?? "/", "http://localhost");
+      logPath = safeLogPath(url.pathname);
+      logQuery = redactQuery(url.search);
       const cs = crossSiteReject(req);
       if (cs) return send(res, cs.code, { error: cs.error });
       // 鉴权:Bearer 对所有路由有效;Cookie(由 /login 用 token 换取)只对 COOKIE_GET_ROUTES 白名单里的只读 GET 有效(POST / 其它 GET 仍只认 Bearer,防 CSRF)
@@ -203,6 +518,19 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
       const parts = url.pathname.split("/").filter(Boolean);
       const q = Object.fromEntries(url.searchParams.entries());
       if (req.method === "GET" && url.pathname === "/health") return send(res, 200, { ok: true, version: productVersion() });
+      if (req.method === "GET" && url.pathname === "/health/ready") {
+        const result = await buildReadiness(ctx);
+        return send(res, result.status === "not_ready" ? 503 : 200, result);
+      }
+      if (req.method === "GET" && url.pathname === "/metrics") {
+        const body = renderMetrics({
+          fetch_processes_active: activeFetchProcessCount(),
+          fetch_processes_queued: queuedFetchProcessCount(),
+          fetch_inflight: inFlightFetchCount(),
+          scheduler_running: schedulerStatus().running ? 1 : 0,
+        });
+        return send(res, 200, body, "text/plain; version=0.0.4; charset=utf-8");
+      }
       // 设置页要看的有效配置。**只读** —— 不提供任何写入密钥的入口(见 service.productInfo)
       if (req.method === "GET" && url.pathname === "/product") return send(res, 200, productInfo(ctx));
       // 新版提示:GET 到点了才去 GitHub 查(每天一次,没查成隔一小时再试,5 秒超时);POST {action: disable|enable|skip|check, version?}
@@ -227,14 +555,14 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
       if (req.method === "GET" && url.pathname === "/endpoints") return send(res, 200, listEndpoints(ctx, { layer: q.layer, market: q.market, q: q.q, enabled_only: q.enabled_only === "1", for_ui: q.all !== "1" }));
       // 界面查询:页面按**名字**要一屏数据,不点名物理端点(见 service.pageQuery)
       if (req.method === "GET" && parts[0] === "page" && parts[1] && parts.length === 2) {
-        return await withRequestAbort(req, res, async (signal) => send(res, 200, await pageQuery(ctx, { query: parts[1], symbol: q.symbol, refresh: q.refresh === "1", ...(q.mode ? { mode: q.mode } : {}), signal })));
+        return await withAbort(req, res, async (signal) => send(res, 200, await pageQuery(ctx, { query: parts[1], symbol: q.symbol, refresh: q.refresh === "1", ...(q.mode ? { mode: q.mode } : {}), signal, request_id: requestId })));
       }
       // 用户在界面上拨过某个块参数的那次查询走 POST:参数是结构化的,塞查询串会变成字符串猜类型。
       // ⚠️ 能拨哪些键由垂类的 `userArgs` 白名单说了算,这里不放宽(见 service.pickUserArgs)。
       if (req.method === "POST" && parts[0] === "page" && parts[1] && parts.length === 2) {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = (await readBody(req)) as { symbol?: string; refresh?: boolean; blockArgs?: Record<string, Record<string, unknown>>; mode?: string };
-          return send(res, 200, await pageQuery(ctx, { query: parts[1], symbol: b?.symbol, refresh: b?.refresh === true, blockArgs: b?.blockArgs, ...(b?.mode !== undefined ? { mode: b.mode } : {}), signal }));
+          return send(res, 200, await pageQuery(ctx, { query: parts[1], symbol: b?.symbol, refresh: b?.refresh === true, blockArgs: b?.blockArgs, ...(b?.mode !== undefined ? { mode: b.mode } : {}), signal, request_id: requestId }));
         });
       }
       // 多空辩论:开一场 → 逐个阶段推进(一次一个,界面据此逐段显示)
@@ -243,20 +571,20 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
         return send(res, 200, { tools: listTools() });
       }
       if (req.method === "POST" && parts[0] === "tool" && parts[1] && parts.length === 2) {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = await readBody(req) as { input?: unknown; llm?: unknown; executionMode?: unknown };
           return send(res, 200, await runToolRequest(ctx, parts[1], b, signal));
         });
       }
       // 对话式工具：Agent 负责补问和组参数；条件齐备后仍由上面的同一条工具执行链真实运行。
       if (req.method === "POST" && parts[0] === "guided-tool" && parts[1] && parts.length === 2) {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = await readBody(req);
           return send(res, 200, await guidedToolTurn(ctx, parts[1], b as never, signal));
         });
       }
       if (req.method === "POST" && url.pathname === "/debate") {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = (await readBody(req)) as { symbol?: string; session?: string; depth?: string; llm?: unknown; executionMode?: unknown };
           return send(res, 200, await debateStart(ctx, {
             symbol: String(b?.symbol ?? ""),
@@ -268,7 +596,7 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
         });
       }
       if (req.method === "POST" && parts[0] === "debate" && parts[1] && parts[2] === "advance") {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = await readBody(req);
           return send(res, 200, await debateAdvance(ctx, { id: parts[1],
             ...(b.executionMode !== undefined ? { executionMode: b.executionMode } : {}),
@@ -276,7 +604,7 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
         });
       }
       if (req.method === "POST" && url.pathname === "/fetch") {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = await readBody(req);
           return send(res, 200, await fetchEndpoint(ctx, { ...b, signal } as never));
         });
@@ -284,7 +612,7 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
       // 统一任务入口：客户端只提交高层 task；路由器自行决定 deterministic / Quick / Deep。
       // Deep 只经适配器启动既有六阶段编排；旧 /research 保持兼容。
       if (req.method === "POST" && url.pathname === "/tasks") {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = await readBody(req);
           return send(res, 200, await runUnifiedTask(ctx, b, signal, {
             deepTargetResolver: deepTargetResolverFor(ctx.dataRoot),
@@ -292,7 +620,7 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
         });
       }
       if (req.method === "POST" && url.pathname === "/tasks/resume") {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = await readBody(req);
           return send(res, 200, await resumeUnifiedTask(ctx, b, signal, {
             deepTargetResolver: deepTargetResolverFor(ctx.dataRoot),
@@ -307,21 +635,21 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
       if (req.method === "POST" && url.pathname === "/chat") {
         // body 里可带 `llm`(界面上选的模型 + 用户自己的 key)。
         // 🔴 key 只在这一次请求的内存里流转 —— 不写配置、不进日志、不入账本。
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = await readBody(req);
           return send(res, 200, await chatSend(ctx, b as never, signal));
         });
       }
       // 外部 RSS 标题翻译：与自由对话分开，后端固定 developer 指令、schema 与一次性线程。
       if (req.method === "POST" && url.pathname === "/translate-headlines") {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = await readBody(req);
           return send(res, 200, await translateHeadlines(ctx, b as never, signal));
         });
       }
       // 连接探针：后端固定令牌、不召回资料、不复用线程 —— 设置页「测试并保存」专用，不是第二个聊天入口（#40）。
       if (req.method === "POST" && url.pathname === "/llm-probe") {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => {
           const b = await readBody(req);
           return send(res, 200, await llmProbe(ctx, b as never, signal));
         });
@@ -329,16 +657,18 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
       // 资料导入:上传截图 / 文本 → agent 转写成台账**草稿**(不直接落库,见 ingest.ts)。
       // base64 会把体积放大约 1/3,再留些余量给 JSON 外壳
       if (req.method === "POST" && url.pathname === "/import") {
-        return await withRequestAbort(req, res, async (signal) => {
+        return await withAbort(req, res, async (signal) => withUploadSlot(async () => {
           const b = await readBody(req, Math.ceil(IMPORT_MAX_TOTAL_BYTES * 1.4));
-          return send(res, 200, await ingestFiles(ctx, b as never, signal));
-        });
+          return await send(res, 200, await ingestFiles(ctx, b as never, signal));
+        }));
       }
       // 用户资料:上传后先提取正文并建立本地索引，成功才出现在列表。
       if (req.method === "GET" && url.pathname === "/reports") return send(res, 200, reportsList(ctx));
       if (req.method === "POST" && url.pathname === "/reports") {
-        const b = await readBody(req, Math.ceil(REPORT_MAX_BYTES * 1.4) + 16 * 1024);
-        return send(res, 200, await reportUpload(ctx, b));
+        return await withUploadSlot(async () => {
+          const b = await readBody(req, Math.ceil(REPORT_MAX_BYTES * 1.4) + 16 * 1024);
+          return await send(res, 200, await reportUpload(ctx, b));
+        });
       }
       if (req.method === "POST" && parts[0] === "reports" && parts[1] && parts[2] === "delete" && parts.length === 3) {
         await readBody(req);
@@ -399,11 +729,11 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
 
       // ---- 垂类视图(views.ts):按名字要一屏整理好的只读数据 ----
       if (req.method === "GET" && parts[0] === "view" && parts[1] && parts.length === 2) {
-        return await withRequestAbort(req, res, async (signal) => send(res, 200, await runView(ctx, parts[1], q, signal)));
+        return await withAbort(req, res, async (signal) => send(res, 200, await runView(ctx, parts[1], q, signal)));
       }
       if (req.method === "POST" && parts[0] === "view" && parts[1] && parts.length === 2) {
         const b = await readBody(req);
-        return await withRequestAbort(req, res, async (signal) => send(res, 200, await runViewAction(ctx, parts[1], b, signal)));
+        return await withAbort(req, res, async (signal) => send(res, 200, await runViewAction(ctx, parts[1], b, signal)));
       }
 
       // ---- 用户自有台账 ----
@@ -443,28 +773,72 @@ export function createApiServer(ctx: ServiceContext, opts: { token: string; cook
       }
       return send(res, 404, { error: "not found" });
     } catch (e) {
+      if (e instanceof ServiceError && e.code === "request_aborted") {
+        // 客户端已经断开；不再写响应，等 close/finalize 收尾记录。
+        try { if (!res.writableEnded) res.destroy(); } catch { /* ignore */ }
+        return;
+      }
       if (e instanceof URIError) return send(res, 400, { error: "bad_path", message: "网址编码无效，请从栏目入口重新打开" });
       if (e instanceof ServiceError) {
-        // 🔴 请求体过大要回 **413**,不能混在 400 里。
-        //    上一版注释写着"照常回一个 413",代码却走统一的 400 —— 又一次**声称与代码不符**
-        //    (自己的测试只断言了 error 码、没断言状态码,所以放过去了)。
-        if (e.code === "body_too_large") {
-          // Connection: close = 这条连接用完不复用;剩下的请求体由 readBody **边读边丢**,
-          // 客户端写完就能读到这个响应(不要在这里 destroy socket —— 它还在写,会变成 EPIPE)
-          res.setHeader("Connection", "close");
-          return send(res, 413, { error: e.code, message: redact(e.message, 200) });
+        // 传输层新增错误单独映射状态码；既有 ServiceError 保持 400 契约（前端 backend.call 与既有测试依赖），
+        // 另带 retryable 供调用方判断是否值得原样重试。
+        if (e.code === "body_too_large" || e.code === "body_timeout" || e.code === "upload_busy") {
+          const status = e.code === "body_too_large" ? 413 : e.code === "body_timeout" ? 408 : 429;
+          const retryable = e.code !== "body_too_large";
+          closeConnectionAfterResponse(req, res);
+          return send(res, status, { error: e.code, message: redact(e.message, 200), retryable });
         }
-        if (e.code === "resume_not_found") return send(res, 404, { error: e.code, message: redact(e.message, 200) });
-        // 其余 ServiceError 一律 400 —— **这是刻意的,别再按"语义更准"逐个改状态码**。
-        // 复审两轮都提过删除那组:run_in_progress / control_unreadable 像 409,delete_failed(EACCES/EBUSY)像 5xx。
-        // 不改的判据是"有没有消费者因此行为不同":调用方(desktop backend.ts)一律读 `error` 码做分支,
-        // 没有任何一处按 4xx/5xx 决定重试或告警;把四个码拆到三种状态只会让这组更不齐,
-        // 而 `error` 码本身已经把原因说得比状态码细。要改就四个一起改,并同时改前端与文档。
-        return send(res, 400, { error: e.code, message: redact(e.message, 200) });
+        if (e.code === "resume_not_found") return send(res, 404, { error: e.code, message: redact(e.message, 200), retryable: false });
+        return send(res, 400, { error: e.code, message: redact(e.message, 200), retryable: isRetryableServiceErrorCode(e.code) });
       }
-      console.error(`[api] internal error: ${redact(e instanceof Error ? e.stack ?? e.message : String(e), 600)}`);
+      logEvent("error", "http_error", {
+        request_id: requestId,
+        path: logPath,
+        error: redact(e instanceof Error ? e.stack ?? e.message : String(e), 600),
+      });
       return send(res, 500, { error: "internal" });
     }
+  });
+  server.requestTimeout = requestTimeoutMs;
+  server.headersTimeout = Math.min(requestTimeoutMs, 60_000);
+  server.keepAliveTimeout = 5_000;
+  serverRequestAborts.set(server, activeAborts);
+  return server;
+}
+
+/** 组装 /health/ready 输入(历史库状态通过动态 import 读取,核心层不静态依赖垂类模块)。 */
+async function buildReadiness(ctx: ServiceContext) {
+  let history: HistoryReadiness | undefined;
+  let historyDir: string | null = null;
+  // 未配置历史库时不要动态加载原生绑定模块:就绪检查保持轻量。
+  if (!String(process.env.ASTOCK_HISTORY_DB ?? "").trim()) {
+    history = { enabled: false, state: "disabled" };
+  } else {
+    try {
+      const duck = await import("./finance/history_duckdb.ts");
+      const status = duck.historyDuckDbStatus();
+      if (!status.enabled) {
+        history = { enabled: false, state: "disabled" };
+      } else {
+        historyDir = status.path ? path.dirname(status.path) : null;
+        if (status.state === "degraded") {
+          history = { enabled: true, state: "degraded", code: status.code };
+        } else if (status.state === "ready") {
+          history = { enabled: true, state: "ready" };
+        } else {
+          const inspected = duck.inspectHistoryDuckDbFile(status.path);
+          history = { enabled: true, state: "uninitialized", file_ok: inspected.ok };
+        }
+      }
+    } catch {
+      history = { enabled: false, state: "disabled" };
+    }
+  }
+  return collectReadiness({
+    version: productVersion(),
+    dataRoot: ctx.dataRoot,
+    history,
+    historyDir,
   });
 }
 
@@ -536,7 +910,37 @@ async function main(): Promise<void> {
   const tk = resolveToken(ctx);
   const srv = createApiServer(ctx, { token: tk.token, cookieLogin: loopback });
   // 定时提醒只在真正的后台进程里按点跑(测试里 createApiServer 不会启动它);VRA_SCHEDULER=off 可关
-  if (process.env.VRA_SCHEDULER !== "off") startScheduler(ctx);
+  const stopScheduler = process.env.VRA_SCHEDULER !== "off" ? startScheduler(ctx) : undefined;
+  const shutdown = createGracefulShutdown({
+    server: srv,
+    abortRequests: () => abortApiRequests(srv),
+    abortInFlight: () => abortAllInFlightFetches(),
+    abortFetches: () => {
+      const aborted = abortAllFetchProcesses();
+      recordFetchProcessAborted(aborted);
+      return aborted;
+    },
+    waitFetches: (ms) => waitForFetchProcesses(ms),
+    stopScheduler,
+    cleanupLocalAgents: () => cleanupLocalAgentsOnShutdown(),
+    closeHistoryDuckDb: async () => {
+      const hook = getShutdownHook("history_duckdb_close");
+      if (hook) await hook();
+    },
+    closeAllDbs: () => closeAllDbs(),
+    exit: (code) => process.exit(code),
+    setExitCode: (code) => { process.exitCode = code; },
+    graceMs: shutdownGraceMs(process.env),
+  });
+  const onSignal = (signal: NodeJS.Signals): void => {
+    void shutdown.trigger({ kind: "signal", signal });
+  };
+  const signals: NodeJS.Signals[] = process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.on(signal, onSignal);
+  // 本机 Agent 运行时先装了自己的信号处理器会直接杀进程再重发信号,绕过优雅退出;交给协调器统一收口。
+  setParentShutdownDelegate((signal) => {
+    void shutdown.trigger({ kind: "signal", signal });
+  });
   // 🔴 打印**实际绑上的端口**,不是请求的那个 —— `--port 0` 时请求的是 0,
   //    调用方（桌面外壳）就是靠这一行知道该连哪儿的
   srv.listen(port, host, () => {

@@ -62,3 +62,36 @@ test("no-bytecode / no-user-site policy survives fetch, research and local-agent
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("fetchEnv forwards datasource lock/throttle/concurrency runtime config without secrets", () => {
+  const source = {
+    PATH: "/bin",
+    VRA_STATE_DIR: "/state",
+    XDG_CACHE_HOME: "/cache",
+    VRA_EM_LOCK_PATH: "/state/eastmoney.lock",
+    ASTOCK_EM_LOCK_PATH: "/state/alt.lock",
+    VRA_EM_LOCK_TIMEOUT_SEC: "45",
+    VRA_HTTP_CROSS_PROCESS_THROTTLE: "1",
+    VRA_HTTP_THROTTLE_DIR: "/state/throttle",
+    VRA_HTTP_THROTTLE_LOCK_TIMEOUT_SEC: "3",
+    VRA_FETCH_DEADLINE_SEC: "120",
+    VRA_FETCH_CONCURRENCY: "4",
+    VRA_FETCH_QUEUE_TIMEOUT_MS: "30000",
+    VRA_FETCH_MAX_BUFFER_MB: "12",
+    VRA_FETCH_MAX_BUFFER_BYTES: "12582912",
+    VRA_FETCH_KILL_GRACE_MS: "2000",
+    VRA_RUNTIME_API_KEY: "secret",
+    OPENAI_API_KEY: "sk-secret",
+  };
+  const env = fetchEnv({}, source);
+  for (const k of [
+    "VRA_STATE_DIR", "XDG_CACHE_HOME", "VRA_EM_LOCK_PATH", "ASTOCK_EM_LOCK_PATH", "VRA_EM_LOCK_TIMEOUT_SEC",
+    "VRA_HTTP_CROSS_PROCESS_THROTTLE", "VRA_HTTP_THROTTLE_DIR", "VRA_HTTP_THROTTLE_LOCK_TIMEOUT_SEC",
+    "VRA_FETCH_DEADLINE_SEC", "VRA_FETCH_CONCURRENCY", "VRA_FETCH_QUEUE_TIMEOUT_MS",
+    "VRA_FETCH_MAX_BUFFER_MB", "VRA_FETCH_MAX_BUFFER_BYTES", "VRA_FETCH_KILL_GRACE_MS",
+  ]) {
+    assert.equal(env[k], source[k as keyof typeof source], `应透传 ${k}`);
+  }
+  assert.equal(env.VRA_RUNTIME_API_KEY, undefined);
+  assert.equal(env.OPENAI_API_KEY, undefined);
+});

@@ -12,7 +12,7 @@ import "../src/finance/register.ts";
 import "../src/finance/register_tasks.ts";
 import { detectPython } from "../src/init.ts";
 import type { LedgerRecord } from "../src/ledger.ts";
-import { ServiceError, ledgerInsertMany, ledgerList, ledgerUpsert, type ServiceContext } from "../src/service.ts";
+import { ServiceError, ledgerInsertMany, ledgerList, ledgerUpsert, resetFetchBreaker, type ServiceContext } from "../src/service.ts";
 import { listViews } from "../src/views.ts";
 import type { TrackDay } from "../src/finance/shortline/verification.ts";
 import { computeAttribution, journalAttribution, readsOf, type DayRead } from "../src/finance/journal/attribution.ts";
@@ -343,6 +343,8 @@ test("最大浮盈浮亏视图:逐笔取不复权日 K(区间 = 买入到卖出)
     assert.deepEqual(kl.find((c) => c.sym === "600519")!.args, { period: "day", adjust: "", start: "2026-09-14", end: "2026-09-17" });
 
     // 再开一次:取到的读缓存,没取到的重取
+    // 熔断负缓存由 fetch_resilience 单独验证;这里测试缓存重取,清掉上一步失败记录的短时熔断。
+    resetFetchBreaker();
     const again = await journalExcursion(ctx, {}, sig, NOW);
     assert.ok(again.available && again.cached === 2);
     assert.deepEqual(ctx.calls().filter((c) => c.ep === "tx_kline").length, 4);

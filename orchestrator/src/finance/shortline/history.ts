@@ -241,9 +241,9 @@ function historyUncoveredHint(h: HistoryDailyResult): string {
  */
 export async function tradeWindow(ctx: ServiceContext, date: string, days: number, signal: AbortSignal): Promise<{ window: string[]; gap: string | null }> {
   if (days <= 1) return { window: [date], gap: null };
-  const cov = historyCoverage(ctx.dataRoot);
+  const cov = await historyCoverage(ctx.dataRoot);
   if (cov.available && cov.min_date && cov.max_date && date >= cov.min_date && date <= cov.max_date) {
-    const hw = historyTradingWindow(ctx.dataRoot, date, days);
+    const hw = await historyTradingWindow(ctx.dataRoot, date, days);
     if (hw.available && hw.window.length) {
       const before = hw.window.filter((d) => d < date).slice(-(days - 1));
       return { window: [...before, date], gap: before.length ? null : "历史交易日历没有更早的交易日,只看这一天" };
@@ -276,14 +276,14 @@ export async function dailySeries(ctx: ServiceContext, date: string, days: numbe
     const preferHistory = d < oldest;
     let historyHint = "";
     if (preferHistory) {
-      const h = readHistoryDaily(ctx.dataRoot, d);
+      const h = await readHistoryDaily(ctx.dataRoot, d);
       if (h.available && h.envelope) return dayRowFromHistory(d, h, false);
       historyHint = historyUncoveredHint(h);
       if (historyHint) historyUncovered.add(d);
     }
-    const fallback = (): DayRow | null => {
+    const fallback = async (): Promise<DayRow | null> => {
       if (preferHistory) return null;
-      const h = readHistoryDaily(ctx.dataRoot, d);
+      const h = await readHistoryDaily(ctx.dataRoot, d);
       if (!h.available || !h.envelope) return null;
       return dayRowFromHistory(d, h, true);
     };
@@ -294,14 +294,14 @@ export async function dailySeries(ctx: ServiceContext, date: string, days: numbe
       const env = r.envelope as { status?: string; extra?: { degraded?: unknown; settled?: unknown } };
       const settled = typeof env?.extra?.settled === "boolean" ? env.extra.settled : null;
       if (env?.status === "failed") {
-        const fb = fallback();
+        const fb = await fallback();
         if (fb) return fb;
         return { date: d, values: valuesOf(null), status: "missing", settled: null, note: withHint(failedNote(env) || "没取到"), cached: r.cached, fetched_at: r.fetched_at };
       }
       const values = valuesOf(env);
       const lacks = READINGS.filter((x) => values[x.key] === null).map((x) => x.label);
       if (lacks.length === READINGS.length) {
-        const fb = fallback();
+        const fb = await fallback();
         if (fb) return fb;
       }
       const note = withHint([typeof env?.extra?.degraded === "string" ? env.extra.degraded : "", lacks.length ? `缺 ${lacks.join("、")}` : ""].filter(Boolean).join(";"));
@@ -309,7 +309,7 @@ export async function dailySeries(ctx: ServiceContext, date: string, days: numbe
       return { date: d, values, status, settled, note, cached: r.cached, fetched_at: r.fetched_at };
     } catch (e) {
       if (signal.aborted) throw e;
-      const fb = fallback();
+      const fb = await fallback();
       if (fb) return fb;
       return { date: d, values: valuesOf(null), status: "missing", settled: null, note: withHint(noteOf(e)), cached: false, fetched_at: null };
     }
