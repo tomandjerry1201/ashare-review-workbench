@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
-  Thermometer, RefreshCw, Loader2, AlertCircle, Info, Gauge, CalendarClock, History, LineChart,
+  Thermometer, RefreshCw, Loader2, AlertCircle, Gauge, CalendarClock, History, LineChart,
 } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
@@ -59,7 +59,6 @@ function SpotCard({ g }: { g: GpuSpot }) {
           {g.stale && <StaleBadge observedAt={g.observed_at} fetchError={g.fetch_error} />}
         </div>
         <p className="mt-2 text-sm text-muted-foreground">{g.note || "当前无在租报价"}</p>
-        <p className="mt-1 text-[11px] text-muted-foreground/60">这是市场状态，不是数据故障。</p>
       </div>
     );
   }
@@ -375,15 +374,6 @@ function GpuRentPanel() {
             <p className="text-sm text-muted-foreground">这次的取数结果里没有远期这一项。</p>
           )}
 
-          {/* ④ 怎么读 */}
-          <div className="mt-6 rounded-xl border border-border/60 bg-muted/20 p-4">
-            <div className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
-              <Info className="h-4 w-4 text-primary" /> 怎么读这组数（三条口径边界）
-            </div>
-            <ol className="list-decimal space-y-1 pl-5 text-xs leading-relaxed text-muted-foreground">
-              {data!.how_to_read.map((h, i) => <li key={i}>{h}</li>)}
-            </ol>
-          </div>
         </>
       )}
     </div>
@@ -406,7 +396,7 @@ export function Signals() {
 
   return (
     <div>
-      <PageHeader title="产业信号" subtitle="一句话产业信号：零鉴权公开数据直连，逐期添加小栏目" />
+      <PageHeader title="产业信号" />
 
       <div className="mb-4 flex flex-wrap gap-2">
         {TABS.map(({ key, label, icon: Icon }) => (
@@ -422,13 +412,12 @@ export function Signals() {
         <div className="mb-3 flex items-center gap-2">
           <cur.icon className="h-5 w-5 text-primary" />
           <h3 className="font-semibold">{cur.label}</h3>
-          <span className="text-xs text-muted-foreground">{cur.desc}</span>
         </div>
         {cur.key === "gpu-rent" && <GpuRentPanel />}
       </GlassCard>
 
       <p className="mt-3 text-[11px] text-muted-foreground/60">
-        只呈现公开接口的价格事实与合约报价，不产出「过剩 / 短缺」的判断、不构成任何建议——怎么解读，交给你自己接入的 AI（工具名 query_gpu_rent）。
+        只呈现公开数据事实，不构成任何建议。
       </p>
       <Disclaimer />
     </div>

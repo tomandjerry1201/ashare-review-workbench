@@ -125,8 +125,8 @@ export function ReportCompare({ current, runs, report }: { current: RunListItem;
         </select>
       </label>
     </div>
-    <p className="mb-3 text-[11px] leading-5 text-muted-foreground">
-      旧 {when(older)}({older.run_id})→ 新 {when(newer)}({newer.run_id})。只并列两次写了什么,不解读涨跌;证据和计算编号每次都会重新生成,比较时已经忽略。
+    <p className="mb-3 text-[11px] text-muted-foreground">
+      旧 {when(older)}({older.run_id}) → 新 {when(newer)}({newer.run_id})
     </p>
     {!result ? <p className="text-sm text-muted-foreground">正在比较…</p> : <div className="space-y-4">
       <section>
@@ -143,7 +143,7 @@ export function ReportCompare({ current, runs, report }: { current: RunListItem;
               : <div>{nums.slice(0, 40).map((d, i) => <DataRow key={`${d.key}-${i}`} d={d} />)}
                 {nums.length > 40 && <p className="pt-1 text-xs text-muted-foreground">还有 {nums.length - 40} 条没列出</p>}</div>}
             {notices.length > 0 && <details className="mt-2 text-sm">
-              <summary className="cursor-pointer text-muted-foreground hover:text-foreground">公告:新增 {count(notices, (d) => d.kind === "added")} 条、消失 {count(notices, (d) => d.kind === "removed")} 条(两次取到的公告范围不同也会出现在这里)</summary>
+              <summary className="cursor-pointer text-muted-foreground hover:text-foreground">公告:新增 {count(notices, (d) => d.kind === "added")} 条、消失 {count(notices, (d) => d.kind === "removed")} 条</summary>
               <ul className="mt-1.5 space-y-1 border-l border-border/60 pl-3 text-xs">
                 {notices.slice(0, OPS_MAX).map((d, i) => <li key={`${d.key}-${i}`} className={d.kind === "removed" ? "text-muted-foreground" : undefined}>
                   <span className="mr-2 font-mono text-muted-foreground">{(d.next ?? d.base)?.period}</span>{d.kind === "removed" ? "(这次没有)" : ""}{String((d.next ?? d.base)?.value ?? "")}
@@ -160,7 +160,6 @@ export function ReportCompare({ current, runs, report }: { current: RunListItem;
         </h4>
         {result.reportNote && <p className="text-xs text-muted-foreground">{result.reportNote}</p>}
         {result.sections && <>
-          <p className="mb-1 text-[11px] text-muted-foreground">报告由模型撰写,措辞每次会有出入;点开一节看具体哪几行不一样(− 旧版,+ 新版)。</p>
           <ul className="divide-y divide-border/30">{result.sections.map((s, i) => <SectionRow key={`${s.title}-${i}`} s={s} />)}</ul>
         </>}
       </section>

@@ -766,10 +766,8 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
         <h3 className="text-sm font-semibold">世纪证券交割单导入</h3>
         <span className="text-xs text-muted-foreground">在本机解析，不发给 AI；写进去之前先在本机数据库留备份</span>
       </div>
-      <p className="mt-2 text-xs leading-5 text-muted-foreground">
-        选择世纪证券导出的 .xls 文本交割单（GB18030 制表符，可一次选多份合并）、.txt 或 .tsv；单份不超过 2MB。
-        文件只在本机浏览器解析和预览，不上传、不发给 AI；勾选后按请求大小自动分片写入，每片写入前先在本机数据库留备份。
-        回购、银证转账、利息、指定交易等会列出原因并跳过；费用与清算金额不一致的行会标出并拦下，不静默改数。
+      <p className="mt-2 text-xs text-muted-foreground">
+        支持 .xls（GB18030 制表符）/ .txt / .tsv，单份不超过 2MB；文件只在本机浏览器解析和预览，不上传、不发给 AI。
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button type="button" onClick={() => fileRef.current?.click()} disabled={busy}
@@ -779,7 +777,6 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
         <input ref={fileRef} type="file" accept=".xls,.txt,.tsv,text/plain,application/vnd.ms-excel" multiple
           className="hidden" aria-label="选择世纪证券交割单文件"
           onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; void pickFiles(files); }} />
-        {hide && <span className="text-[11px] text-muted-foreground">隐私模式下价格、股数、金额显示成圆点</span>}
       </div>
       {error && (
         <BrokerErrorAlert error={error} hide={hide}
@@ -798,12 +795,12 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
         </button>
         <span className="text-[11px] text-muted-foreground">
           {!plan
-            ? "先选择交割单文件；解析和预览都在本机完成，没有文件时不会写入台账。"
+            ? "先选择交割单文件。"
             : previewing
               ? "正在按新的勾选重新核对，核对完才能导入。"
-              : "写进去之前先在本机数据库留备份；每片要么全部写进去，要么一笔都不写。"}
+              : "导入前自动备份，每片全部成功或全部不写。"}
           {plan && !previewing && chosenSkipped > 0 && `有 ${chosenSkipped} 笔写进去后不参与计算（原因见上），确认无误再导入。`}
-          {plan && plan.chunks.length > 1 && ` 共 ${plan.records.length} 笔可导入记录，按请求大小分成 ${plan.chunks.length} 片预览/导入。`}
+          {plan && plan.chunks.length > 1 && ` 共 ${plan.records.length} 笔可导入记录，分 ${plan.chunks.length} 片预览/导入。`}
         </span>
       </div>
     </GlassCard>

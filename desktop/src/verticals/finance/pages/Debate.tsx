@@ -35,7 +35,6 @@ const STAGE_TONE: Record<DebateStage, string> = {
   referee: "border-border bg-background/40",
 };
 
-const DOSSIER_HINT = "多空双方拿到的是同一份接口实时拉取的数据，谁也不能靠编数字赢。";
 
 
 /**
@@ -119,7 +118,7 @@ export function DebatePage() {
     <div>
       <PageHeader
         title="多空辩论"
-        subtitle="同一份客观数据，多方与空方各自立论、互相质疑，最后由中立主持归纳分歧点与验证清单——不给买卖结论，判断留给你自己。目前只做 A 股"
+        subtitle="A 股 · 不给买卖结论"
       />
       <GlassCard className="mb-4">
         <div className="flex flex-wrap items-end gap-3">
@@ -283,7 +282,7 @@ export function Debate({ symbol, active = true, onBusy }: { symbol: string; acti
         {!code && <p className="mb-3 text-xs text-primary">先在上面选一只 A 股。</p>}
         {code && !canStart && (
           <p className="mb-3 rounded-lg border border-border bg-muted/30 p-2.5 text-xs text-muted-foreground">
-            多空辩论目前只支持 A 股。{code} 是{market === "HK" ? "港股" : "美股"}，可以去<Link to={`/research?symbol=${encodeURIComponent(code)}`} className="text-primary hover:underline">个股深挖</Link>看走势、财报和事件回看，或做六阶段研究。
+            多空辩论目前只支持 A 股，{code} 是{market === "HK" ? "港股" : "美股"}。可去<Link to={`/research?symbol=${encodeURIComponent(code)}`} className="text-primary hover:underline">个股深挖</Link>查看。
           </p>
         )}
         {runCode && runCode !== code && (
@@ -313,23 +312,13 @@ export function Debate({ symbol, active = true, onBusy }: { symbol: string; acti
             </button>
           ) : (
             <button onClick={start} disabled={!canStart}
+              title={rounds === 2 ? "两轮约 3 分钟 · 5 次模型调用" : "一轮约 100 秒 · 3 次模型调用"}
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary/90 px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary disabled:opacity-40">
               <Play className="h-4 w-4" /> 开始辩论
             </button>
           )}
           {finished && !running && saved && <span className="text-xs text-success">报告已自动归档</span>}
         </div>
-
-        {/* 开销提示：辩论比问答重得多，让用户在点下去之前就知道要花多久、调几次模型 */}
-        {!running && !status && (
-          <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground/70">
-            ⏱ {rounds === 2
-              ? "两轮约 3 分钟 · 5 次模型调用 · 约 6 万字进上下文"
-              : "一轮约 100 秒 · 3 次模型调用 · 约 3.5 万字进上下文"}
-            （每个角色都会带上完整底稿）。其中拉底稿约 35 秒、走公开数据接口，不消耗 token。
-            省额度可用「订阅接入」的本机 CLI，或选中档模型——数据已备齐，模型只做组织和表达。
-          </p>
-        )}
 
         {status && <p className="mt-3 text-xs text-muted-foreground">{status}</p>}
         {error && (
@@ -340,7 +329,6 @@ export function Debate({ symbol, active = true, onBusy }: { symbol: string; acti
 
         {progress.length > 0 && (
           <div className="mt-4 border-t border-border/40 pt-3">
-            <p className="mb-2 text-[11px] text-muted-foreground">{DOSSIER_HINT}</p>
             <div className="flex flex-wrap gap-x-4 gap-y-1.5">
               {progress.map((p) => (
                 <span key={p.title} className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
@@ -380,7 +368,7 @@ export function Debate({ symbol, active = true, onBusy }: { symbol: string; acti
         <GlassCard className="mt-4">
           <div className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
             <Swords className="h-8 w-8 text-muted-foreground/40" />
-            点「开始辩论」。后端会先拉一份客观事实底稿，再让多方 / 空方基于同一份数据互相质疑。
+            点「开始辩论」。
             <span className="text-xs">产出的是「分歧点 + 验证清单」，不是买卖建议。</span>
           </div>
         </GlassCard>

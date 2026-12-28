@@ -107,11 +107,6 @@ export function SectorDetail() {
 
       <section>
         <h3 className="text-sm font-semibold">让 AI 一步步梳理这个板块（{steps.length} 步）</h3>
-        <p className="mb-3 mt-1 text-xs leading-relaxed text-muted-foreground">
-          先读研报，再按栏目一页页写。按顺序来：点「发给 Agent」把这一步填进右上角的输入框，看过再发送；
-          回答下面点「存进记录」，攒成这个板块的研究笔记。也可以「复制」贴到你自己常用的 AI 里。
-          这里只给研究方法，内容由 AI 当场查资料产出，每个数字都要它写明来源。
-        </p>
         <div className="space-y-3">
           {steps.map((s) => <StepCard key={s.n} step={s} onSend={send} />)}
         </div>

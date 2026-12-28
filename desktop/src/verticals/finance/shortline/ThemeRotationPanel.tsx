@@ -114,7 +114,7 @@ export function ThemeRotationView({ r }: { r: ThemeRotationResult }) {
         </table>
       </div>
       <p className="text-[11px] text-muted-foreground">
-        这几天一共 {rot.tag_count ?? "—"} 个题材标签,表里只列今天前 {active.length} 个{faded.length > 0 && `和退下去的 ${faded.length} 个`}。客观公开榜单,非推荐 / 非预测。
+        这几天一共 {rot.tag_count ?? "—"} 个题材标签，表里只列今天前 {active.length} 个{faded.length > 0 && `和退下去的 ${faded.length} 个`}。
       </p>
     </div>
   );

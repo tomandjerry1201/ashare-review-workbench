@@ -26,9 +26,7 @@ export function TdxKeyCardView({
     <GlassCard>
       <h3 className="mb-1 font-semibold">通达信 MCP（盘后三池，选填）</h3>
       <p className="mb-3 text-xs text-muted-foreground">
-        用于通达信官方 MCP 的三池（涨停 / 炸板 / 跌停）数据；Key 在通达信官网或控制台获取，格式通常形如
-        <span className="font-mono"> TDX:…</span>。Key 只保存在这台电脑的数据目录（<span className="font-mono">.local</span>，权限 0600），
-        只交给通达信 MCP 取数进程，不进仓库、日志或研究产物；未填时不会发起请求。
+        Key 只保存在本机 <span className="font-mono">.local</span>（权限 0600），不进仓库、日志或研究产物；未填时不发起请求。
       </p>
       {err && <p role="alert" className="mb-2 text-xs text-destructive">{err}</p>}
       {st?.source === "env" && (

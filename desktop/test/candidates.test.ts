@@ -62,9 +62,7 @@ test("前端调用:GET /view/candidates,查询串原样带上", async () => {
 test("页面:不排名、不给建议、缺数据单独列出、条件只存在本机偏好里;导航和首页都有入口", () => {
   const src = read("pages/Candidates.tsx");
   assert.match(src, /只排除、不排名,不打分、不给买卖建议/);
-  assert.match(src, /按代码排列,不排名/);
-  assert.match(src, /不是选股结论/);
-  assert.match(src, /没取到的不算「不满足」/);
+  assert.match(src, /没取到的\(\{data\.gaps\.length\}\)/);
   assert.match(src, /storageSet\(FORM_KEY/);
   assert.doesNotMatch(src, /localStorage|\.sort\(/);
   assert.doesNotMatch(src, /目标价|评级|买入|卖出|推荐|得分|排行/);

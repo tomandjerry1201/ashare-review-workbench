@@ -49,7 +49,7 @@ test("Exa Key 卡片:已填 / 环境变量 / 未填 / 编辑各状态显示正�
     assert.match(saved, /只发给 Exa/);
     assert.match(saved, /已填： exa-\*\*\*6789/);
     assert.equal(testButtons(savedHtml), 1);
-    assert.match(saved, /消耗你 Exa 账号的少量额度/);
+    assert.match(savedHtml, /title="[^"]*消耗少量额度/);
     assert.match(saved, /修改/);
     assert.match(saved, /清除/);
     assert.doesNotMatch(savedHtml, /aria-label="Exa API Key"/, "已保存后首屏不显示输入框");

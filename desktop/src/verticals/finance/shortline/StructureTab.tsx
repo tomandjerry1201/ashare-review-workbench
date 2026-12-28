@@ -27,7 +27,6 @@ function ShiftView({ r }: { r: StructureResult }) {
   const th = r.thresholds;
   return (
     <Section icon={Shuffle} title="市场结构有没有移位"
-      hint={`${win(r.recent_window, "最近")} 对比 ${win(r.prior_window, "之前")}。`}
       caliber={`两个窗口各取逐日读数的中位数来比(一两天涨停潮或大面就能把均值拉飞)。\n占比类读数变动超过 ${Math.round(th.share_abs * 100)} 个百分点、家数类变动超过 ${Math.round(th.count_rel * 100)}% 才算「明显移位」;每个窗口至少要 ${th.min_days} 天才比。\n移位只说明结构变了,不说明为什么 —— 先看下面的字段清单和制度事件。`}
       available={st.available} reason={st.reason ?? undefined}>
       <div className="overflow-x-auto">
@@ -63,8 +62,7 @@ function ShiftView({ r }: { r: StructureResult }) {
 function DriftView({ r }: { r: StructureResult }) {
   const pools = safeArray<PoolDrift>(r.field_drift);
   return (
-    <Section icon={Database} title="数据源字段有没有变"
-      hint="数据源改字段会在派生曲线上造出一个假断点,跟市场无关。这里按天比对东财几张池返回的字段清单。">
+    <Section icon={Database} title="数据源字段有没有变">
       {pools.length === 0 ? <p className="text-[13px] text-muted-foreground">还没有可比对的字段记录。</p> : (
         <div className="space-y-2">
           {pools.map((p) => (
@@ -126,8 +124,8 @@ function RegimeView({ r, onChanged }: { r: StructureResult; onChanged: () => voi
   }
 
   return (
-    <Section icon={Landmark} title="制度事件" hint={plain(r.regime_note)}>
-      {events.length === 0 ? <p className="text-[13px] text-muted-foreground">还没登记。涨跌幅改制、号段启用、连板口径变化这类规则变化,在这里记一笔。</p> : (
+    <Section icon={Landmark} title="制度事件">
+      {events.length === 0 ? <p className="text-[13px] text-muted-foreground">还没登记。</p> : (
         <ul className="space-y-1.5">
           {events.map((e) => (
             <li key={e.id} className="flex items-start gap-2 text-[12px]">
@@ -161,7 +159,6 @@ function RegimeView({ r, onChanged }: { r: StructureResult; onChanged: () => voi
           className="rounded bg-primary px-3 py-1 text-[12px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40">登记</button>
         {msg && <span role="status" className={cn("text-[12px]", msg.ok ? "text-muted-foreground" : "text-destructive")}>{msg.text}</span>}
       </div>
-      <p className="mt-1 text-[11px] text-muted-foreground/70">日期可以是周末(规则常在周末公布),也可以是还没到的施行日。</p>
     </Section>
   );
 }

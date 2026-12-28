@@ -40,7 +40,7 @@ export function FirstBoardPanel({ fb }: { fb: FirstBoardResult }) {
           "「行业」经常只有四个字 —— 是上游把名字截到四字,不是这里显示不全;怕猜错所以不替它补全称。"
         } />
         <span className="text-xs text-muted-foreground">
-          涨停 {fb.total_limit_up ?? "—"} 家 · 首板 {fb.first_count ?? "—"} 家{(fb.rebound_count ?? 0) > 0 && `(其中反包 ${fb.rebound_count})`} · 客观公开榜单,非推荐 / 非预测
+          涨停 {fb.total_limit_up ?? "—"} 家 · 首板 {fb.first_count ?? "—"} 家{(fb.rebound_count ?? 0) > 0 && `(其中反包 ${fb.rebound_count})`}
         </span>
       </div>
       {fb.reason_note && (

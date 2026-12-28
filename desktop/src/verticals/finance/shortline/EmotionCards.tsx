@@ -13,18 +13,17 @@ import type { ConsecPremium, EmotionCycle, LadderGap, MoneyEffect, Promotion, Pr
 const tone = (v?: number | null) => (finite(v) == null ? "text-muted-foreground" : pctColor(v));
 
 /** 卡片外壳。`caliber` = 这个数到底怎么算的 */
-export function Card({ icon: Icon, title, hint, caliber, available, reason, children }: {
-  icon: LucideIcon; title: string; hint: string; caliber?: string;
+export function Card({ icon: Icon, title, caliber, available, reason, children }: {
+  icon: LucideIcon; title: string; caliber?: string;
   available?: boolean; reason?: string; children: ReactNode;
 }) {
   return (
     <div className="glass p-4">
-      <div className="mb-1 flex items-center gap-1.5">
+      <div className="mb-3 flex items-center gap-1.5">
         <Icon className="h-4 w-4 text-primary" />
         <h3 className="text-sm font-semibold">{title}</h3>
         {caliber && <Caliber text={caliber} />}
       </div>
-      <p className="mb-3 text-[11px] leading-relaxed text-muted-foreground">{hint}</p>
       {available ? children : (
         <p className="text-[13px] text-muted-foreground">这一项没算出来{reason ? `:${plain(reason)}` : ""}</p>
       )}
@@ -51,7 +50,6 @@ export function MoneyEffectCard({ me }: { me: MoneyEffect }) {
   return (
     <Card
       icon={Flame} title="赚钱效应"
-      hint="昨日涨停股今天的表现。中位数代表「多数人的体感」,均值会被少数大涨拉高"
       caliber={"样本 = 昨日涨停池全部个股(含一字板、含各涨跌幅制度,连板与首板同权)。\n" +
         "涨跌幅 = 今日收盘价相对昨日收盘价,不是相对今日开盘。\n" +
         "⚠️ 一字板次日多半买不进,所以这个数是「昨天那批票的整体去向」,不等于「你能拿到的收益」。\n" +
@@ -79,7 +77,6 @@ export function PromotionCard({ pr }: { pr: Promotion }) {
   return (
     <Card
       icon={TrendingUp} title="晋级率"
-      hint="昨日各档连板今天仍涨停的比例。1进2 反映接力变化,需结合封板质量、样本规模与亏钱效应判断情绪"
       caliber={"分母 = 昨日收盘时处在该板位的全部个股;分子 = 其中今日收盘仍涨停的。\n" +
         "板位按**昨日收盘**的连板数算,断板后反包不计入原板位。\n" +
         "一字涨停算正常晋级(只看结果不看能否买到)。\n" +
@@ -108,7 +105,6 @@ export function ConsecPremiumCard({ cp }: { cp: ConsecPremium }) {
   return (
     <Card
       icon={Layers} title="连板溢价"
-      hint="昨日 2 板以上个股今天的表现;仅描述该样本的涨跌,不能单凭溢价判断承接"
       caliber={"样本 = 昨日收盘时 2 板及以上的个股,口径同赚钱效应(收盘对收盘)。\n" +
         "它和赚钱效应的差值就是「高位比整体更抗跌还是更惨」。\n" +
         "翻红率同上:今天收涨的占比,平盘不算。"}
@@ -132,7 +128,6 @@ export function LadderCard({ lg }: { lg: LadderGap }) {
   return (
     <Card
       icon={Layers} title="梯队结构"
-      hint="全市场各板位有没有缺档。⚠️ 板位连续≠同题材内部有梯队(2板可能题材A、5板题材C),别据此推断断板后有人承接。"
       caliber={"统计的是**当天收盘涨停**的个股按连板数分档,全市场口径、不分题材。\n" +
         "只统计 **2 板及以上**,首板不算梯队里的一档,所以缺档也只在 2 板到最高板之间找。\n" +
         "「缺档」= 某个板位一只都没有,而它上下都有票。"}
@@ -158,7 +153,6 @@ export function CycleCard({ cy }: { cy: EmotionCycle }) {
   return (
     <Card
       icon={CalendarClock} title="情绪周期"
-      hint="窗口内情绪分最低的那天视为本轮起点"
       caliber={"情绪分 = 涨停家数、最高连板、炸板率三项在窗口内归一化后的平均,只用涨停池算。\n" +
         "炸板率是「越高越冷」,所以取反后再平均 —— 三项都指向同一个方向,分越高越热。\n" +
         "「第 N 天」= 这一天距窗口最低点第几个交易日,不是自然日。\n" +
@@ -171,8 +165,8 @@ export function CycleCard({ cy }: { cy: EmotionCycle }) {
         <Stat label={`起点 ${cy.trough_date ?? "—"}`} value={`第 ${cy.day_n ?? "—"} 天`} />
         <Stat label="当前情绪分" value={finite(cy.current_score) != null ? finite(cy.current_score)!.toFixed(2) : "—"} valueClass={trendColor(cy.trend)} />
       </div>
-      <p className="mt-2 rounded-md bg-muted/40 px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
-        ⚠️ 启发式,不是精确周期划分。全市场压成一个数,而不同题材可能同时处在启动 / 高潮 / 退潮。
+      <p className="mt-2 rounded-md bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+        ⚠️ 启发式，不是精确周期划分。
       </p>
       {series.length > 0 && (
         <div className="mt-3 border-t border-dashed border-border pt-2">

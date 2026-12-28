@@ -391,10 +391,7 @@ export function Research() {
 
   return (
     <div>
-      <PageHeader
-        title="个股深挖"
-        subtitle="选一只股票：走势、财报、事件回看直接看；要完整研究再切到「深度研究」。A 股、港股、美股都支持"
-      />
+      <PageHeader title="个股深挖" />
 
       {/* 选股：只在这里选一次，两个分页共用 */}
       <GlassCard className="mb-4">
@@ -464,11 +461,6 @@ export function Research() {
         </> : (
           <GlassCard className="mb-4">
             <h3 className="mb-2 font-semibold">先在上面选一只股票</h3>
-            <p className="text-sm leading-6 text-muted-foreground">
-              选好就能直接看：<b className="text-foreground">K 线走势</b>（日线 / 周线 / 月线和常用指标）、
-              <b className="text-foreground">财报前瞻与复盘</b>（下一份财报日、预期、过去几次财报后的涨跌）、
-              <b className="text-foreground">事件回看</b>（过去同类事件前后的平均走势）。不用接 AI，A 股、港股、美股都行。
-            </p>
             {watchCodes.length > 0 && (
               <div className="mt-3">
                 <p className="mb-1.5 text-xs text-muted-foreground">从自选里挑一只：</p>
@@ -523,11 +515,8 @@ export function Research() {
         {researchBusy && activeCode !== chartSymbol && (
           <p className="mt-2.5 text-xs text-warning">下面还在跑的是 {activeCode ?? "另一只股票"} 的研究；它结束后才能为当前这只开始。</p>
         )}
-        {/* 不用固定时长承诺掩盖不同来源和校验重试的差异。 */}
         <p className="mt-2.5 text-xs leading-relaxed text-muted-foreground">
-          六阶段：公司画像 → 财务 → 一致预期 → 估值 → 风险 → 成稿。一次完整研究会多轮调用你配置的模型，并按标的获取适用数据。取数、模型响应和校验重试会影响耗时，<b className="text-foreground">可能需要数十分钟或更久</b>，
-          消耗你自己的模型额度。产出是一份带证据 id、确定性计算、数据缺口与裁决点的报告 ——
-          每个数字都能追回它的来源。
+          一次完整研究会多轮调用模型并消耗你的模型额度，可能需要数十分钟。
         </p>
         {err && <p role="alert" className="mt-2 text-xs text-destructive">{err}</p>}
         {confirm && confirm.code === chartSymbol && <p role="status" className="mt-2 text-xs text-primary">{confirm.text}</p>}

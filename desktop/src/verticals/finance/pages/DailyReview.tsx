@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, type ReactNode } from "react";
 import { backend, type PageBlock, type PageResult } from "@/lib/backend";
 import { Link } from "react-router-dom";
-import { Sparkles, Loader2, AlertCircle, RefreshCw, Gauge, TrendingUp, TrendingDown, Flame, BarChart3, Globe, Activity, Landmark, Coins } from "lucide-react";
+import { Sparkles, Loader2, AlertCircle, RefreshCw, Gauge, TrendingUp, TrendingDown, Flame, Globe, Activity, Coins } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { noRemoteImages } from "../../../core/ai/noRemoteImages";
@@ -45,11 +45,10 @@ function blockWhy(b: PageBlock | undefined): string {
   return [why || miss || "上游没回数据", b.fallback_error ? `备用来源也没取到:${b.fallback_error}` : ""].filter(Boolean).join(";").slice(0, 200);
 }
 
-function Section({ icon: Icon, title, hint, children }: { icon: typeof Gauge; title: string; hint?: string; children: ReactNode }) {
+function Section({ icon: Icon, title, children }: { icon: typeof Gauge; title: string; children: ReactNode }) {
   return <section className="mb-8">
     <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border/60 pb-2">
       <h2 className="flex items-center gap-1.5 text-base font-semibold"><Icon className="h-4 w-4 text-primary" /> {title}</h2>
-      {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
     </div>
     {children}
   </section>;
@@ -301,7 +300,7 @@ export function DailyReview() {
       {/* 🔴 标题里的日期用 **Core 算出的业务日**,不用浏览器本地"今天"。业务日还没拿到就先不写日期,别先写一个再改。 */}
       <PageHeader
         title="每日复盘"
-        subtitle={`${bizDay ? `${bizDay}${ctx?.live ? "（盘中）" : ""} · ` : ""}市场处在什么状态：涨跌面与短线情绪、中长线趋势与量能、资金去了哪`}
+        subtitle={bizDay ? `${bizDay}${ctx?.live ? "（盘中）" : ""}` : undefined}
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -319,7 +318,6 @@ export function DailyReview() {
       {pageErr && (
         <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           这一屏没取到：{pageErr}
-          <span className="ml-1 text-destructive/80">—— 业务日与缺口提示都不可用。</span>
         </div>
       )}
 
@@ -350,7 +348,7 @@ export function DailyReview() {
       )}
 
       {/* 0. 市场状态一眼看:全是事实与按固定规则算的数,不下判断 */}
-      <Section icon={Gauge} title="市场状态" hint="一眼看全:涨跌面 · 量能 · 短线 · 中长线位置 · 杠杆 · 股债收益率">
+      <Section icon={Gauge} title="市场状态">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Stat k="涨跌面" title={BREADTH_RULE} v={B ? <><span className="text-danger">{B.up ?? "—"}</span> / <span className="text-success">{B.down ?? "—"}</span></> : "—"}
             sub={B ? <>上涨占比 {shareText(B.upShare)}{B.label && <> · <span className="text-primary">{B.label}</span></>}{staleNote(pageMeta, "breadth", B.date) && " · 此刻快照"}</> : ovDone ? "没取到" : "加载中"} />
@@ -376,7 +374,7 @@ export function DailyReview() {
       </Section>
 
       {/* 1. 指数 */}
-      <Section icon={TrendingUp} title="主要指数" hint={T?.date ? `截至 ${T.date}${ctx?.live ? "(盘中,收盘前还会变)" : ""} · 按收盘价` : undefined}>
+      <Section icon={TrendingUp} title="主要指数">
         <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
           {idx.length === 0
             ? [1, 2, 3, 4].map((i) => (
@@ -395,8 +393,7 @@ export function DailyReview() {
               ))}
         </div>
         <div className="mb-2 flex items-center gap-2">
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold"><Globe className="h-4 w-4 text-muted-foreground" /> 全球市场</h3>
-          <span className="text-[11px] text-muted-foreground/70">腾讯行情快照 · 非逐笔实时行情</span>
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold" title="腾讯行情快照，非逐笔实时行情"><Globe className="h-4 w-4 text-muted-foreground" /> 全球市场</h3>
         </div>
         {globalIdx.length === 0 && <p role="status" className="mb-2 text-sm text-muted-foreground">
           {globalErr ?? (globalDone ? "全球指数未取得可用数据，不代表市场没有变化。" : "全球指数加载中…")}
@@ -445,16 +442,11 @@ export function DailyReview() {
             )}
             {!reviewLoading && <div className="mt-3"><SaveNoteButton kind="复盘" title={`每日复盘 ${reviewDay ?? "（业务日未知）"}`} content={review} /></div>}
           </>
-        ) : !needConfig && !reviewErr && !reviewLoading ? (
-          <p className="mt-3 text-sm text-muted-foreground">
-            快速复盘会把这一屏已经取到的客观数据、缺口与读法护栏交给所选模型整理；它不会启动完整研究工具链。
-            需要完整的多阶段流程，请进入<Link to="/research" className="text-primary hover:underline">个股研究</Link>。
-          </p>
         ) : null}
       </GlassCard>
 
       {/* 3. 短线 */}
-      <Section icon={Flame} title="短线情绪" hint="涨跌分布 · 赚钱效应 / 亏钱效应 · 晋级 · 连板股 · 涨停分档;客观公开榜单,非推荐">
+      <Section icon={Flame} title="短线情绪">
         <GlassCard className="mb-4">
           <BlockHead title="涨跌分布" page={pageMeta} id="breadth" date={B?.date ?? null}
             extra={B && <span className="text-[11px] text-muted-foreground">上涨 {B.up ?? "—"} · 平盘 {B.flat ?? "—"} · 下跌 {B.down ?? "—"} · 涨 5% 以上 {B.up5 ?? "—"} · 跌 5% 以上 {B.down5 ?? "—"}</span>} />
@@ -473,7 +465,7 @@ export function DailyReview() {
                       <td className="px-2 py-1.5 font-mono">{yiText(x.amount)}</td>
                     </tr>
                   ))}
-                  <tr><td className="px-2 py-1.5 text-muted-foreground">合计</td><td colSpan={3} className="px-2 py-1.5 text-[11px] text-muted-foreground">三所家数口径与上面的分布不同,不互相凑</td><td className="px-2 py-1.5 font-mono">{yiText(B!.amount)}</td></tr>
+                  <tr><td className="px-2 py-1.5 text-muted-foreground">合计</td><td colSpan={3} className="px-2 py-1.5 text-[11px] text-muted-foreground">三所口径不同</td><td className="px-2 py-1.5 font-mono">{yiText(B!.amount)}</td></tr>
                 </tbody>
               </table>
             </div>
@@ -489,7 +481,7 @@ export function DailyReview() {
                 <Stat k="其中上涨的" v={shareText(S.yesterday?.upShare)} sub={S.yesterday ? `${S.yesterday.up} 涨 / ${S.yesterday.down} 跌` : "没取到"} />
                 <Stat k="晋级(又涨停)" v={shareText(S.promotionAll?.rate)} sub={S.promotionAll ? `${S.promotionAll.promoted} / ${S.promotionAll.base} 只` : S.promotionGap || "—"} />
               </div>
-              <p className="mt-2 text-[11px] text-muted-foreground">昨天涨停的那批今天逐只算:接力买入的人今天平均赚没赚钱。封板率 {shareText(S.sealRate)}(涨停 ÷(涨停 + 炸板))。</p>
+              <p className="mt-2 text-[11px] text-muted-foreground">封板率 {shareText(S.sealRate)}</p>
             </GlassCard>
             <GlassCard className="min-w-0">
               <BlockHead title="亏钱效应" page={pageMeta} id="sentiment" date={S.dates.sentiment} />
@@ -498,7 +490,6 @@ export function DailyReview() {
                 <Stat k="炸板" v={S.zb ?? "—"} sub={`炸板率 ${shareText(S.sealRate === null ? null : 1 - S.sealRate)}`} />
                 <Stat k="昨日涨停今大跌" v={S.yesterday ? `${S.yesterday.loss5} 只` : "—"} sub={S.yesterday ? `跌 5% 以上;其中跌 9% 以上 ${S.yesterday.loss9}` : "没取到"} />
               </div>
-              <p className="mt-2 text-[11px] text-muted-foreground">炸板 = 盘中摸到涨停又打开;昨日涨停今天大跌 = 接力被套。</p>
             </GlassCard>
           </div>
 
@@ -512,7 +503,7 @@ export function DailyReview() {
                 ))}
               </div>
             ) : <p className="mb-3 text-xs text-muted-foreground">{S.promotionGap}</p>}
-            <p className="mb-1.5 text-[11px] text-muted-foreground">连板股(2 板以上连续涨停)· 价格与成交额是业务日那天的 · 题材是同花顺的市场叙事,不是核验过的因果 · 非推荐 / 非预测</p>
+            <p className="mb-1.5 text-[11px] text-muted-foreground" title="价格与成交额是业务日那天的；题材来自同花顺市场叙事，非推荐 / 非预测">连板股（2 板以上）</p>
             {lianban.length === 0 ? <p className="text-xs text-muted-foreground/70">{S.stocks.length ? "这一天没有 2 板以上的个股" : "涨停池没取到"}</p> : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -547,7 +538,7 @@ export function DailyReview() {
       </Section>
 
       {/* 4. 中长线 */}
-      <Section icon={Activity} title="中长线" hint="趋势 · 量能 · 杠杆 · 股债收益率;都是按固定公式算的事实,不是趋势判断">
+      <Section icon={Activity} title="中长线">
         <GlassCard className="mb-4">
           <BlockHead title="主要指数的中长期位置" page={pageMeta} id="trend" date={T?.date ?? null} />
           {!T || idx.length === 0 ? <Pending page={pageMeta} id="trend" done={ovDone} /> : (
@@ -575,7 +566,7 @@ export function DailyReview() {
                   ))}
                 </tbody>
               </table>
-              <p className="mt-2 text-[11px] text-muted-foreground">N 日涨跌 = 最新收盘 ÷ N 个交易日前收盘 − 1;离一年高点 = 最新收盘 ÷ 250 日最高收盘 − 1;「上 / 下」= 收盘在均线上方 / 下方。{T.missing.length > 0 && <span className="text-warning"> 缺:{T.missing.join(";")}</span>}</p>
+              {T.missing.length > 0 && <p className="mt-2 text-[11px] text-warning">缺:{T.missing.join(";")}</p>}
             </div>
           )}
         </GlassCard>
@@ -585,7 +576,6 @@ export function DailyReview() {
             <BlockHead title="两市成交额(亿元)" page={pageMeta} id="trend" date={T?.amountDate ?? null}
               extra={T?.lastAmount != null && <span className="text-[11px] text-muted-foreground">{T.partial ? `今天盘中累计 ${yiText(T.lastAmount)}(灰色那根,还没收完)` : `最新 ${yiText(T.lastAmount)}`} · 20 日均 {yiText(T.ma20)} · 60 日均 {yiText(T.ma60)}</span>} />
             {!amountOption ? <Pending page={pageMeta} id="trend" done={ovDone} /> : <EChart option={amountOption} height={220} />}
-            <p className="mt-1 text-[11px] text-muted-foreground">沪深两市成交额 = 上证指数成交额 + 深证综指成交额;虚线是{T?.partial ? "截至上一个交易日(不含今天没收完的)" : "截至最新一天"}的 20 / 60 日均值。</p>
           </GlassCard>
           <GlassCard className="min-w-0">
             <BlockHead title="两融余额(亿元)" page={pageMeta} id="margin" date={M?.date ?? null}
@@ -610,13 +600,13 @@ export function DailyReview() {
               <Stat k="10 年国债收益率" v={V.y10 != null ? `${V.y10}%` : "—"} sub={V.y10Date ?? undefined} />
               <Stat k="差值(百分点)" v={V.dySpread != null ? `${V.dySpread > 0 ? "+" : ""}${V.dySpread}` : "—"} sub={`股息率 − 国债;盈利收益率 − 国债 ${V.eySpread == null ? "—" : `${V.eySpread > 0 ? "+" : ""}${V.eySpread}`}`} />
             </div>
-            <p className="mt-2 text-[11px] text-muted-foreground">盈利收益率 = 1 ÷ 市盈率 = {V.ey ?? "—"}%。市盈率、股息率是中证官网指标文件(总股本口径,不含市净率),国债是中债国债收益率曲线。只是两组收益率的差,不是估值高低的判断。</p>
+            <p className="mt-2 text-[11px] text-muted-foreground">盈利收益率 {V.ey ?? "—"}%</p>
           </>}
         </GlassCard>
       </Section>
 
       {/* 5. 资金 */}
-      <Section icon={Coins} title="资金去了哪" hint="行业资金 · 成交额居前 · 龙虎榜;客观公开榜单,非推荐 / 非预测">
+      <Section icon={Coins} title="资金去了哪">
         <GlassCard className="mb-4">
           <BlockHead title={`行业资金${F ? `(${F.source}口径)` : ""}`} page={pageMeta} id="board_flow" date={F?.date ?? null} />
           {!F || F.rows.length === 0 ? <Pending page={pageMeta} id="board_flow" done={ovDone} /> : (
@@ -643,7 +633,6 @@ export function DailyReview() {
               ))}
             </div>
           )}
-          {F && <p className="mt-2 text-[11px] text-muted-foreground">{F.source === "新浪" ? "新浪口径:净额 = 流入 − 流出,行业是新浪自己的分类,和东财「主力净额」不是一个算法。" : "东财口径:主力净额(超大单 + 大单),全市场行业板块。"}按净额正负分流入 / 流出。</p>}
         </GlassCard>
 
         <GlassCard className="mb-4">
@@ -701,11 +690,9 @@ export function DailyReview() {
               ))}
             </div>
           )}
-          <p className="mt-2 text-[11px] text-muted-foreground">同一只可能因几条上榜理由各出现一次(统计区间不同),净额不相加,每只只列一条。</p>
         </GlassCard>
       </Section>
 
-      <p className="mb-2 flex items-center gap-1.5 text-[11px] text-muted-foreground"><Landmark className="h-3.5 w-3.5" /> <BarChart3 className="h-3.5 w-3.5" /> 数据来自东财、腾讯、新浪、同花顺、中证指数、中债等公开来源,各块标了自己的数据日与口径。</p>
       <Disclaimer />
     </div>
   );

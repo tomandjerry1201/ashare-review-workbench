@@ -163,9 +163,6 @@ function ThresholdEditor({ value, onChange }: { value: XrayThresholds; onChange:
           className="rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground"
         >恢复起点值</button>
       </div>
-      <p className="mt-2 text-[11px] leading-5 text-muted-foreground">
-        提醒线由你自己定，留空就不提醒这一项。起点值只是方便第一次用，不是我们的建议；超线只说明数字超过了你设的线，不代表好坏。
-      </p>
       {err && <p role="alert" className="mt-1 text-xs text-destructive">{err}</p>}
     </div>
   );
@@ -213,7 +210,6 @@ function GroupView({ g, palette }: { g: XrayGroup; palette: ReturnType<typeof us
               <div>
                 <p className="mb-1 text-xs font-medium">资金占比 vs 风险贡献</p>
                 <EChart option={risk} height={Math.max(160, 48 + g.positions.length * 34)} />
-                <p className="text-[11px] text-muted-foreground">风险贡献明显高于资金占比的，是组合波动的主要来源；加起来是 100%。</p>
               </div>
             )}
             {corr && (
@@ -252,7 +248,6 @@ function GroupView({ g, palette }: { g: XrayGroup; palette: ReturnType<typeof us
       )}
       <div className="space-y-0.5 text-[11px] leading-5 text-muted-foreground">
         {g.notes.map((n) => <p key={n}>{n}</p>)}
-        {g.sources.length > 0 && <p>价格来源：{g.sources.join("、")}</p>}
       </div>
     </div>
   );
@@ -269,7 +264,6 @@ export function PortfolioXrayCard({ x }: { x: PortfolioXrayState }) {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Activity className="h-4 w-4 text-primary" />
         <h3 className="font-semibold">持仓体检</h3>
-        <span className="text-xs text-muted-foreground">按币种分开算；只给数字，不打分</span>
         <div className="ml-auto flex gap-2">
           <button onClick={() => setEditing(!editing)} aria-expanded={editing}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground">
@@ -282,7 +276,7 @@ export function PortfolioXrayCard({ x }: { x: PortfolioXrayState }) {
         </div>
       </div>
       {editing && <ThresholdEditor value={x.thresholds} onChange={x.setThresholds} />}
-      {!r && x.loading && <p className="text-sm text-muted-foreground">正在取每只的历史价格并计算，持仓多时要十几秒…</p>}
+      {!r && x.loading && <p className="text-sm text-muted-foreground">正在取历史价格并计算…</p>}
       {!r && !x.loading && <p className="text-sm text-muted-foreground">还没有持仓，添加之后会自动体检。</p>}
       {r && !r.ok && <p role="alert" className="text-sm text-muted-foreground">这次体检没做成：{r.error}</p>}
       {r?.ok && (

@@ -7,7 +7,7 @@ import { Loader2, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { hideIf, maskPrivateText } from "@/lib/privacy";
 import {
-  fillsPayload, parseNum, ruleValueText, sharesText,
+  fillsPayload, parseNum, sharesText,
   type FeeKey, type FillDraft, type JournalRow, type JournalSettings, type RuleKey,
 } from "@/lib/journal";
 import { BTN, BTN_GHOST, INPUT, PlannedToggle } from "./bits";
@@ -177,11 +177,6 @@ export function RecordForm({ today, playbooks, openShares, hide, act }: {
           </button>
         ))}
       </div>
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        {mode === "fills"
-          ? "成交会写进「我的股票」的交易流水,盈亏按流水扣掉佣金、印花税、过户费算(费用不填就按页面底部的费率估);成交要改要删也去那里。"
-          : "没有成交明细时用这个:只记一个盈亏百分比,参与胜率、平均每笔这些统计,不算金额、不进持仓。"}
-      </p>
       <div className="flex flex-wrap gap-2">
         {mode === "manual" && <input type="date" aria-label="日期" value={date} onChange={(e) => setDate(e.target.value)} className={INPUT} />}
         <input aria-label="代码" value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="代码 如 002879" inputMode="numeric" className={cn(INPUT, "w-32")} />
@@ -198,7 +193,6 @@ export function RecordForm({ today, playbooks, openShares, hide, act }: {
         <>
           <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3 text-[12px]">
             <span className="font-semibold">计划退出</span>
-            <span className="text-[11px] text-muted-foreground">下单时就想好的价位(在险资金按计划止损算;事后补的会标出来)</span>
             <label className="flex items-center gap-1.5">
               <span className="text-muted-foreground">亏到</span>
               <input {...secret(hide)} inputMode="decimal" aria-label="计划止损价" value={stop} onChange={(e) => setStop(e.target.value)} placeholder="止损价" className={cn(INPUT, "w-24 py-1 text-right text-[12px]")} />
@@ -213,7 +207,6 @@ export function RecordForm({ today, playbooks, openShares, hide, act }: {
           <div className="space-y-2 border-t border-border pt-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[12px] font-semibold">成交明细</span>
-              <span className="text-[11px] text-muted-foreground">同一笔交易的几次买卖一起记(分批、隔日卖都行);中间卖光过的要分开记。</span>
               <button type="button" onClick={() => setFills([...fills, emptyFill("buy", today)])} className="rounded border border-danger/40 px-2 py-0.5 text-[11px] text-danger hover:bg-danger/10">+ 买入</button>
               <button type="button" onClick={() => setFills([...fills, emptyFill("sell", today)])} className="rounded border border-success/40 px-2 py-0.5 text-[11px] text-success hover:bg-success/10">+ 卖出</button>
             </div>
@@ -264,7 +257,6 @@ export function TagEditor({ row, playbooks, hide, act, onDone }: { row: JournalR
         </label>
       </div>
       <input aria-label="备注" value={note} onChange={(e) => setNote(e.target.value)} placeholder="备注" className={cn(INPUT, "w-full")} />
-      <p className="text-[11px] text-muted-foreground">清空的栏会被删掉。止损 / 目标改了会按今天重新记时间;建仓后才写的会标「事后补」。</p>
       <div className="flex flex-wrap items-center gap-3">
         <SubmitBtn busy={busy} onClick={submit}>保存</SubmitBtn>
         <button type="button" onClick={onDone} className={BTN_GHOST}>取消</button>
@@ -344,7 +336,6 @@ export function AppendFill({ row, today, hide, act, onDone }: { row: JournalRow;
       <input {...secret(hide)} inputMode="decimal" aria-label="费用" placeholder="费用(可不填)" value={fill.fee} onChange={(e) => setFill({ ...fill, fee: e.target.value })} className={cn(INPUT, "w-28 py-1 text-[12px]")} />
       <SubmitBtn busy={busy} onClick={submit}>保存</SubmitBtn>
       <button type="button" onClick={onDone} className={BTN_GHOST}>取消</button>
-      <span className="text-[11px] text-muted-foreground/70">建仓日期和下单时写的计划止损都原样保留</span>
       <MsgLine m={msg} hide={hide} />
     </div>
   );
@@ -381,9 +372,8 @@ export function FeeSettings({ settings, act }: { settings: JournalSettings; act:
         <h3 className="text-sm font-semibold">交易费率</h3>
         {settings.fees_default && <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] text-warning">还在用初值</span>}
       </div>
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        所有盈亏都按净额算:毛盈亏 − 佣金 − 印花税 − 过户费。成交里填了实际费用的以那个为准,没填的按这里估(列表里标「费估」)。
-        对高换手的短线打法,费用不是小数:一堆薄利交易扣完费可能接近持平甚至转亏。初值不是推荐值,改成自己券商的真实费率。
+      <p className="text-[11px] text-muted-foreground">
+        未填实际费用的成交按这里的费率估算。
       </p>
       <div className="flex flex-wrap gap-3">
         {FEE_KEYS.map((k) => (
@@ -399,7 +389,6 @@ export function FeeSettings({ settings, act }: { settings: JournalSettings; act:
         {!settings.fees_default && <button type="button" onClick={restore} disabled={busy} className={BTN_GHOST}>改回初值</button>}
         <MsgLine m={msg} />
       </div>
-      <p className="text-[11px] text-muted-foreground/70">万 2.5 填 0.00025;印花税 0.05% 填 0.0005;最低佣金按元填。</p>
     </div>
   );
 }
@@ -429,9 +418,6 @@ export function RulesEditor({ settings, act, onDone }: { settings: JournalSettin
   };
   return (
     <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        这些数是<b className="text-foreground">你自己的规矩</b>,不是推荐值:资金量和打法不同,合理的数差得远。按自己的习惯填,系统只照着检查。
-      </p>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {RULE_KEYS.map((k) => (
           <label key={k} className="flex items-center justify-between gap-2 text-[12px]">
@@ -449,9 +435,6 @@ export function RulesEditor({ settings, act, onDone }: { settings: JournalSettin
         {!settings.rules_default && <button type="button" onClick={restore} disabled={busy} className={BTN_GHOST}>改回初值</button>}
         <MsgLine m={msg} />
       </div>
-      <p className="text-[11px] text-muted-foreground/70">
-        初值:{RULE_KEYS.map((k) => `${settings.labels.rules[k]} ${ruleValueText(k, settings.defaults.rules[k])}`).join(" · ")}
-      </p>
     </div>
   );
 }

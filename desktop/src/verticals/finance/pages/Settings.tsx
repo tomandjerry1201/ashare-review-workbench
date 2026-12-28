@@ -1,4 +1,4 @@
-import { Check, Cpu, Database, KeyRound, LoaderCircle, RefreshCw, ShieldCheck, Sparkles, Terminal, Trash2, Type, Wrench, X } from "lucide-react";
+import { Check, Cpu, KeyRound, LoaderCircle, RefreshCw, ShieldCheck, Sparkles, Terminal, Trash2, Type, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
@@ -88,12 +88,7 @@ function WorkBuddyLocation({ status, onSave }: { status: LocalAgentStatus | unde
             恢复自动检测
           </button>
         </div>
-      ) : (
-        <p>
-          WorkBuddy 装在别的盘或文件夹？把它的<b className="text-foreground">安装文件夹</b>填在这里。
-          不知道在哪：右键桌面上的 WorkBuddy 图标，选「打开文件所在的位置」，复制地址栏里的路径。
-        </p>
-      )}
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <input value={value} onChange={(e) => { setValue(e.target.value); setError(""); }}
           onKeyDown={(e) => { if (e.key === "Enter" && value.trim() && !busy) void submit(value); }}
@@ -143,7 +138,6 @@ function FontScaleCard() {
         <Type className="h-4 w-4 text-primary" />
         <h3 className="font-semibold">界面字体大小</h3>
       </div>
-      <p className="mb-3 text-xs leading-relaxed text-muted-foreground">觉得字小了可以在这里调大。整页文字和间距一起放大，记在当前浏览器，不影响其他设备。</p>
       <FontScaleOptions value={id} onPick={set} horizontal />
     </GlassCard>
   );
@@ -306,35 +300,10 @@ export function Settings() {
   const selectedRuntime = !configured
     ? "等待连接 AI"
     : runtimeLabel(runtime.config?.source.provider);
-  const selectedProvider = runtime.config?.source.provider ?? "";
-  const localSubscriptionRuntime = configured && ["cli-codex", "cli-claude", "cli-codebuddy"].includes(selectedProvider);
-  const localRuntimeName = selectedProvider === "cli-codebuddy" ? "WorkBuddy / CodeBuddy" : selectedProvider === "cli-codex" ? "Codex" : "Claude Code";
-  const runtimeFeatures = localSubscriptionRuntime
-    ? [
-        { icon: Terminal, title: "本地对话", text: `使用 ${localRuntimeName} 登录账号` },
-        { icon: Wrench, title: "受控工具", text: "六阶段只开放产品 MCP" },
-        { icon: Database, title: "完整研究", text: "A 股、港股、美股六阶段流程" },
-        { icon: ShieldCheck, title: "证据纪律", text: "产物经过校验与红线" },
-      ]
-    : [
-        { icon: Terminal, title: "本地任务", text: "任务状态留在本机" },
-        { icon: Wrench, title: "工具调用", text: "自动调用数据与计算" },
-        { icon: Database, title: "长期上下文", text: "可以继续追问和迭代" },
-        { icon: ShieldCheck, title: "证据纪律", text: "结果经过校验与红线" },
-      ];
 
   return (
     <div>
-      <PageHeader
-        title="接入 AI"
-        subtitle="连接订阅或 API 后就能用：AI 会按问题需要联网搜索、取数和计算，也能跑六阶段研究、多空辩论和回测。"
-      />
-
-      {!configured && <GlassCard glow className="mb-5 border-primary/35 bg-primary/[0.06]">
-        <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-primary">首次使用</p>
-        <h2 className="mt-1 text-xl font-extrabold">先连接 AI</h2>
-        <p className="mt-1 text-sm text-muted-foreground">有 Codex、Claude Code 或 WorkBuddy / CodeBuddy 就选订阅接入；只有模型 API 就选 API 接入。连接一次，以后直接使用。</p>
-      </GlassCard>}
+      <PageHeader title="接入 AI" />
 
       {err && (
         <GlassCard className="border-destructive/40">
@@ -346,19 +315,12 @@ export function Settings() {
       )}
 
       {/* 第一张卡只解决“AI 从哪里来”。 */}
-      <div className="mb-3 flex items-end justify-between gap-3">
-        <div>
-          <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-primary">AI Source</p>
-          <h2 className="mt-1 text-lg font-bold">一、连接 AI</h2>
-        </div>
-        <span className="text-xs text-muted-foreground">订阅登录或自带 API key</span>
-      </div>
+      <h2 className="mb-3 text-lg font-bold">一、连接 AI</h2>
       <div className="mb-4 flex items-start gap-2 rounded-lg border border-success/25 bg-success/5 p-3 text-xs text-muted-foreground">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" />
         <span>
-          API key <b className="text-foreground">只保存在这台机器的浏览器里</b>，提问时经<b className="text-foreground">本机</b>后端转给你选定的模型服务商，
-          用完即弃 —— 不进入本产品的配置文件、日志、台账或仓库。
-          <span className="mt-2 block">AI 联网时，搜索词会发送给搜索服务；网页读取可能经 Jina Reader 转发网址及查询参数。请勿提交含私密令牌或签名凭据的链接。</span>
+          API key 只保存在这台机器的浏览器里，经本机后端转发给你选定的模型服务商，不进入配置文件、日志、台账或仓库。
+          AI 联网时搜索词会发给搜索服务，请勿提交含私密令牌或签名凭据的链接。
         </span>
       </div>
 
@@ -370,9 +332,6 @@ export function Settings() {
             <h3 className="font-semibold">订阅接入</h3>
             {mode === "subscription" && <Check className="ml-auto h-4 w-4 text-primary" />}
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            自动检测本机已经安装并登录的 Agent，走对应订阅额度，<b className="text-foreground">免 API key</b>。
-          </p>
         </button>
 
         <button type="button" onClick={() => setMode("api")} aria-pressed={mode === "api"}
@@ -382,9 +341,6 @@ export function Settings() {
             <h3 className="font-semibold">API 接入</h3>
             {mode === "api" && <Check className="ml-auto h-4 w-4 text-primary" />}
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            填自己的 key：DeepSeek / MiMo / 智谱 / Kimi / 通义 / OpenAI / OpenCode Go 订阅 / 任意兼容端点。
-          </p>
         </button>
       </div>
 
@@ -392,17 +348,7 @@ export function Settings() {
         {mode === "subscription" ? (
           <div className="space-y-3 text-sm">
             <p className="text-xs leading-relaxed text-muted-foreground">
-              状态来自这台机器的实时检测。Codex、Claude Code 与 WorkBuddy / CodeBuddy 都用你自己已经登录好的 CLI 作答，
-              <b className="text-foreground">不会悄悄换成别家</b>；登录凭据留在各自的 CLI 里，本产品不读取也不保存。
-              Qwen Code 当前需 API key / Coding Plan，DeepSeek CLI 也需 API key，放在右侧 API 接入；
-              OpenCode Go 订阅同样走 API 接入（在 OpenCode Console 订阅后创建个人 API Key）。
-            </p>
-            <p className="rounded-lg border border-border/60 bg-muted/25 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-              推荐用腾讯官方独立命令行 CodeBuddy Code：安装后在终端运行 <span className="font-mono">codebuddy</span> 登录一次（跟 WorkBuddy 桌面版的登录分开）。
-              新版 WorkBuddy 桌面版把登录加密保存、只给它自己启动的程序用，本产品借不到；能借到登录的旧版仍会直接识别。
-            </p>
-            <p className="rounded-lg border border-warning/25 bg-warning/[0.05] px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-              三家都可运行对话、有界材料任务和六阶段个股研究；研究阶段只开放产品受控的数据工具（MCP）。
+              登录凭据留在各自的 CLI 里，本产品不读取也不保存。
             </p>
             {agentErr && <p className="rounded-lg border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">本机 Agent 状态检测失败：{agentErr}</p>}
             <div className="grid gap-2 sm:grid-cols-3">
@@ -426,7 +372,6 @@ export function Settings() {
                         <span className={`rounded px-1 py-0.5 text-[9px] ${detected?.available ? "bg-success/15 text-success" : "bg-muted/60 text-muted-foreground"}`}>{badge}</span>
                         {on && <Check className="h-3.5 w-3.5 text-primary" />}
                       </div>
-                      <div className="truncate text-[11px] text-muted-foreground">{m.description}</div>
                       <div className="mt-0.5 truncate text-[10px] text-muted-foreground" title={detected?.detail}>
                         {detected?.version ?? detected?.detail ?? "正在读取本机状态"}
                       </div>
@@ -474,7 +419,7 @@ export function Settings() {
               <button type="button" onClick={() => void recheck()} disabled={rechecking}
                 className="inline-flex items-center gap-1.5 text-xs text-primary hover:underline disabled:cursor-wait disabled:opacity-60">
                 <RefreshCw className={`h-3.5 w-3.5 ${rechecking ? "animate-spin" : ""}`} />
-                {rechecking ? "正在重新检测…" : "已在终端装好或登录？重新检测"}
+                {rechecking ? "正在重新检测…" : "重新检测"}
               </button>
             )}
             <ActionRow onSave={testAndSaveCli} configured={configured} onForget={forget} msg={msg} msgErr={msgErr} busy={testing} />
@@ -490,23 +435,12 @@ export function Settings() {
                   </option>
                 ))}
               </select>
-              <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                {(() => {
-                  const st = verificationOf(providerOfModel(apiId));
-                  if (st === "verified") return "产品用真实 key 实测过这一家（对话、工具调用、结构化产出），记录在 providers/ 模板里。";
-                  if (st === "unsupported") return "⚠️ 产品实测过这一家的接口，不可用；原因记在 providers/ 模板里。";
-                  if (st === "untested") return "⚠️ 产品写好了这一家的模板（官方地址与模型名已核实），但还没用真实 key 跑过 —— 能不能用得你自己试。";
-                  if (st) return "⚠️ 这一家的模板文件读不了，请检查 providers/ 里的模板。";
-                  return "⚠️ 产品没有这一家的模板，按通用 OpenAI 兼容端点走 —— 端点要支持 Chat Completions 和工具调用（function calling）。";
-                })()}
-              </p>
-              {providerOfModel(apiId) === "opencode-go" && (
-                <p className="mt-1.5 rounded-lg border border-border/60 bg-muted/25 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
-                  OpenCode Go 是 OpenCode Console 里的订阅（Go / Go Plus / Go Teams）。先到 <span className="font-mono">opencode.ai/console</span> 订阅，
-                  再在 Account › Personal API keys 创建个人 API Key（<span className="font-mono">oc_sk_…</span>）填到下面；普通 OpenCode Zen 的 key 不含 Go 额度。
-                  Model 可以改成任意 OpenCode Go 模型 id（例如 <span className="font-mono">kimi-k3</span>）。会话请求头由产品自动补齐。
-                </p>
-              )}
+              {(() => {
+                const st = verificationOf(providerOfModel(apiId));
+                if (st === "verified") return null;
+                const note = st === "unsupported" ? "实测不可用" : st === "untested" ? "有模板，未用真实 key 实测" : st ? "模板文件读不了" : "通用 OpenAI 兼容端点";
+                return <p className="mt-1.5 text-[11px] text-muted-foreground">{note}</p>;
+              })()}
             </div>
 
             <div>
@@ -527,9 +461,8 @@ export function Settings() {
               <label className="mb-1.5 block text-xs font-medium text-muted-foreground">API Key</label>
               <input type="password" value={apiKey} onChange={(e) => { setApiKey(e.target.value); setMsg(""); setMsgErr(""); }}
                 placeholder="sk-…" className={`${INPUT} font-mono text-xs`} />
-              <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                为避免每次重填，key 会保存在当前浏览器的本机配置中；它不是系统钥匙串，也不承诺加密。
-                只建议在可信的个人电脑使用，共享电脑用完请点击“忘记配置”。key 不进入仓库、后端配置、日志或研究产物。
+              <p className="mt-1.5 text-[11px] text-muted-foreground">
+                key 只保存在当前浏览器，不进入仓库、后端配置、日志或研究产物；共享电脑用完请点「清除」。
               </p>
             </div>
             <ActionRow onSave={testAndSaveApi} configured={configured} onForget={forget} msg={msg} msgErr={msgErr} busy={testing} />
@@ -541,36 +474,15 @@ export function Settings() {
       <div data-testid="agent-runtime-card">
         <GlassCard glow className="relative mb-5 overflow-hidden border-primary/25">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="max-w-2xl">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-primary">Execution</p>
-              <div className="mt-1.5 flex items-center gap-2">
+            <div>
+              <div className="flex items-center gap-2">
                 <Cpu className="h-5 w-5 text-primary" />
                 <h2 className="text-xl font-extrabold tracking-tight">二、接入后能做什么</h2>
               </div>
-              <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-                {localSubscriptionRuntime
-                  ? `用你的 ${localRuntimeName} 订阅回答，按问题需要联网搜索、取数和计算；研究时只开放产品提供的工具。`
-                  : "按问题需要联网搜索、取数和计算（工具调用由产品在本机执行），也能跑多步研究并保留研究任务记录。"}
-                当前运行时：<b className="text-foreground">{selectedRuntime}</b>。
-              </p>
+              <p className="mt-2 text-sm text-muted-foreground">当前运行时：<b className="text-foreground">{selectedRuntime}</b></p>
             </div>
+            <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${runtimeState.cls}`}><span className="h-1.5 w-1.5 rounded-full bg-current" />{runtimeState.label}</span>
           </div>
-          <div className="mt-4 rounded-xl border border-border/60 bg-background/30 p-3 text-xs leading-5 text-muted-foreground">
-            {!configured ? (
-              <><b className="text-foreground">等待连接 AI。</b> 连接成功后，对话、研究、辩论和回测都用这一个来源。</>
-            ) : localSubscriptionRuntime ? (
-              <><b className="text-foreground">当前：{localRuntimeName}。</b> 对话、材料任务、六阶段研究、多空辩论和回测都用它；不会暗中换成别家。</>
-            ) : (
-              <><b className="text-foreground">当前：模型 API。</b> 按问题需要使用联网和工具，复杂研究可能耗时较长。</>
-            )}
-          </div>
-          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            {runtimeFeatures.map(({ icon: Icon, title, text }) => <div key={title} className="rounded-xl border border-border/60 bg-background/25 p-3">
-              <div className="flex items-center gap-2 text-sm font-semibold"><Icon className="h-4 w-4 text-primary" />{title}</div>
-              <p className="mt-1 text-[11px] text-muted-foreground">{text}</p>
-            </div>)}
-          </div>
-          <div className="mt-3 flex justify-end"><span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${runtimeState.cls}`}><span className="h-1.5 w-1.5 rounded-full bg-current" />{runtimeState.label}</span></div>
         </GlassCard>
       </div>
 
@@ -593,9 +505,6 @@ export function Settings() {
                 </span>
               )}
             </div>
-            <p className="mb-2 text-xs leading-relaxed text-muted-foreground">
-              页面始终用你在上面选的来源；后台默认只给命令行研究和直接调用本机接口的 Agent 用。
-            </p>
             {info.provider.profile ? (
               <>
                 <Row k="来源" v={info.provider.label ?? info.provider.profile} />

@@ -59,24 +59,24 @@ export function QuickAiConnect({ onDismiss, storageStatus }: { onDismiss: () => 
           <button type="button" onClick={dismiss} aria-label="暂不接入，先浏览" className="rounded-lg p-2 text-muted-foreground hover:bg-muted"><X className="h-4 w-4" /></button>
         </div>
         <h2 id="quick-ai-title" className="mt-5 text-2xl font-semibold">请接入AI</h2>
-        <p id="quick-ai-description" className="mt-2 text-sm leading-6 text-muted-foreground">选择已有订阅，点击即可测试接入。连接成功后，直接开始研究。</p>
+        <p id="quick-ai-description" className="mt-2 text-sm text-muted-foreground">选择已有订阅并测试连接。</p>
         {storageStatus === "broken" && <p role="alert" className="mt-3 text-xs text-destructive">原有配置无法读取，请重新接入；测试失败不会覆盖原配置。</p>}
         {storageStatus === "unavailable" && <p role="alert" className="mt-3 text-xs text-destructive">浏览器阻止了本地存储。请允许此页面保存配置后再连接。</p>}
         <div className="mt-6 space-y-2">
           {OPTIONS.map(({ provider, label, detail }) => (
             <button key={provider} type="button" data-connect-provider={provider} disabled={Boolean(busy) || storageStatus === "unavailable"}
+              title={detail}
               onClick={() => void connect(provider)} className="group flex w-full items-center gap-3 rounded-xl border border-border bg-muted/20 p-4 text-left transition-colors hover:border-primary/50 hover:bg-primary/5 disabled:cursor-wait disabled:opacity-60">
               {busy === provider ? <LoaderCircle className="h-5 w-5 shrink-0 animate-spin text-primary" /> : <Terminal className="h-5 w-5 shrink-0 text-primary" />}
-              <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">{label}</span><span className="mt-1 block text-xs leading-5 text-muted-foreground">{busy === provider ? "正在检测并测试连接…" : detail}</span></span>
+              <span className="min-w-0 flex-1 text-sm font-semibold">{busy === provider ? "正在检测并测试连接…" : label}</span>
               <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-primary" />
             </button>
           ))}
         </div>
-        <p className="mt-3 text-[11px] leading-5 text-muted-foreground">测试会发送一条简短探针，使用所选订阅额度，不读取私人研究资料。</p>
         {busy && <p role="status" className="mt-3 text-sm text-primary">正在实测连接，请稍候…</p>}
-        {error && <p role="alert" className="mt-3 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm leading-6 text-destructive">{error} 可到其他接入方式查看登录与安装说明。</p>}
+        {error && <p role="alert" className="mt-3 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm leading-6 text-destructive">{error}</p>}
         <Link to="/settings" onClick={dismiss} className="mt-5 flex items-center justify-between rounded-xl border border-border px-4 py-3 text-sm hover:bg-muted/50">
-          <span>其他接入方式<span className="mt-1 block text-xs text-muted-foreground">OpenCode Go、DeepSeek 等 API · 登录与安装帮助</span></span><ArrowRight className="h-4 w-4" />
+          <span>其他接入方式</span><ArrowRight className="h-4 w-4" />
         </Link>
       </div>
     </dialog>

@@ -75,14 +75,6 @@ const FIELD_LABEL: Record<TradeType, Partial<Record<"shares" | "price" | "fee" |
   split: { ratio: ["每 1 股变成几股", "10 转 5 填 1.5"] },
   opening: { shares: ["数量（股）", "如 100"], price: ["每股成本（可负）", "如 12.5"] },
 };
-const TYPE_HINT: Record<TradeType, string> = {
-  buy: "费用（佣金、印花税、过户费等）计入买入成本。",
-  sell: "卖出所得扣掉费用后算已实现盈亏，成本按下方选的成本法算。",
-  dividend: "记账户实际到账的金额（税后）。分红单独算收入，不改持仓成本。",
-  split: "送股、转增、拆股、合股都记这里：10 送 3 转 2 填 1.5，1 拆 4 填 4，10 合 1 填 0.1。数量按比例变，总成本不变。",
-  opening: "开始记流水之前就有的持仓：写当时的数量和每股成本，日期写建仓日（不记得就写开始记账那天，收益率从这天算起）。",
-};
-
 type Sub = "perf" | "trades" | "xray" | "replay";
 
 /** `tabs`：放在页头下面的「自选 / 持仓」切换（这一页挂在「自选与持仓」里）。 */
@@ -262,7 +254,6 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
     <div>
       <PageHeader
         title="我的持仓"
-        subtitle="记下每一笔买卖，持仓、成本和盈亏按流水算出来"
         actions={
           <div className="flex items-center gap-2">
             <button onClick={() => setEntryOpen(!entryShown)} aria-expanded={entryShown} aria-controls="portfolio-entry"
@@ -283,7 +274,7 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
 
       <div className="mb-4 flex items-start gap-2 rounded-lg border border-success/25 bg-success/5 p-3 text-xs text-muted-foreground">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" />
-        <span>交易流水<b className="text-foreground">保存在本地</b>，不进仓库。使用截图／表格转写时，所选文件内容会发送给已连接的 AI；行情和汇率查询会发送标的代码。行情每半小时自动刷新，也可手动刷新。本产品不提供标的、不给建议，只帮你把自己的账理清楚。</span>
+        <span>交易流水<b className="text-foreground">保存在本地</b>，不进仓库。截图／表格转写会把所选文件内容发给已连接的 AI；行情和汇率查询会发送标的代码。不提供标的或买卖建议。</span>
       </div>
 
       {migration && (
@@ -317,7 +308,7 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
       {legacy.length > 0 && (
         <GlassCard className="mb-4">
           <h3 className="text-sm font-semibold">要你确认的旧持有记录</h3>
-          <p className="mt-1 text-xs text-muted-foreground">这些是旧版「一只一条」的持有记录，没能自动转成流水。处理前会先备份。处理之前，数量大于 0 的仍算持有（事件日历、候选池会用到），但不进下面的持仓明细。</p>
+          <p className="mt-1 text-xs text-muted-foreground">旧版「一只一条」的持有记录，未能自动转成流水；处理前会先备份。</p>
           <div className="mt-3 space-y-2">
             {legacy.map((l) => (
               <div key={l.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-2.5 text-sm">
@@ -419,7 +410,7 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
               </div>
               {unquotedAll > 0 && <p className="mt-2 text-[11px] text-warning">另有 {unquotedAll} 只没取到行情，没算进来</p>}
               <p className="mt-3 text-[11px] text-muted-foreground/70">
-                按腾讯外汇 {data.cny.fx.date ?? "（日期未知）"}{data.cny.fx.USD !== null && ` · 1 美元 = ${data.cny.fx.USD} 人民币`}{data.cny.fx.HKD !== null && ` · 1 港元 = ${data.cny.fx.HKD} 人民币`}；只是用当前汇率换算的参考，成本也按当前汇率折算。
+                按腾讯外汇 {data.cny.fx.date ?? "（日期未知）"}{data.cny.fx.USD !== null && ` · 1 美元 = ${data.cny.fx.USD} 人民币`}{data.cny.fx.HKD !== null && ` · 1 港元 = ${data.cny.fx.HKD} 人民币`}
               </p>
             </GlassCard>
           )}
@@ -478,7 +469,6 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
           <input aria-label="流水备注" value={form.note} onChange={e => set({ note: e.target.value })} maxLength={1000}
             placeholder="当时的判断、要留意什么…" className={cn(input, "mt-1 block w-full")} />
         </label>
-        <p className="mt-2 text-[11px] text-muted-foreground/60">{TYPE_HINT[form.type]} 支持 A 股、港股和美股。只记已经发生的交易，不下单。</p>
       </GlassCard>
       <TradeCsvImport method={method} hide={hide} onDone={(d, r) => { setErr(null); setImported(r); void accept(Promise.resolve(d)); }} />
       <BrokerStatementImport method={method} hide={hide} onDone={(d, r) => { setErr(null); setImported(r); void accept(Promise.resolve(d)); }} />
@@ -520,7 +510,7 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
           </div>
         )}
         {holdings.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground/60">还没有持仓。开始记账前就有的仓位，用上面的「期初持仓」记一笔。</p>
+          <p className="py-8 text-center text-sm text-muted-foreground/60">还没有持仓。</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -557,11 +547,6 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
             </table>
           </div>
         )}
-        <p className="mt-2 text-[11px] text-muted-foreground/60">
-          {data?.method === "fifo" ? "先进先出：卖出时先扣最早买入的那批，剩下的成本是还没卖掉那几批的成本。" : "移动加权平均：每次买入后重算平均成本，卖出不改平均成本。"}
-          两种方法持有数量一样，成本价和已实现盈亏不同。费用计入买入成本、从卖出所得里扣；分红单独算。
-          点表头排序（金额、价格类不同币种分开排）；「调整顺序」排的先后和首页共用，只记在这台电脑的浏览器里。
-        </p>
       </GlassCard>
 
       <PageTabs label="持仓的更多内容" className="mt-6" value={sub} onChange={setSub} options={subs} />
@@ -582,7 +567,7 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
       </div>
       <GlassCard className="mb-4">
         {trades.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground/60">还没有流水。买入、卖出、分红、送转都在上面记一笔。</p>
+          <p className="py-6 text-center text-sm text-muted-foreground/60">还没有流水。</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -656,7 +641,7 @@ export function Portfolio({ tabs }: { tabs?: ReactNode } = {}) {
             )}
           </div>
           <GlassCard>
-            <p className="mb-3 text-xs text-muted-foreground">改成流水之前手记的清仓。不并入上面的已实现盈亏（如果同一笔卖出也记了流水，相加会算两遍）。盈亏未扣手续费。</p>
+            <p className="mb-3 text-xs text-muted-foreground">流水之前手记的清仓，不并入上面的已实现盈亏；盈亏未扣手续费。</p>
             {!!data?.legacy_closed_invalid && <p role="alert" className="mb-3 text-sm text-primary">有 {data.legacy_closed_invalid} 条清仓记录格式异常，未计入列表和已实现盈亏；原始记录仍保留，请核对台账。</p>}
             {legacyClosed.length > 0 && (
               <div className="overflow-x-auto">

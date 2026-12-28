@@ -122,8 +122,7 @@ function ScenarioDetail({ s, g, hide, now, palette }: { s: ReplayScenario; g: Re
       {option && (
         <div className="mb-3">
           <EChart option={option} height={240} />
-          <p className="text-[11px] text-muted-foreground">两条线都从这段时期第一天的 0% 起步；停牌的日子按停牌前的收盘价算。</p>
-        </div>
+            </div>
       )}
       {s.holdings.length > 0 && (
         <div className="overflow-x-auto">
@@ -144,7 +143,7 @@ function ScenarioDetail({ s, g, hide, now, palette }: { s: ReplayScenario; g: Re
                   {p && <td className="px-2 py-1.5 text-right font-mono">{share(h.weight)}</td>}
                   <td className={cn("px-2 py-1.5 text-right font-mono", tone(h.ret))}>{pctSigned(h.ret)}</td>
                   {p && <td className={cn("px-2 py-1.5 text-right font-mono", tone(h.contribution))}>{pctSigned(h.contribution)}</td>}
-                  <td className="px-2 py-1.5 text-muted-foreground">{h.firstDate} → {h.lastDate}{h.haltedDays > 0 ? `，其间 ${h.haltedDays} 个交易日没有价格（多半停牌）` : ""}</td>
+                  <td className="px-2 py-1.5 text-muted-foreground">{h.firstDate} → {h.lastDate}{h.haltedDays > 0 ? `，其间 ${h.haltedDays} 个交易日没有价格` : ""}</td>
                 </tr>
               ))}
             </tbody>
@@ -165,7 +164,7 @@ function GroupReplay({ g, hide, now, palette }: { g: ReplayGroup; hide: boolean;
     <div className="border-t border-border/40 pt-4 first:border-t-0 first:pt-0">
       <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h4 className="font-semibold">{g.label}</h4>
-        <span className="text-xs text-muted-foreground">{g.input} 只持仓 · 对照{g.benchmarkLabel} · 点一行看那段时期的走势和各只的贡献</span>
+        <span className="text-xs text-muted-foreground">{g.input} 只持仓 · 对照{g.benchmarkLabel}</span>
       </div>
       <div className="mb-4 overflow-x-auto">
         <table className="w-full min-w-[600px] text-sm">
@@ -213,7 +212,6 @@ function GroupReplay({ g, hide, now, palette }: { g: ReplayGroup; hide: boolean;
       {current && <ScenarioDetail key={current.id} s={current} g={g} hide={hide} now={now} palette={palette} />}
       <div className="space-y-0.5 text-[11px] leading-5 text-muted-foreground">
         {g.notes.map((n) => <p key={n}>{n}</p>)}
-        {g.sources.length > 0 && <p>价格来源：{g.sources.join("、")}</p>}
       </div>
     </div>
   );
@@ -229,7 +227,7 @@ export function ScenarioReplayCard({ x, hide }: { x: ScenarioReplayState; hide: 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <History className="h-4 w-4 text-primary" />
         <h3 className="font-semibold">历史情景回放</h3>
-        <span className="text-xs text-muted-foreground">按现在的持仓比例回看几段历史大跌期；不预测，也不给买卖提示</span>
+        <span className="text-xs text-muted-foreground">历史情景回放 · 不预测，也不给买卖提示</span>
         <button onClick={x.run} disabled={x.loading}
           className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
           {x.loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : r ? <RefreshCw className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
@@ -238,7 +236,7 @@ export function ScenarioReplayCard({ x, hide }: { x: ScenarioReplayState; hide: 
       </div>
       {x.loading && (
         <p className="mb-3 text-sm text-muted-foreground">
-          正在取每只持仓十几年的日线并回放。A 股要一只一只取（同时取会被数据源挤掉登录），持仓多时要一两分钟…
+          正在取历史日线并回放（A 股要一只一只取），持仓多时要一两分钟…
         </p>
       )}
       {!r && !x.loading && (

@@ -140,7 +140,6 @@ export function PortfolioPerfCard({ x, hide, legacyPending }: { x: PortfolioPerf
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <TrendingUp className="h-4 w-4 text-primary" />
           <h3 className="font-semibold">收益率</h3>
-          <span className="text-xs text-muted-foreground">按交易流水逐日估值；按币种分开算，只给数字</span>
           <button onClick={() => x.run(true)} disabled={x.loading}
             className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
             {x.loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}重新计算
@@ -149,7 +148,7 @@ export function PortfolioPerfCard({ x, hide, legacyPending }: { x: PortfolioPerf
         {legacyPending > 0 && (
           <p className="mb-3 text-xs text-muted-foreground">还有 {legacyPending} 条旧持有记录等你确认，确认成流水之前不算进收益率。</p>
         )}
-        {!r && x.loading && <p className="text-sm text-muted-foreground">正在取每只的历史价格并逐日计算，持仓多时要十几秒…</p>}
+        {!r && x.loading && <p className="text-sm text-muted-foreground">正在取历史价格并逐日计算…</p>}
         {!r && !x.loading && <p className="text-sm text-muted-foreground">还没有交易流水，记一笔之后会自动计算。</p>}
         {r && !r.ok && <p role="alert" className="text-sm text-muted-foreground">这次没算成：{r.error}</p>}
         {r?.ok && (
@@ -164,7 +163,6 @@ export function PortfolioPerfCard({ x, hide, legacyPending }: { x: PortfolioPerf
             )}
             <div className="space-y-0.5 border-t border-border/40 pt-3 text-[11px] leading-5 text-muted-foreground">
               {r.view.notes.map((n) => <p key={n}>{n}</p>)}
-              {r.view.sources.length > 0 && <p>价格来源：{r.view.sources.join("、")}；算到 {r.view.asOf}</p>}
             </div>
           </div>
         )}

@@ -38,7 +38,7 @@ test("前端调用:GET /view/verdicts,重新取数带 refresh=1", async () => {
 
 test("页面:只记兑现与否不算涨跌;到期判据不在过期卡片里重复;研究页判据显示中文状态", () => {
   const panel = read("components/ui/VerdictPanel.tsx");
-  assert.match(panel, /不算涨跌、不算胜率/);
+  assert.match(panel, /还没有判据/);
   assert.doesNotMatch(panel, /胜率\s*\{|收益率|目标价|买入|卖出/);
   assert.match(read("pages/Calendar.tsx"), /filter\(\(e\) => e\.kind !== "criterion"\)/);
   const thesis = read("components/ui/ThesisPanel.tsx");

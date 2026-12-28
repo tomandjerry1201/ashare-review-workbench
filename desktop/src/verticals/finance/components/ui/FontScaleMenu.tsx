@@ -52,9 +52,7 @@ export function FontScaleMenu() {
       </button>
       {open && (
         <div role="menu" aria-label="字体大小" className="absolute right-0 top-full z-50 mt-1 w-44 rounded-lg border border-border bg-card p-1.5 shadow-lg">
-          <p className="px-2 pb-1 text-[10px] font-medium text-muted-foreground">字体大小</p>
           <FontScaleOptions value={id} onPick={(next) => { set(next); setOpen(false); }} />
-          <p className="mt-1 border-t border-border px-2 pt-1.5 text-[10px] leading-4 text-muted-foreground">整体放大文字与间距，记在当前浏览器。</p>
         </div>
       )}
     </div>

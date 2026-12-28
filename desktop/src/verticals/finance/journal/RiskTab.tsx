@@ -17,17 +17,16 @@ const pctOf = (v: number | null | undefined) => (typeof v === "number" ? `账户
 const minus = (v: number | null | undefined, hide: boolean) => (typeof v === "number" && v > 0 ? `−${hideIf(hide, money(v))}` : hideIf(hide, money(v)));
 
 function AtRiskPanel({ a, settings, hide, act }: { a: AtRisk; settings: JournalSettings; hide: boolean; act: Act }) {
-  const hint = "按你自己写下的计划止损算:(成本 − 止损价)× 股数。这是按计划价成交的估算;跳空、跌停卖不出时,实际亏损可能更大。";
   if (!a.available) {
     return (
-      <Panel title="按计划止损估算的在险资金" hint={hint}>
+      <Panel title="按计划止损估算的在险资金">
         <p className="text-[12px] text-muted-foreground">{a.reason}。</p>
         <EquityBaseEditor value={settings.equity_base} hide={hide} hint={null} act={act} />
       </Panel>
     );
   }
   return (
-    <Panel title="按计划止损估算的在险资金" hint={hint}>
+    <Panel title="按计划止损估算的在险资金">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <Tile k="有止损的合计在险(元)" v={minus(a.total_at_risk, hide)} cls={a.total_at_risk > 0 ? "text-success" : undefined} sub={pctOf(a.at_risk_of_equity_pct)} />
         <Tile k="在场" v={`${a.position_count} 笔`} sub={`你的上限 ${a.rules.max_positions} 只${a.rules.is_default ? "(初值)" : ""}`} />
@@ -81,11 +80,11 @@ function EquityPanel({ eq, hide }: { eq: Equity; hide: boolean }) {
   const palette = usePalette();
   const option = useMemo(() => (eq.available ? equityChart(eq.points, palette, hide) : null), [eq, palette, hide]);
   if (!eq.available) {
-    return <Panel title="权益曲线的形状" hint="累计赚多少没什么信息量;要看回撤多深、多久没创新高、盈利是不是靠少数几笔。"><p className="text-[12px] text-muted-foreground">{eq.reason}。</p></Panel>;
+    return <Panel title="权益曲线的形状"><p className="text-[12px] text-muted-foreground">{eq.reason}。</p></Panel>;
   }
   const onlyBest = eq.net_without_best1 < 0 && eq.net_pnl > 0;
   return (
-    <Panel title="权益曲线的形状" hint={<>累计赚多少没什么信息量;要看回撤多深、多久没创新高、盈利是不是靠少数几笔。{eq.date_note && <> {eq.date_note}</>}</>}>
+    <Panel title="权益曲线的形状">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <Tile k={`净盈亏(${eq.trades} 笔,元)`} v={hideIf(hide, moneySigned(eq.net_pnl))} cls={tone(eq.net_pnl)} />
         <Tile k="距高点回撤(元)" v={minus(eq.current_drawdown, hide)} cls={eq.current_drawdown > 0 ? "text-success" : undefined} sub={`史上最大 ${minus(eq.max_drawdown, hide)}`} />
@@ -111,7 +110,7 @@ function EquityPanel({ eq, hide }: { eq: Equity; hide: boolean }) {
 const WINDOWS = ["10", "20", "50"] as const;
 
 function RollingPanel({ r, hide }: { r: Rolling; hide: boolean }) {
-  if (!r.available) return <Panel title="最近还在状态上吗" hint="终身统计会把最近的退化藏起来。"><p className="text-[12px] text-muted-foreground">{r.reason}。</p></Panel>;
+  if (!r.available) return <Panel title="最近还在状态上吗"><p className="text-[12px] text-muted-foreground">{r.reason}。</p></Panel>;
   const cols = WINDOWS.map((k) => r.windows[k]);
   const ROWS: { label: string; get: (w?: WindowStats) => string; toneBy?: (w?: WindowStats) => number | null | undefined; title?: string }[] = [
     { label: "笔数", get: (w) => (w ? String(w.trades) : "—") },
@@ -123,7 +122,7 @@ function RollingPanel({ r, hide }: { r: Rolling; hide: boolean }) {
   ];
   const drift = r.win_rate_drift;
   return (
-    <Panel title="最近还在状态上吗" hint={r.note}>
+    <Panel title="最近还在状态上吗">
       <div className="overflow-x-auto">
         <table className="w-full min-w-[440px] text-[12px] tabular-nums">
           <thead>
@@ -161,11 +160,11 @@ function RollingPanel({ r, hide }: { r: Rolling; hide: boolean }) {
 }
 
 function DisciplinePanel({ d, hide }: { d: Discipline; hide: boolean }) {
-  if (!d.available) return <Panel title="纪律值多少钱" hint="如果删掉所有「计划外」交易,账户会是什么样。"><p className="text-[12px] text-muted-foreground">{d.reason}。</p></Panel>;
+  if (!d.available) return <Panel title="纪律值多少钱"><p className="text-[12px] text-muted-foreground">{d.reason}。</p></Panel>;
   const w = d.what_if_only_planned;
   const rows: [string, typeof d.planned][] = [["按计划", d.planned], ["计划外", d.unplanned], ["没标", d.untagged]];
   return (
-    <Panel title="纪律值多少钱" hint={`如果删掉所有「计划外」交易,账户会是什么样。${d.note}`}>
+    <Panel title="纪律值多少钱">
       {w.cost_of_indiscipline !== null && (
         <div className="flex flex-wrap items-center gap-3">
           <Tile k="实际净盈亏(元)" v={hideIf(hide, moneySigned(w.actual_net))} cls={tone(w.actual_net)} />
@@ -204,7 +203,7 @@ function RulesPanel({ vi, settings, hide, act }: { vi: Violations; settings: Jou
   const statuses = vi.available ? Object.entries(vi.rule_status).filter(([, s]) => s.startsWith("unavailable")) : [];
   const label = (k: string) => settings.labels.rules[k as RuleKey] ?? k;
   return (
-    <Panel title="你自己的规矩" hint="系统只检查你有没有违反自己写下的规矩,不替你判断该不该交易。"
+    <Panel title="你自己的规矩"
       actions={(
         <button type="button" onClick={() => setEditing((x) => !x)}
           className={cn(BTN_GHOST, settings.rules_default && !editing && "border-warning/40 text-warning")}>

@@ -511,7 +511,7 @@ test("预览界面:摘要、本地跳过/待处理/未知/费用不符/重复原
     const initial = textOf(initialHtml);
     assert.match(initial, /世纪证券交割单导入/);
     assert.match(initial, /在本机解析，不发给 AI；写进去之前先在本机数据库留备份/);
-    assert.match(initial, /先选择交割单文件；解析和预览都在本机完成，没有文件时不会写入台账/);
+    assert.match(initial, /先选择交割单文件/);
     assert.match(initialHtml, /type="file"/);
     assert.match(initialHtml, /accept="\.xls,\.txt,\.tsv,text\/plain,application\/vnd\.ms-excel"/);
     assert.match(initialHtml, /multiple=""/);

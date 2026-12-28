@@ -6,7 +6,6 @@ import {
   MOVE_RULE, PAST_ONLY, amountText, consensusRange, daysText, forecastText, moveText, publishedText, reactionLine, surpriseText,
   type EarningsBriefResult,
 } from "@/lib/earningsBrief";
-import { shortTime } from "@/lib/chatSources";
 import { cn } from "@/lib/utils";
 
 const BTN = "inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50";
@@ -53,9 +52,7 @@ export function EarningsBriefCard({ symbol, onData }: { symbol: string; onData: 
         <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} /> 重新取
       </button>
     </div>
-    <p className="mb-3 text-xs leading-5 text-muted-foreground">
-      下一份财报什么时候出、市场预期多少;过去几次财报出来后第一个交易日涨跌多少、实际和预期差多少。{PAST_ONLY}。
-    </p>
+    <p className="mb-3 text-xs text-muted-foreground">{PAST_ONLY}</p>
 
     {error && <p role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">{error}</p>}
     {loading && !data && <p role="status" className="py-3 text-sm text-muted-foreground">正在取财报日、预期和日 K…</p>}
@@ -73,13 +70,12 @@ export function EarningsBriefCard({ symbol, onData }: { symbol: string; onData: 
           <p className="text-[11px] text-muted-foreground">{c.label}</p>
           <p className="mt-0.5 font-mono text-base font-bold tabular-nums">{c.mean}{c.unit && <span className="ml-1 text-xs font-normal text-muted-foreground">{c.unit}</span>}</p>
           <p className="text-xs tabular-nums text-muted-foreground">区间 {consensusRange(c)}</p>
-          {c.dispersion?.status === "ok" && c.dispersion.display && <p className="text-xs text-muted-foreground">最高 ÷ 最低 {c.dispersion.display}(越大分歧越大)</p>}
+          {c.dispersion?.status === "ok" && c.dispersion.display && <p className="text-xs text-muted-foreground">最高 ÷ 最低 {c.dispersion.display}</p>}
           {c.revenue_mean !== null && <p className="text-xs text-muted-foreground">营收预期均值 {amountText(c.revenue_mean, c.unit)}</p>}
         </div>}
         {data.forecast && <div className={BOX}>
           <p className="text-[11px] text-muted-foreground">业绩预告(下一期)</p>
           <p className="mt-0.5 text-sm leading-5">{forecastText(data.forecast)}</p>
-          <p className="mt-1 text-[11px] text-muted-foreground">公司自己公布的预告,以公告为准</p>
         </div>}
       </div>}
 
@@ -116,8 +112,7 @@ export function EarningsBriefCard({ symbol, onData }: { symbol: string; onData: 
         <ul className="space-y-1 text-xs text-muted-foreground">{data.gaps.map((g) => <li key={g}>{g}</li>)}</ul>
       </div>}
       <p className="mt-3 text-[11px] leading-4 text-muted-foreground/80">
-        来源:{data.sources.join("、")}{data.fetched_at && <> · 取于 {shortTime(data.fetched_at)}(北京时间){data.cached ? ",用的是缓存" : ""}</>}。
-        {MOVE_RULE};财报日以公司公告为准。
+        {MOVE_RULE}；财报日以公司公告为准。
       </p>
     </>}
   </GlassCard>;

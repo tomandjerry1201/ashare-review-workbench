@@ -28,9 +28,6 @@ export function ReviewTiersCard({ data, loading, error, bizDay, onRefresh }: {
         <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} /> 重新取
       </button>
     </div>
-    <p className="mb-3 text-xs leading-5 text-muted-foreground">
-      复盘那天的涨停股按东财行业归类,和前两个交易日比,按只数分四档:先看集中的,再看零散的。每组的「最高板」= 连板数最多、同板数里首封最早的那只;「梯队」= 各连板高度各有几只。档位是固定规则,不代表能不能持续,也不是推荐。
-    </p>
 
     {!bizDay && <p className="py-3 text-sm text-muted-foreground">{loading ? "等业务日…" : "业务日没拿到,分档没算(见页面上方的缺口)。"}</p>}
     {error && <p role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">{error}</p>}
@@ -82,7 +79,6 @@ export function ReviewTiersCard({ data, loading, error, bizDay, onRefresh }: {
         <h4 className="mb-1 text-xs font-semibold">没取到的</h4>
         <ul className="space-y-1 text-xs text-muted-foreground">{data.gaps.map((g) => <li key={g}>{g}</li>)}</ul>
       </div>}
-      <p className="mt-3 text-[11px] text-muted-foreground/80">来源:{data.source}。行业用东财涨停池自带的行业名(东财截成最长 4 个字,原样显示);题材标签是同花顺的市场叙事,不是核验过的因果。</p>
     </>}
   </GlassCard>;
 }

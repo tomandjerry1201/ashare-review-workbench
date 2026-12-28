@@ -66,8 +66,7 @@ export function CheckView({ c }: { c: Check }) {
   if (!c.available) return <Section icon={ClipboardCheck} title="上一晚写的条件,对上了吗" available={false} reason={c.reason}>{null}</Section>;
   const results = safeArray<ItemResult>(c.results);
   return (
-    <Section icon={ClipboardCheck} title={`${c.set_date} 晚写的条件 → ${c.date} 对账`}
-      hint="读数按这两天收盘的值比;变动没超过噪声阈值算「持平」。">
+    <Section icon={ClipboardCheck} title={`${c.set_date} 晚写的条件 → ${c.date} 对账`}>
       {c.provisional && <p role="status" className="mb-2 text-[12px] text-warning">{c.date} 还没收盘(或东财还没定稿):结果是暂定的,不计入累计战绩。</p>}
       {results.length === 0 ? <p className="text-[13px] text-muted-foreground">{c.set_date} 那晚没写条件。</p> : (
         <div className="space-y-2">
@@ -128,8 +127,7 @@ export function PlanEditor({ r, onSaved }: { r: VerifyResult; onSaved: () => voi
   }
 
   return (
-    <Section icon={PenLine} title={`${r.date} 晚写给下一个交易日的条件`}
-      hint={`自己写下的,明天才会想回来看对没对。一个读数一条,最多 ${MAX_ITEMS} 条;下一个交易日 09:15 开盘竞价以后就不能再写或改 —— 看过盘再写的判断不算数。`}>
+    <Section icon={PenLine} title={`${r.date} 晚写给下一个交易日的条件`}>
       <div className="space-y-2">
         {items.length === 0 && <p className="text-[13px] text-muted-foreground">这晚还没写条件。</p>}
         {items.map((it, i) => {
@@ -154,9 +152,8 @@ export function PlanEditor({ r, onSaved }: { r: VerifyResult; onSaved: () => voi
               </div>
               {m && (
                 <p className="mt-1 text-[11px] text-muted-foreground">
-                  {m.hint}
-                  {s && s.base_value != null && <> · 今天 <b className="text-foreground">{reading(s.base_value, m.kind, m.unit)}</b></>}
-                  {` · ${moveRule(m.eps, m.kind, m.unit)}`}
+                  {s && s.base_value != null && <>今天 <b className="text-foreground">{reading(s.base_value, m.kind, m.unit)}</b> · </>}
+                  {moveRule(m.eps, m.kind, m.unit)}
                 </p>
               )}
               {s && s.direction === it.direction && <Baseline x={s} />}
@@ -184,7 +181,7 @@ export function PlanEditor({ r, onSaved }: { r: VerifyResult; onSaved: () => voi
 export function TrackView({ t }: { t: VerifyResult["track"] }) {
   const days = safeArray<TrackDay>(t.days);
   return (
-    <Section icon={History} title="累计战绩" hint={`${t.from} ~ ${t.to} 之间写过并已对账的条件。事后写的、对账那天还没收盘的,不计入。`}>
+    <Section icon={History} title="累计战绩">
       {t.summary.total === 0 && !t.excluded_late && !t.excluded_provisional
         ? <p className="text-[13px] text-muted-foreground">这段时间还没有对过账的条件。</p>
         : (

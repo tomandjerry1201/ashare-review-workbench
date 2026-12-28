@@ -113,7 +113,6 @@ test("研究对比卡:并排列出、标出「这次」、不排名不标最好;
 
     const first = renderToStaticMarkup(createElement(RunCompareCard, { current: { run_id: "cx-1" } }));
     assert.match(first, /各次研究过程对比/); assert.match(first, />对比</);
-    assert.match(first, /不比结论对错，也不比收益/); assert.match(first, /不打总分、不排名次/);
     assert.doesNotMatch(first, /<table/);
   } finally { await server.close(); }
 });
@@ -237,7 +236,7 @@ test("模型擂台界面:按钮只列已登录的、跑着研究时禁用;没有
     const busy = render({ agents: [agent("cli-codex", "ready")], researchBusy: true });
     assert.match(busy, /disabled=""/); assert.match(busy, /跑完才能再开/);
     const none = render({ agents: [agent("cli-codex", "not_authenticated")] });
-    assert.match(none, /本机没有已登录的订阅 Agent/); assert.match(none, /href="\/settings"/);
+    assert.match(none, /没有已登录的订阅 Agent/); assert.match(none, /href="\/settings"/);
     assert.match(render({ agents: null }), /正在查本机已登录的 Agent/);
     assert.match(render({ agents: null, agentsErr: "接口挂了" }), /没查到本机有哪些 Agent：接口挂了/);
     assert.match(render({ agents: [agent("cli-codex", "ready")], launch: { state: "failed", text: "没有开始：额度用完" } }), /没有开始：额度用完/);

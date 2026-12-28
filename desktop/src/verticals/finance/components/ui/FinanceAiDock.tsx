@@ -100,7 +100,6 @@ export function FinanceHomeAgent() {
           </span>
           <div className="min-w-0">
             <h2 className="font-bold">今天，想研究什么？</h2>
-            <p className="text-[11px] leading-5 text-muted-foreground">查数据、找证据、梳理思路</p>
           </div>
         </div>
         {chat.msgs.length > 0 && (
@@ -115,8 +114,7 @@ export function FinanceHomeAgent() {
         )}
       </div>
 
-      <p className="shrink-0 px-5 pt-4 text-xs leading-5 text-muted-foreground">直接说要研究什么。AI 会按需要联网搜索、取数、计算，并跟进研究任务。</p>
-      {!configured && <div className="flex shrink-0 items-center justify-between gap-3 px-5 pt-3 text-xs text-muted-foreground"><span>接入一次，以后打开就能聊。</span><button onClick={() => setSetupOpen(true)} className="rounded-lg border border-primary/30 px-3 py-2 text-primary hover:bg-primary/10">请接入AI</button></div>}
+      {!configured && <div className="flex shrink-0 items-center justify-end px-5 pt-3"><button onClick={() => setSetupOpen(true)} className="rounded-lg border border-primary/30 px-3 py-2 text-xs text-primary hover:bg-primary/10">请接入AI</button></div>}
       <AiMessages
         msgs={chat.msgs}
         loading={chat.loading}
@@ -157,7 +155,7 @@ export function FinanceAiConsole({ open, onClose }: { open: boolean; onClose: ()
         title: "研究助手",
         runtime: "用你接入的 AI",
         placeholder: "问点什么…（Shift+Enter 换行）",
-        notice: "直接交代任务：AI 可联网搜索、读取网页、取数、计算并查询研究记录。回答附实际工具记录，不构成投资建议。",
+        notice: "回答附实际工具记录，不构成投资建议。",
         suggestions: ["帮我理一下最近在关注什么", "我该补哪些功课", "解释一下这个产品能干什么"],
       }}
       send={sendTurn}
@@ -180,7 +178,7 @@ export function FinanceAiDock() {
         panel: "研究助手",
         runtime: "用你接入的 AI",
         placeholder: "就这一页的内容问点什么…",
-        notice: "AI 可结合当前页面联网搜索、读取网页、获取数据和运行分析工具；会显示实际调用记录。不构成投资建议。",
+        notice: "回答附实际工具调用记录，不构成投资建议。",
       }}
       send={sendTurn}
       renderReplyActions={replyActions}

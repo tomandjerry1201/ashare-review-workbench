@@ -166,7 +166,7 @@ test("输入代码的页面都接上了同一个搜索框", () => {
   assert.match(debate, /const code = normalizeMarketSymbol\(symbol\) \?\? "";/, "sh600519 这类写法也能开始辩论");
   assert.match(debate, /if \(!\/\^\\d\{6\}\$\/\.test\(c\)\) \{ setError\(/, "开始前仍按 A 股 6 位代码把关");
   assert.match(debate, /<button onClick=\{start\} disabled=\{!canStart\}/);
-  assert.match(debate, /多空辩论目前只支持 A 股。\{code\} 是/);
+  assert.match(debate, /多空辩论目前只支持 A 股[，。]\{code\} 是/);
   assert.match(debate, /setRunCode\(c\);/, "跑到一半换股票，显示的仍是开始时那只");
   assert.doesNotMatch(research, /<Debate\b/, "个股深挖不再内嵌辩论");
   assert.match(research, /<Link to=\{`\/debate\?symbol=\$\{encodeURIComponent\(chartSymbol\)\}`\}/, "页头按钮带着这只去多空辩论");

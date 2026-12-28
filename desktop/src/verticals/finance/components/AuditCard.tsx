@@ -137,17 +137,12 @@ export function AuditCard() {
     <GlassCard className="mt-4">
       <div className="mb-1 flex flex-wrap items-center gap-2">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold"><ShieldCheck className="h-4 w-4 text-primary" /> 防篡改核对</h3>
-        <span className="text-xs text-muted-foreground">研究结束、记录保存时都会在本地登记簿里记一个指纹</span>
         <button type="button" onClick={verify} disabled={busy !== null} className={cn(BTN, "ml-auto")}>
           {busy === "verify" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
           {report ? "重新核对" : "核对"}
         </button>
       </div>
-      {!report && !busy && (
-        <p className="text-sm text-muted-foreground">
-          点「核对」检查研究报告、证据、原始数据和研究记录、持仓流水等有没有被人绕开软件改过或删掉。只读，不会改任何东西。
-        </p>
-      )}
+      {!report && !busy && <p className="text-sm text-muted-foreground">点「核对」检查本机记录是否被改动（只读）。</p>}
       {busy === "verify" && <p role="status" className="text-sm text-muted-foreground">正在逐个文件重算指纹…</p>}
       {err && <p role="alert" className="mt-2 text-sm text-destructive">{err}</p>}
 

@@ -44,7 +44,6 @@ export function BacktestCharts({ view }: { view: BacktestView }) {
       <div className="flex items-center gap-2">
         <LineIcon className="h-4 w-4 text-primary" />
         <h2 className="text-base font-semibold">回测图表</h2>
-        <span className="text-xs text-muted-foreground">图里的数直接取自回测工具，与上面的报告同源</span>
       </div>
 
       {equity && <Section title={`累计收益：策略对${view.benchmarkLabel}`}
@@ -67,7 +66,7 @@ export function BacktestCharts({ view }: { view: BacktestView }) {
         </Section>}
       </div>}
 
-      {c && <Section title="扣费前后对照" note="同一套信号把费用和滑点设为零再跑一遍，只用来量成本；现实里做不到零成本">
+      {c && <Section title="扣费前后对照">
         {"error" in c ? <p className="text-xs text-muted-foreground">{c.error}</p> : <div className="space-y-2">
           <div className="max-w-xl overflow-x-auto">
             <table className="w-full text-xs">

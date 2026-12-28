@@ -102,8 +102,7 @@ const RANK: Col = { key: "rank", head: "#", cell: (r: WatchRow & { rank: number 
 function AlertFeed({ v, threshold, scope, onThreshold, onScope }: { v: WatchView; threshold: number; scope: Scope; onThreshold: (n: number) => void; onScope: (s: Scope) => void }) {
   const shown = filterAlerts(v.alerts, threshold, scope);
   return (
-    <Section icon={Zap} title="盘中异动"
-      hint={`急拉 / 急跌(${v.rules.window_min} 分钟内 ±${v.rules.surge_pct}%)· 封板 / 开板 · 同一只同一类 ${v.rules.cooldown_min} 分钟内不重复。客观行情事件,不是推荐也不是预测。`}>
+    <Section icon={Zap} title="盘中异动">
       <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px]">
         <div role="group" aria-label="急拉急跌的幅度" className="inline-flex items-center gap-1 rounded-lg border border-border/60 p-0.5">
           {THRESHOLDS.map((t) => (
@@ -121,7 +120,6 @@ function AlertFeed({ v, threshold, scope, onThreshold, onScope }: { v: WatchView
             </button>
           ))}
         </div>
-        <span className="text-[11px] text-muted-foreground">只筛这一页;封板、开板一直显示。低于 {v.rules.surge_pct}% 的变动不记。</span>
       </div>
       {shown.length === 0 ? (
         <p role="status" className="text-[13px] text-muted-foreground">
@@ -167,14 +165,14 @@ export function LiveView({ v, threshold, scope, ladderMin, onThreshold, onScope,
         </span>
         {paused
           ? <span role="status" className="text-warning">页面在后台,已暂停刷新(北京时间 {v.clock} 的读数);切回来就接着取</span>
-          : <span className="text-muted-foreground">北京时间 <b className="font-mono text-foreground">{v.clock}</b> · {v.detecting ? "每 3 秒刷新" : `每 ${Math.round(v.poll_ms / 1000)} 秒刷新`};实际时效以行情时间为准</span>}
+          : <span className="text-muted-foreground">北京时间 <b className="font-mono text-foreground">{v.clock}</b> · {v.detecting ? "每 3 秒刷新" : `每 ${Math.round(v.poll_ms / 1000)} 秒刷新`}</span>}
         {error && <span role="alert" className="text-warning">这次没取到:{error}。先显示上一次的内容,稍后自动重试</span>}
       </div>
 
       <AlertFeed v={v} threshold={threshold} scope={scope} onThreshold={onThreshold} onScope={onScope} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Section icon={Wallet} title="持仓" hint="只列现价、今日涨跌和浮动盈亏 %;股数和成本在「自选与持仓」页。">
+        <Section icon={Wallet} title="持仓">
           <StockTable label="持仓" rows={v.holdings} cols={[NAME, PRICE, PCT, PNL]} empty="还没有 A 股持仓(B 股、港美股不在这里盯)。" />
         </Section>
         <Section icon={Wallet} title="自选">
@@ -182,8 +180,7 @@ export function LiveView({ v, threshold, scope, ladderMin, onThreshold, onScope,
         </Section>
       </div>
 
-      <Section icon={Layers} title={v.ladder ? `昨日梯队(${v.ladder.sample_date} 涨停 ${v.ladder.rows.length} 只,最高 ${v.ladder.highest} 板)` : "昨日梯队"}
-        hint="上一个交易日收盘仍封在涨停的票,今天走得怎么样。「封住」= 现价在涨停价(只在连续竞价和收盘后说)。">
+      <Section icon={Layers} title={v.ladder ? `昨日梯队(${v.ladder.sample_date} 涨停 ${v.ladder.rows.length} 只,最高 ${v.ladder.highest} 板)` : "昨日梯队"}>
         {!v.ladder ? <p className="text-[13px] text-muted-foreground">昨日梯队这次没取到,看下面的说明。</p> : (
           <>
             {ls && (
@@ -207,7 +204,7 @@ export function LiveView({ v, threshold, scope, ladderMin, onThreshold, onScope,
       </Section>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Section icon={Building2} title={v.bigcap ? `大票涨幅前十(500 亿以上 ${v.bigcap.total} 只)` : "大票涨幅前十"} hint="市值 500 亿以上的票每 30 秒取一次;下面附跌幅前五。">
+        <Section icon={Building2} title={v.bigcap ? `大票涨幅前十(500 亿以上 ${v.bigcap.total} 只)` : "大票涨幅前十"}>
           {!v.bigcap ? <p className="text-[13px] text-muted-foreground">大票名单这次没取到。</p> : (
             <>
               <StockTable label="大票涨幅前十" rows={v.bigcap.top} cols={[NAME, PRICE, PCT, AMOUNT]} empty="大票行情还没取到。" />
@@ -220,7 +217,7 @@ export function LiveView({ v, threshold, scope, ladderMin, onThreshold, onScope,
             </>
           )}
         </Section>
-        <Section icon={BarChart3} title={v.turnover ? `昨日成交额前十(${v.turnover.date})` : "昨日成交额前十"} hint="上一个交易日成交额最大的十只,看今天的表现;成交额是今天的。">
+        <Section icon={BarChart3} title={v.turnover ? `昨日成交额前十(${v.turnover.date})` : "昨日成交额前十"}>
           {!v.turnover ? <p className="text-[13px] text-muted-foreground">昨日成交额前十这次没取到。</p>
             : <StockTable label="昨日成交额前十" rows={v.turnover.rows} cols={[RANK, NAME, PRICE, PCT, AMOUNT]} empty="没有数据。" />}
         </Section>

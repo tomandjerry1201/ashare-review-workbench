@@ -11,18 +11,17 @@ import { Caliber } from "./Caliber";
 import { countColor, coverageNote, finite, hhmm, pctColor, plain, rate, ratioOf, safeArray, safeRecord, signed, strengthColor, tierOrder } from "./format";
 import type { BoardStat, ByBoard, EventLedger, FeedbackCell, FeedbackDetail, FeedbackMatrix, LedgerEvent, LossEffect, SealQuality, ThemeNode, ThemeRow, ThemeStructure, ThemeTree } from "./types";
 
-export function Section({ icon: Icon, title, hint, caliber, available, reason, children }: {
-  icon: LucideIcon; title: string; hint?: string; caliber?: string;
+export function Section({ icon: Icon, title, caliber, available, reason, children }: {
+  icon: LucideIcon; title: string; caliber?: string;
   available?: boolean; reason?: string; children: ReactNode;
 }) {
   return (
     <div className="glass p-4">
-      <div className="mb-1 flex items-center gap-1.5">
+      <div className="mb-3 flex items-center gap-1.5">
         <Icon className="h-4 w-4 text-primary" />
         <h3 className="text-sm font-semibold">{title}</h3>
         {caliber && <Caliber text={caliber} />}
       </div>
-      {hint && <p className="mb-3 text-[11px] leading-relaxed text-muted-foreground">{hint}</p>}
       {available === false
         ? <p className="text-[13px] text-muted-foreground">这一项没算出来:{plain(reason) || "原因不明"}</p>
         : children}
@@ -41,7 +40,6 @@ export function Matrix({ fm }: { fm?: FeedbackMatrix }) {
     <Section
       icon={Rows3}
       title="昨日强势股反馈"
-      hint="昨天涨停 / 炸板的票,今天分别落到哪一档。均值只说冷热,这张表告诉你亏钱集中在哪个板位。"
       available={fm?.available}
       reason={fm?.reason}
     >
@@ -121,7 +119,6 @@ export function LossEffectSection({ le }: { le?: LossEffect }) {
     <Section
       icon={AlertTriangle}
       title="亏钱效应 · 昨日涨停股今天吃了多少面"
-      hint="⚠️ 这一栏只统计【昨日涨停的那批票】今天的表现,不是全市场。判退潮先看昨天的强势股今天有多疼 —— 炸板率只说明板没封住,说明不了封不住之后亏多少。"
       caliber={"样本 = 昨日涨停池全部个股,收盘对收盘。\n" +
         "「跌超5%/7%」按当天收盘涨跌幅算,不看盘中最低;**恰好跌 5.00% / 7.00% 都算进去**。\n" +
         LIMIT_RULES_TEXT + "\n" +
@@ -168,7 +165,6 @@ export function SealQualitySection({ sq }: { sq?: SealQuality }) {
     <Section
       icon={Lock}
       title="封板质量"
-      hint="同样是涨停,开盘秒板不炸、和炸六次尾盘回封完全是两回事。"
       caliber={"分母 = 当天**最终涨停**的个股。\n" +
         "「没炸过」+「炸后回封」= 最终涨停家数(互补的两半)。\n" +
         "「开盘秒板」是**首封时间**维度(9:35 前首封),和上面两个重叠,所以单列在下面。\n" +
@@ -225,8 +221,6 @@ export function ThemeTreeView({ t }: { t?: ThemeTree }) {
     <Section
       icon={Network}
       title="题材事件树"
-      hint={"按涨停原因题材聚合(公开涨停揭秘或问财,源站归因非公司确认),不是行业分类 —— 「兵装重组」「间接投资长鑫科技」"
-        + "这类事件在行业分类里找不到。每行按复盘顺序摆:昨日反馈 → 几点首封 → 扩散几只 → 梯队多高 → 炸了几个。"}
       available={t?.available}
       reason={t?.reason}
     >
@@ -284,7 +278,6 @@ export function Themes({ ts }: { ts?: ThemeStructure }) {
     <Section
       icon={Layers3}
       title="行业结构 · 发酵节奏"
-      hint="⚠️ 这是「行业分类」视角(兜底)—— 真正的题材看题材事件树。行业≠题材:同一行业可能装着完全不同的炒作原因。这里的价值主要在「涨停时间分布」。"
       available={ts?.available}
       reason={ts?.reason}
     >
@@ -377,7 +370,6 @@ export function Ledger({ el }: { el?: EventLedger }) {
     <Section
       icon={ListTree}
       title="关键事件账本"
-      hint="按公开盘面规则归集已发生的关键事件。只陈述事实,不排序打分、不给参与倾向。"
       caliber={"事件是按规则自动挑的:当天最高板、炸板≥2次又回封、各题材最早封板的那只、\n" +
         "昨日板位最高的断板股(最多 6 只)、跌得最狠的(最多 5 只)。\n" +
         "「今天钱亏在哪」记的是**打板资金吃面的地方**,不是这些票都收跌 ——\n" +
@@ -413,7 +405,7 @@ export function BoardSystemSection({ bb }: { bb?: ByBoard }) {
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex w-full flex-wrap items-center gap-1.5 text-left">
         {open ? <ChevronDown className="h-4 w-4 text-primary" /> : <ChevronRight className="h-4 w-4 text-primary" />}
         <span className="text-sm font-semibold">分涨跌幅制度</span>
-        <span className="text-[11px] text-muted-foreground">有涨停的 {keys.length} 类 · 10cm / 20cm / 北交所 / ST 的晋级生态不同,混算对不上任何一种打法</span>
+        <span className="text-[11px] text-muted-foreground">有涨停的 {keys.length} 类</span>
         {extinct.length > 0 && (
           <span className="ml-auto rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-bold text-success">{extinct.join("、")} 当天零涨停</span>
         )}

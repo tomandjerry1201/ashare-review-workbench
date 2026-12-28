@@ -90,7 +90,7 @@ export function Backtest() {
 
   return (
     <div className="space-y-5">
-      <PageHeader title="回测" subtitle="把想验证的假设直接告诉 Agent。它会补齐必要条件、选择工具、执行回测，并自动保存完整报告。"
+      <PageHeader title="回测"
         actions={messages.length > 0 && <button onClick={reset} className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground">
           <Plus className="h-3.5 w-3.5" /> 新建会话
         </button>} />
@@ -105,7 +105,6 @@ export function Backtest() {
           {messages.length === 0 && <div className="mx-auto flex max-w-xl flex-col items-center py-16 text-center">
             <Bot className="mb-4 h-9 w-9 text-primary/60" />
             <p className="text-base font-medium">想验证什么，直接说。</p>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">可以从一句不完整的想法开始。Agent 会判断还缺哪些标的、时间范围、规则或对照，再继续追问。</p>
           </div>}
           {messages.map((m) => <div key={m.id} className={`flex gap-3 ${m.role === "user" ? "justify-end" : "justify-start"}`}>
             {m.role === "agent" && <div className="mt-1 grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-primary/15 text-primary"><Bot className="h-4 w-4" /></div>}
@@ -116,7 +115,7 @@ export function Backtest() {
           </div>)}
           {running && <div className="flex items-center gap-3 text-sm text-muted-foreground">
             <div className="grid h-7 w-7 place-items-center rounded-lg bg-primary/15 text-primary"><Loader2 className="h-4 w-4 animate-spin" /></div>
-            Agent 正在判断信息是否齐全；条件齐了以后会自动取数和逐条回测…
+            正在判断信息是否齐全并取数回测…
           </div>}
           <div ref={bottomRef} />
         </div>
@@ -133,7 +132,6 @@ export function Backtest() {
               {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             </button>
           </div>
-          <p className="mt-2 text-center text-[11px] text-muted-foreground/65">报告只依据真实工具返回生成；数据不足或口径不成立时会继续追问，不会硬算。</p>
           {archiveError && <p className="mt-2 text-center text-xs text-destructive">{archiveError}</p>}
         </div>
       </GlassCard>

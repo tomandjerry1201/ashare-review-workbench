@@ -34,9 +34,6 @@ function StatsView({ c }: { c: HistoryContext }) {
     <Section
       icon={Gauge}
       title="历史统计位置"
-      hint={"「涨停 40 家」是多还是少?光看绝对值判断不了 —— 要看它在历史上排第几。"
-        + "每行第二个百分数是历史分位(77% = 比 77% 的日子高),不是胜率;两头(≥85% 或 ≤15%)才额外标偏热 / 偏冷。"
-        + "炸板率、跌超5%家数是越高越冷,偏热 / 偏冷已经按这个方向判过。"}
       available={c.available}
       reason={c.available ? undefined : c.reason}
     >
@@ -81,7 +78,6 @@ function DiffView({ d }: { d: HistoryDiff }) {
     <Section
       icon={ArrowLeftRight}
       title={d.available ? `复盘日 vs ${d.prev_date}` : "复盘日 vs 前一交易日"}
-      hint="复盘最该先回答的是「今天和昨天有什么不同」。只列超过噪声阈值的变化 —— 涨停 40→43 不算变化。"
       available={d.available}
       reason={d.available ? undefined : d.reason}
     >
@@ -124,7 +120,7 @@ function SeriesTable({ r }: { r: HistoryResult }) {
   const readings = safeArray<Reading>(r.readings);
   const lines = seriesLines(safeArray<DayRow>(r.series));
   return (
-    <Section icon={Table2} title="逐日读数" hint="从新到旧。取不到的日子写原因、不填 0;没收盘的日子数字还会变。">
+    <Section icon={Table2} title="逐日读数">
       <div className="overflow-x-auto">
         <table className="w-full min-w-[640px] text-[12px] tabular-nums">
           <thead>
@@ -208,7 +204,6 @@ export function HistoryTab({ day, refreshNonce, onBusy }: ViewTabProps) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[12px] text-muted-foreground">六项读数在近 {days} 个交易日里的位置和走势</p>
         <WindowPicker value={days} options={HISTORY_WINDOWS} onChange={setDays} label="情绪历史看多少个交易日" />
       </div>
       <ViewSlot st={st} label="情绪历史" slow="第一次取要逐日拉东财数据,可能要几十秒">{(d) => <HistoryView r={d} />}</ViewSlot>

@@ -208,7 +208,6 @@ test("图表区真渲染：扣费对照、两处占比按 sharePct 显示、敏�
     const { BacktestCharts } = await r.load("/src/verticals/finance/components/BacktestCharts.tsx");
     const text = textOf(r.html(BacktestCharts, { view }));
     assert.match(text, /扣费前后对照/);
-    assert.match(text, /现实里做不到零成本/);
     assert.match(text, /重抽样 10000 次里为正的比例 >99\.9%/, "不是每次都为正就不能显示 100%");
     assert.match(text, /<0\.1% 收益为正/, "有为正的格子就不能显示 0%");
     assert.doesNotMatch(text, /100\.0%|(?<![\d.])0\.0% 收益为正/);

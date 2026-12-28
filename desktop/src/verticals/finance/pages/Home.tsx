@@ -18,8 +18,7 @@ export function Home() {
       <FinanceHomeAgent />
       <section id="home-features" className="mt-5" aria-labelledby="feature-heading">
         <div className="mb-3 flex items-end justify-between gap-4">
-          <div><p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-primary">Workbench</p><h2 id="feature-heading" className="mt-1 text-lg font-bold">研究工具，一站直达</h2></div>
-          <span className="text-xs text-muted-foreground">常用功能</span>
+          <h2 id="feature-heading" className="text-lg font-bold">研究工具，一站直达</h2>
         </div>
         <div data-feature-grid className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           {HOME_FEATURE_GROUPS.map((group, index) => (

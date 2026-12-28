@@ -38,7 +38,6 @@ export function ResearchReport({ result }: { result: Awaited<ReturnType<typeof b
       </article>
       {result.appendix && <details ref={panel} className="research-evidence rounded" open>
         <summary className="cursor-pointer text-sm font-semibold">证据附录</summary>
-        <p className="mb-4 mt-2 text-xs leading-6 text-muted-foreground">点击正文引用可定位到同一次运行的证据或计算记录；计算的输入引用也可继续追溯。没有对应记录的编号保留为普通文字，不推断缺失出处。</p>
         <div className="prose prose-sm dark:prose-invert max-h-[70vh] max-w-none overflow-auto break-words">
           <ReactMarkdown remarkPlugins={[remarkGfm, citationPlugin(ids, prefix, true)]} components={components}>{result.appendix}</ReactMarkdown>
         </div>

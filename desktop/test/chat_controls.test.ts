@@ -11,7 +11,6 @@ test("聊天实际渲染停止入口，并修复裸链接末尾中文标点而�
     const { AiComposer, AiMessages } = await server.ssrLoadModule("/src/core/ai/AiMessages.tsx");
     const stopped = renderToStaticMarkup(createElement(AiComposer, { placeholder: "问问题", disabled: true, onSend: () => {}, onStop: () => {} }));
     assert.match(stopped, />停止</); assert.doesNotMatch(stopped, /<button[^>]*disabled/);
-    assert.match(stopped, /可先写下一问/);
     const info = renderToStaticMarkup(createElement(AiMessages, { loading: false, err: null, info: "已停止等待", msgs: [] }));
     assert.match(info, /role="status"/);
     assert.doesNotMatch(info, /text-destructive/);

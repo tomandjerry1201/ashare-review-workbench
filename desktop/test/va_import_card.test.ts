@@ -91,8 +91,8 @@ test("卡片:首屏有说明和目录输入框;目录没填不能预览;放在�
     const { VaImportCard } = await r.load(CARD);
     const html = r.html(VaImportCard, {});
     const t = textOf(html);
-    assert.match(t, /^从旧版导入 用过旧版 Vibe AStock（Python 版）的/);
-    assert.match(t, /先预览，不会写；确认后才导入，导入前自动备份。旧版的文件只读、不改。可以重复导，以前导过的会跳过。/);
+    assert.match(t, /^从旧版导入 先预览后导入，导入前自动备份/);
+    assert.match(t, /旧版文件只读不改/);
     assert.match(html, /aria-label="旧版数据目录"/);
     assert.match(html, /<button type="submit" disabled=""[^>]*>预览<\/button>/, "目录还没读到时预览按钮不可点");
   });

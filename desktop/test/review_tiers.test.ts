@@ -62,7 +62,5 @@ test("每日复盘页:按业务日取分档,只用那一天的;提示词带分�
   assert.match(TIER_PROMPT_RULES, /不超过 25 个字/);
   const card = read("components/ReviewTiersCard.tsx");
   assert.doesNotMatch(card, /text-danger|text-success|bg-danger|bg-success|text-red|text-green/);
-  assert.match(card, /也不是推荐/);
-  assert.match(card, /不是核验过的因果/);
   assert.match(card, /\{topOf\(g\) && [\s\S]*?topText\(topOf\(g\)!\)[\s\S]*?ladderText\(g\)/, "每组显示最高板与梯队;连板数没取到时不显示");
 });

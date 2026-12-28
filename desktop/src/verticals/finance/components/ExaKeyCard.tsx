@@ -8,7 +8,8 @@ const BUTTON = "inline-flex items-center gap-1.5 rounded-md border border-border
 
 function TestButton({ testing, disabled, onClick }: { testing: boolean; disabled: boolean; onClick: () => void }) {
   return (
-    <button type="button" disabled={disabled || testing} onClick={onClick} className={BUTTON}>
+    <button type="button" disabled={disabled || testing} onClick={onClick} className={BUTTON}
+      title="用当前 Key 向 Exa 付费接口发一次最小搜索，消耗少量额度">
       {testing && <LoaderCircle className="h-3 w-3 animate-spin" />}测试付费接口
     </button>
   );
@@ -39,9 +40,7 @@ export function ExaKeyCardView({
     <GlassCard>
       <h3 className="mb-1 font-semibold">联网搜索（Exa，选填）</h3>
       <p className="mb-3 text-xs text-muted-foreground">
-        未填时 AI 联网搜索走 Exa 免 key 公共接口；填了自己的 Exa API Key（在 exa.ai 控制台获取）后，
-        搜索改走你的 Exa 账号。Key 只存在这台电脑上，只发给 Exa；不填也能正常搜索。
-        「测试付费接口」会用当前 Key 向 Exa 付费接口发一次最小搜索（1 条结果），消耗你 Exa 账号的少量额度。
+        Key 只保存在本机，只发给 Exa；未填时走 Exa 免 key 公共接口。
       </p>
       {err && <p role="alert" className="mb-2 text-xs text-destructive">{err}</p>}
       {st?.source === "env" && (

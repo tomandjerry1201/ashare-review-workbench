@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { ClipboardCheck, History } from "lucide-react";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { backend, ApiError } from "@/lib/backend";
@@ -93,16 +92,14 @@ export function VerdictPanel({ data, error, onChanged }: { data: VerdictResult |
   return <>
     {data.due.length > 0 && <GlassCard className="border-primary/30">
       <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold"><ClipboardCheck className="h-4 w-4 text-primary" />到期的判据({data.due.length})</h2>
-      <p className="mb-3 text-[11px] leading-5 text-muted-foreground">到了你写的日子。下面列出写下以来的公司公告,对照后自己标记;只记兑现与否,不算涨跌。</p>
       <ul className="space-y-3">{data.due.map((it) => <DueRow key={it.id} it={it} today={data.today} onSaved={onChanged} />)}</ul>
       {data.gaps.length > 0 && <p className="mt-3 text-[11px] text-muted-foreground">{data.gaps.join(";")}</p>}
     </GlassCard>}
 
     <GlassCard>
       <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold"><History className="h-4 w-4 text-muted-foreground" />判据回看</h2>
-      <p className="mb-3 text-[11px] leading-5 text-muted-foreground">只数你写的判据有没有兑现,不算涨跌、不算胜率。</p>
       {total === 0
-        ? <p className="text-sm text-muted-foreground">还没有判据。在 <Link to="/research" className="text-primary hover:underline">个股研究</Link> 页选一只股票,「概览」最下面的「我的论点与判据」里写一条带到期日的裁决点,到期时这里和「提醒」会告诉你。</p>
+        ? <p className="text-sm text-muted-foreground">还没有判据。</p>
         : <div className="grid gap-3 sm:grid-cols-2">{data.calibration.map((r) => {
           const cells: [string, number][] = [[r.met_label, r.met], [r.broken_label, r.broken], ["不再跟踪", r.dropped], ["到期没判", r.due_unjudged], ["还没到期", r.upcoming], ["没写到期日", r.no_due]];
           return <div key={r.type} className="rounded-xl border border-border/50 p-3">

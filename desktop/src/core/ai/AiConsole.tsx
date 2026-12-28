@@ -212,8 +212,8 @@ export function AiConsole({ open, onClose, send, configured, copy, renderReplyAc
               {threads.length === 0 && (
                 <p className="px-1 py-2 text-[11px] leading-relaxed text-muted-foreground/60">
                   {directoryReadable()
-                    ? "还没有记录。聊过的对话会按时间排在这儿，随时点回去接着聊。"
-                    : "聊天记录的目录暂时读不出来（浏览器里存的数据格式不对），之前的对话内容没有删。"}
+                    ? "还没有记录"
+                    : "聊天记录目录暂时读不出来；已保存的对话没有删。"}
                 </p>
               )}
               {threads.map((t) => (

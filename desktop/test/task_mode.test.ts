@@ -103,7 +103,7 @@ test("resumeTask 只按运行编号与路由指纹读取 Deep 状态，不发送
 test("我的研报隐藏内部档位，由系统自动选择并保留六阶段恢复能力", () => {
   assert.doesNotMatch(page, /auto: "Auto", quick: "Quick", deep: "Deep"/);
   assert.doesNotMatch(page, /aria-label="任务模式"/);
-  assert.match(page, /由系统自动判断/);
+  assert.match(page, /已选 \{selected\.length\} 份/);
   assert.match(page, /routeDecision\.reason/);
   assert.match(page, /请只选择同一个 A 股代码的资料/);
   assert.match(page, /DEEP_REPORT_LIMIT = 16/);

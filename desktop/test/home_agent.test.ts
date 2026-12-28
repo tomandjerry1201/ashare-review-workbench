@@ -48,7 +48,7 @@ test("首页保留工作流入口，聊天已开放实际联网与取数能力",
   assert.match(financeAgent, /<QuickAiConnect/);
   assert.match(financeAgent, /disabled=\{chat.loading \|\| !configured\}/);
   assert.match(financeAgent, /今天市场有哪些值得关注的变化/);
-  assert.match(financeAgent, /AI 会按需要联网搜索、取数、计算，并跟进研究任务/);
+  assert.match(financeAgent, /回答附实际工具记录/);
   assert.doesNotMatch(financeAgent, /agentEnabled|普通对话|Agent 已关闭/);
   assert.doesNotMatch(financeAgent, /不会自动取数或收集全网研报|不自动取数、不调用工具/);
   assert.match(financeAgent, /pending_research/);

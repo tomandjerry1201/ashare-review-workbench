@@ -120,8 +120,7 @@ export function VaImportCard() {
     <GlassCard>
       <h3 className="mb-1 font-semibold">从旧版导入</h3>
       <p className="mb-3 text-xs text-muted-foreground">
-        用过旧版 Vibe AStock（Python 版）的，可以把它存在这台电脑上的交易记录、模式卡、AI 复盘、明日验证条件、盘中快照和个股深挖搬进来。
-        先预览，不会写；确认后才导入，导入前自动备份。旧版的文件只读、不改。可以重复导，以前导过的会跳过。
+        先预览后导入，导入前自动备份；旧版文件只读不改，已导过的会跳过。
       </p>
       <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (dir.trim()) void look(); }}>
         <input className={`${INPUT} min-w-[16rem] flex-1 font-mono`} value={dir} disabled={!!busy}
@@ -142,7 +141,6 @@ export function VaImportCard() {
             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50">
             {busy === "import" && <LoaderCircle className="h-3 w-3 animate-spin" />}导入这 {preview.total} 项
           </button>
-          <span className="text-xs text-muted-foreground">写入前先在本机数据库留备份。</span>
         </div>
       ) : <p role="status" className="mt-3 text-xs text-muted-foreground">没有要导入的：能导的以前都导过了，或者都在上面列的跳过原因里。</p>)}
       {result && <VaImportResultView r={result} hide={hide} />}

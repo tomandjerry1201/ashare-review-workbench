@@ -132,7 +132,6 @@ function MarketStrip({ strip }: { strip: ReturnType<typeof useMarketStrip> }) {
             <div key={i} className="bg-card px-3 py-2 text-[11px] text-muted-foreground">{err ? "未取到" : "加载中…"}<p className="mt-0.5 font-mono text-[15px] leading-6 text-muted-foreground/40">—</p></div>
           ))}
       </div>
-      <p className="border-t border-border px-3 py-1.5 text-[10px] text-muted-foreground">腾讯行情快照，不是逐笔实时；指数只看涨跌，不代表个股。</p>
     </section>
   );
 }
@@ -303,10 +302,6 @@ export function HoldingsCard({ view, err, rows, live, pending }: {
               </tbody>
             </table>
           </div>
-          <p className="border-t border-border px-3 py-1.5 text-[10px] leading-4 text-muted-foreground">
-            成本按持仓页选的成本法，合计按币种分开、不换算。当日盈亏按最近一个交易日（现价 − 昨收）× 股数，这只当天有买卖或送转时显示「—」；不含分红。
-            点表头排序；「调整顺序」排的先后和持仓页共用，只记在这台电脑的浏览器里。
-          </p>
         </>}
       {view && view.issues.length > 0 && (
         <p className="border-t border-border px-3 py-1.5 text-[11px] text-warning">

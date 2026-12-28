@@ -47,7 +47,7 @@ export function PositionImport({ onFill, existingCodes }: { onFill: (values: Pos
 
   return <GlassCard className="mb-4">
     <h3 className="text-sm font-semibold">截图／表格导入</h3>
-    <p className="mt-1 text-xs text-muted-foreground">沿用已连接的 AI。文件内容会交给所选模型转写，仅生成草稿；不会自动写入或覆盖持仓。转写结束即清理本次暂存件，核对请使用原文件。</p>
+    <p className="mt-1 text-xs text-muted-foreground">文件内容会交给已连接的 AI 转写，仅生成草稿，不自动写入持仓。</p>
     <div className="mt-3 flex flex-wrap items-center gap-3">
       <label className="min-w-0 flex-1 text-xs">选择截图或文本表格
         <input aria-label="选择持仓导入文件" type="file" multiple disabled={busy}
@@ -61,7 +61,7 @@ export function PositionImport({ onFill, existingCodes }: { onFill: (values: Pos
       </button>
       {busy && <button type="button" onClick={cancel} className="rounded border border-border px-3 py-2 text-sm">取消转写</button>}
     </div>
-    <p className="mt-2 text-xs text-muted-foreground">每批最多 10 份，单份 8 MB、合计 20 MB。Excel 请先导出为 CSV；PDF 资料归档请使用「我的研报」。</p>
+    <p className="mt-2 text-xs text-muted-foreground">每批最多 10 份，单份 8 MB、合计 20 MB。</p>
     {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="mt-3 text-sm">{notice}</p>}
     {result && <div className="mt-4 space-y-3" aria-live="polite">
@@ -76,7 +76,7 @@ export function PositionImport({ onFill, existingCodes }: { onFill: (values: Pos
         </dl>
         {draft.uncertain.length > 0 && <p className="mt-2 text-sm">待核对：{draft.uncertain.join("；")}</p>}
         {draft.missing_required.length > 0 && <p className="mt-2 text-sm">缺少必填项：{draft.missing_required.join("、")}。请在下方手动补齐。</p>}
-        <p className="mt-2 text-xs text-muted-foreground">只带入代码、数量、成本；名称、账户、日期、备注不会从草稿写入。</p>
+        <p className="mt-2 text-xs text-muted-foreground">只带入代码、数量、成本。</p>
         <label className="mt-3 flex items-start gap-2 text-sm"><input type="checkbox" checked={!!reviewed[i]}
           onChange={e => setReviewed(old => ({ ...old, [i]: e.target.checked }))} />已对照原文件核对这三个值</label>
         <button type="button" disabled={!reviewed[i] || !!draft.missing_required.length}

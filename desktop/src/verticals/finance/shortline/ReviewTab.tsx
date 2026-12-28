@@ -199,7 +199,6 @@ export function Conditions({ date, conds, note, metrics, directions }: {
             className="rounded bg-primary px-3 py-1 text-[12px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-40">
             {busy ? "加入中…" : "加进明日验证"}
           </button>
-          <span className="text-[11px] text-muted-foreground">加进去的条件下一个交易日收盘后自动对账;要改去「明日验证」分页。</span>
           {msg && <span role="status" className={cn("text-[12px]", msg.ok ? "text-muted-foreground" : "text-destructive")}>{msg.text}</span>}
         </div>
       )}
@@ -290,8 +289,7 @@ export function ReviewView({ r, onChanged, pick: pickProp, onPick }: { r: Review
 
   return (
     <div className="space-y-3">
-      <Section icon={Sparkles} title="AI 复盘"
-        hint="情绪、资金、题材、龙虎榜、龙头五段各看自己那几块数据、各用一个新对话写,最后汇总并给明日验证提建议。写完程序逐个核对数字和证据编号。每次写完存一版,不覆盖旧版;写一次要几分钟,可以切去别的页面。">
+      <Section icon={Sparkles} title="AI 复盘">
         <div className="flex flex-wrap items-center gap-2">
           {running ? (
             <>

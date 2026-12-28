@@ -13,8 +13,7 @@ function InboxPanel({ inbox, hide }: { inbox: Inbox; hide: boolean }) {
   const title = "值得回头看一眼的";
   if (!inbox.available) return <Panel title={title}><p className="text-[12px] text-muted-foreground">{inbox.reason}。</p></Panel>;
   return (
-    <Panel title={<>{title}<span className="ml-2 rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">{inbox.count} / {inbox.scanned} 笔</span></>}
-      hint={inbox.note}>
+    <Panel title={<>{title}<span className="ml-2 rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">{inbox.count} / {inbox.scanned} 笔</span></>}>
       <Notes kind="warn" items={[
         !inbox.baseline.history_enough && `交易还不到 ${inbox.baseline.min_history} 笔,「和自己的习惯比」那几类暂时不查:几笔的中位数不是习惯。`,
         inbox.rules_is_default && "规矩还是初值,「超过自己的规矩」那几类按初值查的。",
@@ -46,14 +45,13 @@ function InboxPanel({ inbox, hide }: { inbox: Inbox; hide: boolean }) {
 function ExcursionPanel({ st }: { st: Load<ExcursionView> }) {
   const [open, setOpen] = useState(false);
   const title = "是不是总在最高点前就跑了";
-  const hint = "结果只说了终点。最大浮盈 = 这笔最多曾赚到多少,最大浮亏 = 最多曾亏到多少,都按持有期的日线高低价算,是区间的边界,不代表盘中真能按那个价成交。";
   return (
-    <Slot st={st} label="最大浮盈浮亏" slow="第一次要逐笔取日线,可能要一会儿;取过的会缓存">
+    <Slot st={st} label="最大浮盈浮亏">
       {(x) => {
         const foot = <Notes items={[x.not_counted_note && `没算进来:${x.not_counted_note}。`, x.intraday_note]} />;
-        if (!x.available) return <Panel title={title} hint={hint}><p className="mb-2 text-[12px] text-muted-foreground">{x.reason}。</p>{foot}</Panel>;
+        if (!x.available) return <Panel title={title}><p className="mb-2 text-[12px] text-muted-foreground">{x.reason}。</p>{foot}</Panel>;
         return (
-          <Panel title={title} hint={hint}>
+          <Panel title={title}>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <Tile k="捕获率中位数" v={ratePct(x.median_capture_rate)} sub={`${x.capture_samples} 笔有过浮盈`} />
               <Tile k="盈利回吐中位数" v={pctSigned(x.median_give_back)} cls="text-warning" />
@@ -62,7 +60,6 @@ function ExcursionPanel({ st }: { st: Load<ExcursionView> }) {
             </div>
             {x.capture_note && <p className="mt-3 border-t border-border pt-2.5 text-[11px] leading-relaxed text-warning">{x.capture_note}</p>}
             <p className="mt-3 border-t border-border pt-2.5 text-[11px] leading-relaxed text-warning">{x.bias_note}</p>
-            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{x.caveat}</p>
             {!x.enough_samples && <p role="status" className="mt-1 text-[11px] font-semibold text-warning">只有 {x.trades} 笔,样本太少,别下结论。</p>}
             <div className="mt-1">{foot}</div>
             <button type="button" onClick={() => setOpen((o) => !o)} className={cn(BTN_GHOST, "mt-2")}>{open ? "收起逐笔" : `看逐笔(${x.items.length} 笔)`}</button>
@@ -121,7 +118,6 @@ const CELLS: { key: Quadrant; tag?: string; tint: string }[] = [
 
 function AttributionPanel({ st, hide }: { st: Load<AttributionView>; hide: boolean }) {
   const title = "看错了,还是没执行好";
-  const hint = "把「前一晚写给下一场的验证条件成立没成立」和「那天自己赚没赚」交叉起来。看对了却亏钱和看错了才亏钱是两个病:一个要改执行,一个要改读盘。";
   return (
     <Slot st={st} label="判断与执行归因">
       {(a) => {
@@ -130,9 +126,9 @@ function AttributionPanel({ st, hide }: { st: Load<AttributionView>; hide: boole
           a.skipped_undecided ? `${a.skipped_undecided} 笔那天的条件一半成立一半不成立,不算判对也不算判错` : null,
           a.skipped_no_amount ? `${a.skipped_no_amount} 笔没有成交明细或还没卖,算不出金额` : null,
         ];
-        if (!a.available) return <Panel title={title} hint={hint}><p className="mb-2 text-[12px] text-muted-foreground">{a.reason}。</p><Notes items={skips} /><Notes kind="warn" items={a.gaps ?? []} /></Panel>;
+        if (!a.available) return <Panel title={title}><p className="mb-2 text-[12px] text-muted-foreground">{a.reason}。</p><Notes items={skips} /><Notes kind="warn" items={a.gaps ?? []} /></Panel>;
         return (
-          <Panel title={title} hint={<>{hint} {a.note}</>}>
+          <Panel title={title}>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {CELLS.map((c) => {
                 const q = a.quadrants[c.key];

@@ -45,7 +45,7 @@ export function ResearchFailureNotice({ failure }: { failure: NonNullable<Resear
   return <div role="status" className="mt-3 rounded-md border border-border bg-muted/30 p-3 text-sm">
     <p className="font-medium">{failure.message}</p>
     <p className="mt-1 text-muted-foreground">{failure.action}</p>
-    <p className="mt-1 text-xs text-muted-foreground">已落盘资料保留在本次运行中；重新发起会建立新运行，不是从断点续跑。</p>
+    <p className="mt-1 text-xs text-muted-foreground">已落盘资料保留在本次运行中。</p>
     <a href={`${APP_BASE}settings`} className="mt-2 inline-block text-primary underline underline-offset-4">检查 AI 接入设置</a>
   </div>;
 }

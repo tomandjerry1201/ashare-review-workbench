@@ -41,9 +41,6 @@ export function Watch() {
     <div>
       <PageHeader
         title="盯盘"
-        subtitle={tab === "live"
-          ? "持仓与自选、昨日梯队、大票的当下读数和盘中异动 · 页面开着就自动刷新,实际时效以行情时间为准"
-          : "昨日涨停股的竞价强弱、全天几个时点的情绪路径、昨晚验证条件的盘中读数"}
         actions={tab === "intraday" ? (
           <>
             <label className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground">

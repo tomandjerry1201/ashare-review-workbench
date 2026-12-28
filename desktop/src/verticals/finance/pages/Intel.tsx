@@ -462,7 +462,7 @@ export function Intel() {
 
   return (
     <div>
-      <PageHeader title="资讯雷达" subtitle="多来源资讯中心：AI 帮你跨源捞资讯、提炼要点" />
+      <PageHeader title="资讯雷达" />
 
       <div className="mb-4 flex flex-wrap gap-2">
         {TABS.map(({ key, label, icon: Icon, integrated }) => (
@@ -492,14 +492,13 @@ export function Intel() {
           <EventsPanel />
         ) : (
           <>
-            <p className="text-sm text-muted-foreground">{cur.desc}</p>
-            <div className="mt-4 rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">该数据源规划中——可先用右侧「Investment News」看 12 赛道公开资讯，或用「A 股公告 / 公开新闻」看关注股动态。</div>
+            <div className="mt-4 rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">该数据源规划中</div>
           </>
         )}
       </GlassCard>
 
       <p className="mt-3 text-[11px] text-muted-foreground/60">
-        只做公开信息聚合、不做推荐、不预测涨跌。公告 / 新闻均来自你关注列表里个股的公开披露与公开源；赛道资讯已按合规词表过滤。今日要点由本地 Agent 组织数据，再交给你选择的模型完成推理。
+        只做公开信息聚合，不做推荐、不预测涨跌。
       </p>
       <Disclaimer />
     </div>
@@ -578,15 +577,6 @@ function EventsPanel() {
         </div>
       ))}
 
-      {/* 🔴 护栏与数字同屏 —— 照抄取数层原话，不改写 */}
-      {data.how_to_read.length > 0 && (
-        <div className="mt-4 rounded-lg border border-border/60 bg-muted/20 p-3">
-          <p className="mb-1 text-xs font-semibold text-muted-foreground">怎么读这组数</p>
-          {data.how_to_read.map((h: string) => (
-            <p key={h} className="text-[11px] leading-relaxed text-muted-foreground/80">{h}</p>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

@@ -36,10 +36,7 @@ function RegimeRow({ name, s }: { name: string; s: Stats }) {
 function SealCurve({ curve }: { curve: SealBucket[] }) {
   const rows = curve.filter((b) => b.sample > 0);
   return (
-    <Section icon={Clock3} title="首板 · 最后封板时间曲线"
-      hint={"同样是首板,什么时候把板最终封住决定了期望是正是负。数据源给的是最后封板时间,"
-        + "所以「晚」同时意味着封得晚、或中途炸开过又回封 —— 两者都指向同一件事:这个板不稳。"
-        + "只统计首板,连板股的封板时间含义不同,混在一起会污染结论。"}>
+    <Section icon={Clock3} title="首板 · 最后封板时间曲线">
       {rows.length === 0 ? <p className="text-[13px] text-muted-foreground">这个窗口里没有首板样本。</p> : (
         <div className="space-y-2">
           {rows.map((b) => {
@@ -60,7 +57,6 @@ function SealCurve({ curve }: { curve: SealBucket[] }) {
               </div>
             );
           })}
-          <p className="pt-1 text-[11px] text-muted-foreground/70">柱长 = 次日均收益;以 0 为中轴,右红左绿(红涨绿跌)。</p>
         </div>
       )}
     </Section>
@@ -85,7 +81,6 @@ function StrategyCard({ s, base }: { s: StrategyResult; base: number | null }) {
         )}
         {!!o.sample && o.sample < SMALL_SAMPLE && <span className="rounded bg-warning/15 px-2 py-0.5 text-[10px] font-bold text-warning">样本偏小</span>}
       </div>
-      <p className="mb-3 text-[11px] leading-relaxed text-muted-foreground">{s.desc}</p>
       {!o.sample ? <p className="text-[13px] text-muted-foreground">这个窗口里没有样本。</p> : (
         <>
           <div className="flex flex-wrap items-end gap-6">
@@ -145,7 +140,6 @@ export function SamplesView({ r }: { r: SamplesResult }) {
           <div className="flex items-center gap-1.5 pt-1">
             <ListChecks className="h-4 w-4 text-primary" />
             <h3 className="text-sm font-semibold">按打法分开看</h3>
-            <span className="text-[11px] text-muted-foreground">样本少于 {SMALL_SAMPLE} 只次的标「样本偏小」,读数波动大</span>
           </div>
           <div className="grid gap-4 md:grid-cols-2">
             {strategies.map((s) => <StrategyCard key={s.name} s={s} base={base} />)}
@@ -191,7 +185,6 @@ export function SamplesTab({ day, refreshNonce, onBusy }: ViewTabProps) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[12px] text-muted-foreground">前一天涨停的票,第二天收盘怎么样 · 不是策略回测</p>
         <WindowPicker value={days} options={SAMPLE_WINDOWS} onChange={setDays} label="涨停样本看多少个交易日" />
       </div>
       {/* 这段警告不能删也不能弱化:样本是「事后知道封住了」的名单,冲板失败的票完全不在统计里 */}

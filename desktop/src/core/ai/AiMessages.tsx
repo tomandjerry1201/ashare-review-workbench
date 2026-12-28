@@ -111,7 +111,7 @@ export function AiWaiting() {
   }, []);
   return <div className="text-xs text-muted-foreground">
     <p className="flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" />等待回答<span aria-live="off"> · 已等待 {seconds} 秒</span></p>
-    {seconds >= 20 && <p role="status" className="mt-1">尚未收到回答。耗时取决于模型与工具调用，可停止等待后缩小问题范围。</p>}
+    {seconds >= 20 && <p role="status" className="mt-1">尚未收到回答，可停止等待或缩小问题范围。</p>}
   </div>;
 }
 
@@ -174,7 +174,6 @@ export function AiComposer({
           发送
         </button>}
       </div>
-      {onStop && <p className="mt-2 text-[11px] text-muted-foreground">可先写下一问，当前回答结束后手动发送；草稿不会自动提交。</p>}
     </div>
   );
 }

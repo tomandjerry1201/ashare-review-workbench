@@ -149,10 +149,7 @@ export function ThesisPanel({ symbol, name }: { symbol: string; name?: string })
         //    后者会让用户以为自己没写过，而其实是没读到。
         <p className="mb-3 text-sm text-muted-foreground">{err ? "这一块没取到（见下方原因）" : "读取中…"}</p>
       ) : theses.length === 0 && criteria.length === 0 ? (
-        <p className="mb-3 text-sm leading-relaxed text-muted-foreground">
-          还没为这只标的写下论点。<span className="text-foreground">写一条</span>，
-          再配一个到期必判的裁决点 —— 以后每次打开就知道该回来核什么。
-        </p>
+        <p className="mb-3 text-sm text-muted-foreground">还没为这只标的写下论点。</p>
       ) : (
         <div className="mb-3 space-y-3">
           {(theses ?? []).map((t) => (

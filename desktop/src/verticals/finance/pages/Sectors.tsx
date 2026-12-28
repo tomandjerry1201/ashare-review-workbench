@@ -32,7 +32,7 @@ export function Sectors() {
     <div>
       <PageHeader
         title="产业研究"
-        subtitle={`${sectors.length} 个板块 · 每个都配好分步提示词：先读研报，再按栏目一页页梳理，由你的 AI 查资料完成`}
+        subtitle={`${sectors.length} 个板块 · 热门 ${hotCount} 个`}
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -61,9 +61,6 @@ export function Sectors() {
         ))}
       </div>
 
-      <p className="mt-4 text-center text-xs text-muted-foreground/60">
-        共 {sectors.length} 个板块，其中 {hotCount} 个热门 · 这里只给研究方法，内容由你的 AI 查资料产出，每个数字都要写明来源
-      </p>
       <Disclaimer />
     </div>
   );

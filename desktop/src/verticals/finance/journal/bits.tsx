@@ -8,15 +8,13 @@ import type { Load } from "./useJournal";
 /** 少于这么多笔有盈亏,分组读数只是噪声(VA 同) */
 export const SMALL_SAMPLE = 10;
 
-export function Panel({ title, hint, actions, children, className }: { title: ReactNode; hint?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+export function Panel({ title, actions, children, className }: { title: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={cn("glass p-4 sm:p-5", className)}>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
         <h3 className="text-sm font-semibold">{title}</h3>
         {actions && <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
       </div>
-      {hint && <p className="mb-3 mt-1 text-[11px] leading-relaxed text-muted-foreground">{hint}</p>}
-      {!hint && <div className="mb-3" />}
       {children}
     </section>
   );
@@ -33,10 +31,10 @@ export function Tile({ k, v, sub, cls, title }: { k: string; v: string; sub?: Re
 }
 
 /** 一组分组读数。净盈亏是金额,隐私模式遮;百分比不遮 */
-export function GroupTable({ title, hint, groups, hide, empty }: { title: string; hint: string; groups: readonly Group[]; hide: boolean; empty?: string }) {
+export function GroupTable({ title, groups, hide, empty }: { title: string; groups: readonly Group[]; hide: boolean; empty?: string }) {
   const rows = groups.filter((g) => g.count > 0);
   return (
-    <Panel title={title} hint={hint}>
+    <Panel title={title}>
       {!rows.length ? <p className="text-[12px] text-muted-foreground">{empty ?? "还没有可分组的交易"}</p> : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[460px] text-[12px] tabular-nums">
@@ -75,7 +73,6 @@ export function GroupTable({ title, hint, groups, hide, empty }: { title: string
           </table>
         </div>
       )}
-      <p className="mt-2 text-[10px] text-muted-foreground/80">笔数写成「有盈亏的 / 全部」;胜率不算持平;净盈亏只加有成交明细的、已卖出的部分。</p>
     </Panel>
   );
 }
@@ -92,12 +89,11 @@ export function Notes({ items, kind = "muted" }: { items: readonly (string | nul
 }
 
 /** 慢视图的三种状态 */
-export function Slot<T>({ st, label, slow, children }: { st: Load<T>; label: string; slow?: string; children: (d: T) => ReactNode }) {
+export function Slot<T>({ st, label, children }: { st: Load<T>; label: string; children: (d: T) => ReactNode }) {
   if (st.state === "loading") {
     return (
       <div className="glass flex min-h-[8rem] flex-col items-center justify-center gap-1 p-6 text-center">
         <p role="status" className="text-sm text-muted-foreground">{label}加载中…</p>
-        {slow && <p className="text-[11px] text-muted-foreground/70">{slow}</p>}
       </div>
     );
   }

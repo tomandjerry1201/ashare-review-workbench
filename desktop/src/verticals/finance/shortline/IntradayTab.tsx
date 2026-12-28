@@ -60,8 +60,8 @@ function Auction({ snap, reason, basisLabel }: { snap: Snapshot | null; reason: 
   const c = snap.cohort;
   const tiers = Object.entries(c.by_tier ?? {});
   return (
-    <Section icon={Gavel} title={`昨日涨停股 · 今日竞价强弱(${snap.clock} 存)`}
-      hint={`样本是 ${snap.prev_date} 收盘封住的 ${c.expected} 只,取到竞价行情 ${c.sample} 只。口径:${basisLabel}。`}>
+    <Section icon={Gavel} title={`昨日涨停股 · 今日竞价强弱(${snap.clock} 存)`}>
+      <p className="mb-2 text-[11px] text-muted-foreground" title={`口径:${basisLabel}`}>样本 {c.sample}/{c.expected} · {snap.prev_date} 涨停</p>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <Big value={signed(c.median)} label="中位数(多数人的体感)" className={pctColor(c.median)} />
         <Big value={signed(c.avg)} label="均值" className={pctColor(c.avg)} />
@@ -71,7 +71,7 @@ function Auction({ snap, reason, basisLabel }: { snap: Snapshot | null; reason: 
       {c.coverage_rate < 0.8 && <p className="mt-2 text-[11px] text-warning">当时只取到 {rate(c.coverage_rate)} 的样本,读数不代表全体。</p>}
       {tiers.length > 0 && (
         <div className="mt-4 border-t border-dashed border-border pt-3">
-          <div className="mb-2 text-[11px] font-semibold text-muted-foreground">分昨日板位 —— 首板和高位板的竞价含义完全不同</div>
+          <div className="mb-2 text-[11px] font-semibold text-muted-foreground">分昨日板位</div>
           <div className="flex flex-wrap gap-3">
             {tiers.map(([k, t]) => (
               <div key={k} className="min-w-[8.5rem] flex-1 rounded-lg border border-border px-3 py-2">
@@ -85,7 +85,7 @@ function Auction({ snap, reason, basisLabel }: { snap: Snapshot | null; reason: 
       )}
       {safeArray(c.top_boards).length > 0 && (
         <div className="mt-4 border-t border-dashed border-border pt-3">
-          <div className="mb-2 text-[11px] font-semibold text-muted-foreground">最高标({c.top_board_level} 板)· 客观读数</div>
+          <div className="mb-2 text-[11px] font-semibold text-muted-foreground">最高标({c.top_board_level} 板)</div>
           <div className="flex flex-wrap gap-2">
             {c.top_boards.map((t) => (
               <span key={t.code} className="rounded-lg border border-border px-2.5 py-1 text-[12px]">
@@ -107,8 +107,7 @@ function PathTable({ slots, closed, today }: { slots: SlotRow[]; closed: boolean
   const saved = slots.filter((s) => s.snapshot);
   const maxAbs = Math.max(1, ...saved.map((s) => Math.abs(s.snapshot!.cohort.median)));
   return (
-    <Section icon={Route} title="今日情绪路径"
-      hint="同样是收盘 -2%,「早上 +3% 一路杀下来」和「早上 -5% 修复上来」是完全不同的两天,只看收盘值读不出这个差别。上排是昨日涨停股的中位涨幅(承接强弱),下面是当时全市场的涨停 / 炸板家数(扩散或退潮)。">
+    <Section icon={Route} title="今日情绪路径">
       {saved.length === 0 ? <p role="status" className="text-[13px] text-muted-foreground">{closed ? "这一天休市,没有盘中路径。" : today ? "这一天还没有存到时点快照。后台在 09:25 / 09:35 / 10:00 / 11:30 / 14:00 / 15:00 自动存,程序开着就行。" : "这一天没存到时点快照(当时程序没开着,或取数失败)。"}</p> : (
         <>
           <div className="flex items-end gap-3" aria-hidden>
@@ -153,10 +152,6 @@ function PathTable({ slots, closed, today }: { slots: SlotRow[]; closed: boolean
               </tbody>
             </table>
           </div>
-          <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-            「红盘 / 高开」:09:25 那张按开盘价算是高开占比,之后各时点按当时最新价算是红盘占比。样本标黄 = 当时行情只回来不到八成,那个点不代表全体。
-            09:25 是集合竞价,还没有当天的涨停 / 炸板池,所以那一行全市场家数是「—」。
-          </p>
         </>
       )}
     </Section>
@@ -178,8 +173,7 @@ function Checks({ checks, date, closed, today }: { checks: IntradayResult["check
     : today ? "还没存到时点快照,存下第一张后才有读数可对。条件在情绪复盘的「明日验证」里写。"
     : "这一天没存到时点快照,没有盘中读数可对。";
   return (
-    <Section icon={ClipboardCheck} title="昨晚的验证条件 · 盘中读数"
-      hint={`${checks.set_date ?? "上一个交易日"} 晚上在「明日验证」里写的条件,拿 ${date} 各时点的读数先对一对。盘中读数只是临时对照,成不成立以收盘为准;只在收盘后才有的读数如实标出来,不硬凑。`}>
+    <Section icon={ClipboardCheck} title="昨晚的验证条件 · 盘中读数">
       {items.length === 0 ? <p className="text-[13px] text-muted-foreground">{empty}</p> : (
         <div className="space-y-3">
           {items.map((it) => (
@@ -219,7 +213,7 @@ export function IntradayView({ r, onCapture, capturing, captureMsg }: { r: Intra
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[12px] text-muted-foreground">
-          {r.date}{r.today ? "(今天)" : ""} · {closed ? "休市,不存快照" : r.today ? "后台在每个时点的窗口里自动存一张(程序开着就行),过了时点补不回来" : "当天存下的时点快照,没存的补不回来"}
+          {r.date}{r.today ? "(今天)" : ""} · {closed ? "休市" : r.today ? "后台自动存时点快照" : "当天时点快照"}
         </p>
         {onCapture && !closed && (
           <button type="button" onClick={onCapture} disabled={capturing}

@@ -18,7 +18,7 @@ const PAGE = 100;
 function Overview({ v, hide }: { v: Ready; hide: boolean }) {
   const o = v.stats.overall;
   return (
-    <Panel title="自我体检" hint="只统计你自己记的交易:胜率不算持平;平均、最好、最差按盈亏百分比算,和仓位无关;净盈亏只加有成交明细、已经卖出的部分,已扣费用。">
+    <Panel title="自我体检">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         <Tile k="平均每笔" v={pctSigned(o.avg)} cls={tone(o.avg)} />
         <Tile k="胜率" v={ratePct(o.win_rate)} />
@@ -27,7 +27,7 @@ function Overview({ v, hide }: { v: Ready; hide: boolean }) {
         <Tile k="净盈亏(元)" v={hideIf(hide, moneySigned(o.net_pnl))} cls={tone(o.net_pnl)} sub={`${o.money_scored} 笔有成交明细`} />
       </div>
       <p className="mt-3 border-t border-border pt-2 text-[11px] text-muted-foreground">
-        共 {o.count} 笔({o.scored} 笔有盈亏)。这是对你自己历史行为的统计,不预测市场,也不给下一笔建议。
+        共 {o.count} 笔({o.scored} 笔有盈亏)。
       </p>
     </Panel>
   );
@@ -36,15 +36,13 @@ function Overview({ v, hide }: { v: Ready; hide: boolean }) {
 /** 情绪环境、板位两组(要取当天的盘面,慢,单独加载) */
 function EnvGroups({ env, hide }: { env: Load<EnvView>; hide: boolean }) {
   return (
-    <Slot st={env} label="按入场日环境分组" slow="第一次要逐日取情绪和涨停池,可能要十几秒;取过的会缓存">
+    <Slot st={env} label="按入场日环境分组">
       {(e) => !e.available ? (
-        <Panel title="按情绪环境 / 当时板位" hint={e.reason}><Notes items={e.gaps ?? []} kind="warn" /></Panel>
+        <Panel title="按情绪环境 / 当时板位"><p className="text-[12px] text-muted-foreground">{e.reason}。</p><Notes items={e.gaps ?? []} kind="warn" /></Panel>
       ) : (
         <>
-          <GroupTable title="按情绪环境" hide={hide} groups={e.by_regime}
-            hint="同一套打法在情绪强和情绪弱的日子完全是两回事:这是最该看的一组。按入场那天的情绪分数,在你自己交易过的日子里三等分。" />
-          <GroupTable title="按当时板位" hide={hide} groups={e.by_board}
-            hint="你买的那天它是首板、连板、炸板,还是根本没碰涨停。" />
+          <GroupTable title="按情绪环境" hide={hide} groups={e.by_regime} />
+          <GroupTable title="按当时板位" hide={hide} groups={e.by_board} />
           <div className="lg:col-span-2">
             <Notes items={[e.note, e.unsettled_trades ? `${e.unsettled_trades} 笔入场日当天还没收盘,收盘后才分组` : null]} />
             <Notes items={e.gaps} kind="warn" />
@@ -65,7 +63,7 @@ function Problems({ v, act }: { v: Ready; act: Act }) {
   const tags = [...v.orphans.map((p) => ({ ...p, what: "对不上交易的标注" })), ...v.conflicts.map((p) => ({ ...p, what: "重复的标注" }))];
   if (!v.issues.length && !tags.length && !v.skipped_non_a.length && !v.orphan_dividends && !v.invalid_cards) return null;
   return (
-    <Panel title="有几条记录算不了" hint="这些没进上面的统计。成交流水的问题去「我的股票」的交易流水里改;多出来的标注可以直接删。">
+    <Panel title="有几条记录算不了">
       <div className="space-y-1.5 text-[12px]">
         {v.issues.map((p) => (
           <p key={p.id} className="text-warning">⚠️ {p.date} {p.symbol} 的一笔流水:{p.why}</p>
@@ -149,7 +147,7 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
     );
   }
   return (
-    <Panel title={`逐笔(${v.rows.length} 笔)`} hint="入场日新的在前。成交要改要删去「我的股票」的交易流水;这里改的是打法、备注、止损这些标注。"
+    <Panel title={`逐笔(${v.rows.length} 笔)`}
       actions={<Link to="/my-stocks?tab=hold" className="text-[12px] text-primary hover:underline">去改成交流水</Link>}>
       {msg && <p role="status" className="mb-2 text-[12px] text-destructive">{msg}</p>}
       <div className="overflow-x-auto">
@@ -245,9 +243,9 @@ export function RecordsTab({ v, env, hide, act }: { v: Ready; env: Load<EnvView>
       <Overview v={v} hide={hide} />
       <div className="grid gap-4 lg:grid-cols-2">
         <EnvGroups env={env} hide={hide} />
-        <GroupTable title="按打法" hide={hide} groups={v.stats.by_playbook} hint="打板、低吸、接力……哪种更适合你。没填打法的单独一组。" />
-        <GroupTable title="按是否按计划" hide={hide} groups={v.stats.by_planned} hint="「计划外」的单子是不是亏得更多:最容易发现纪律问题的一组。" />
-        <GroupTable title="按持有周期" hide={hide} groups={v.stats.by_hold} hint="按自然日分组;同日买卖不等于核实过能做 T。" />
+        <GroupTable title="按打法" hide={hide} groups={v.stats.by_playbook} />
+        <GroupTable title="按是否按计划" hide={hide} groups={v.stats.by_planned} />
+        <GroupTable title="按持有周期" hide={hide} groups={v.stats.by_hold} />
       </div>
       <TradeTable v={v} env={env} hide={hide} act={act} />
       <section className="glass p-4 sm:p-5"><FeeSettings settings={v.settings} act={act} /></section>

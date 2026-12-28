@@ -114,7 +114,7 @@ export function Calendar() {
   const noSymbols = data && data.symbols.length === 0;
   return <div>
     <PageHeader title="事件日历"
-      subtitle="自选和持仓接下来的公司事件,加上你在台账里写的裁决点、复核日和待办,排成一条时间轴。只列来源给的日期,不打分、不给买卖建议。"
+      subtitle="只列来源给的日期，不打分、不给买卖建议"
       actions={<>
         <SegmentedToggle label="看多少天" value={days} options={[...DAY_OPTIONS]} onChange={(v) => { setDays(v); storageSet("vr-calendar-days", v); }} disabled={loading} />
         <button type="button" onClick={() => { void load(true); void loadVerdicts(true); }} disabled={loading} className={BTN}><RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />{loading ? "取数中…" : "重新取数"}</button>
@@ -130,10 +130,10 @@ export function Calendar() {
     </div>
 
     {error && <p role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">{error}</p>}
-    {!data && !error && <p role="status" className="text-sm text-muted-foreground">正在取数…第一次要逐只查,自选多时需要十几秒到半分钟。</p>}
+    {!data && !error && <p role="status" className="text-sm text-muted-foreground">正在取数…</p>}
 
     {data && <div className="space-y-5">
-      {noSymbols && <GlassCard><p className="text-sm text-muted-foreground">自选和持仓都是空的,只能显示台账里的日子{groups.has("macro") ? "和宏观日历" : ""}。可以先去 <Link to="/my-stocks?tab=watch" className="text-primary hover:underline">自选股</Link> 加几只。</p></GlassCard>}
+      {noSymbols && <GlassCard><p className="text-sm text-muted-foreground">自选和持仓都是空的，只显示台账里的日子{groups.has("macro") ? "和宏观日历" : ""}。可以先到 <Link to="/my-stocks?tab=watch" className="text-primary hover:underline">自选股</Link> 添加。</p></GlassCard>}
 
       <VerdictPanel data={verdicts} error={vErr} onChanged={afterVerdict} />
 
@@ -143,13 +143,13 @@ export function Calendar() {
           <span className="font-mono text-xs text-warning">{e.date}</span>
           <span className="w-full sm:w-auto sm:flex-1"><EventInline e={e} /></span>
         </li>)}</ul>
-        <p className="mt-3 text-[11px] text-muted-foreground">论点原文在个股研究页可以看到;过了预约日的定期报告以公司公告为准。</p>
+        <p className="mt-3 text-[11px] text-muted-foreground">过了预约日的定期报告以公司公告为准。</p>
       </GlassCard>}
 
       <GlassCard>
         <h2 className="mb-4 flex items-center gap-2 text-sm font-semibold"><CalendarDays className="h-4 w-4 text-primary" />时间轴</h2>
         {byDate.length === 0
-          ? <p className="py-6 text-center text-sm text-muted-foreground">{groups.size === 0 ? "上面一类都没选。" : `这 ${data.window.days} 天里,选中的几类没有查到事件。`}{data.gaps.length > 0 ? "下面有没取到的来源,不代表那几只没有事件。" : ""}</p>
+          ? <p className="py-6 text-center text-sm text-muted-foreground">{groups.size === 0 ? "上面一类都没选。" : `这 ${data.window.days} 天里，选中的几类没有查到事件。`}</p>
           : <ol className="space-y-5">{byDate.map((d) => {
             const lab = dayLabel(d.date, today);
             return <li key={d.date}>
@@ -161,7 +161,7 @@ export function Calendar() {
 
       {data.gaps.length > 0 && <GlassCard>
         <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold"><SearchX className="h-4 w-4 text-muted-foreground" />没查到的({data.gaps.length})</h2>
-        <p className="mb-2 text-[11px] text-muted-foreground">这些来源这次没取到或没有来源,时间轴上没有它们的事件不代表真的没有。</p>
+        <p className="mb-2 text-[11px] text-muted-foreground">这些来源这次没取到或没有来源，不代表真的没有事件。</p>
         <ul className="space-y-1 text-xs text-muted-foreground">{data.gaps.map((g) => <li key={g}>{g}</li>)}</ul>
       </GlassCard>}
     </div>}

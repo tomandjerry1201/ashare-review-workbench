@@ -5,7 +5,7 @@ import { Columns3, Loader2, UserPlus } from "lucide-react";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { ApiError, backend, type LocalAgentStatus, type RunListItem } from "@/lib/backend";
 import {
-  COMPARE_BASIS, ROWS, SCOPE, agentChoices, compareMarkdown, compareNotes, engineDetail, engineName, scopeOf, when,
+  ROWS, SCOPE, agentChoices, compareMarkdown, compareNotes, engineDetail, engineName, scopeOf, when,
   type AgentChoice, type RunCompareResult,
 } from "@/lib/runCompareView";
 import { STATUS as RUN_STATUS } from "./ResearchRunItem";
@@ -110,9 +110,6 @@ export function RunCompareCard({ current, onRunWith, researchBusy = false }: {
         </button>
         {res && <SaveNoteButton key={res.runs.map((r) => r.run_id).join(",")} kind="研究对比" title={`${label} 各次研究过程对比`} content={compareMarkdown(res, statusText)} />}
       </div>
-      <p className="mb-3 text-[11px] leading-5 text-muted-foreground">
-        把这家公司的几次研究并排：取了多少资料、实际引用多少、报告数字对不对得上、写出了哪些缺口。{COMPARE_BASIS}
-      </p>
       {err && <p role="alert" className="text-sm text-destructive">{err}</p>}
       {res && <RunCompareTable res={res} />}
       {res && onRunWith && (
@@ -137,9 +134,8 @@ export function AskAnother({ res, agents, agentsErr, launch, researchBusy, onPic
       {agentsErr ? <p className="text-xs text-destructive">没查到本机有哪些 Agent：{agentsErr}</p>
         : agents === null ? <p className="text-xs text-muted-foreground">正在查本机已登录的 Agent…</p>
         : choices.length === 0 ? (
-          <p className="text-xs leading-5 text-muted-foreground">
-            本机没有已登录的订阅 Agent（Codex / Claude Code / WorkBuddy）。到<Link to="/settings" className="text-primary hover:underline">「接入 AI」</Link>登录一家，这里就能一键请它再研究；
-            用 API 的话，在「接入 AI」换一个模型，再点页面上方的「开始」。
+          <p className="text-xs text-muted-foreground">
+            没有已登录的订阅 Agent，可到<Link to="/settings" className="text-primary hover:underline">「接入 AI」</Link>配置。
           </p>
         ) : (
           <div className="flex flex-wrap gap-2">
@@ -151,8 +147,8 @@ export function AskAnother({ res, agents, agentsErr, launch, researchBusy, onPic
             ))}
           </div>
         )}
-      <p className="mt-2 text-[11px] leading-5 text-muted-foreground">
-        取数范围沿用这次的「{SCOPE[scope]}」；用那家订阅的额度，只这一次，不改「接入 AI」里的设置。
+      <p className="mt-2 text-[11px] text-muted-foreground">
+        取数范围沿用这次的「{SCOPE[scope]}」，用那家订阅的额度，不改「接入 AI」里的设置。
         {researchBusy && <span className="text-warning"> 页面上方还有一次研究在跑，跑完才能再开。</span>}
       </p>
       {launch && <p role="status" className={cn("mt-1.5 text-xs", launch.state === "failed" ? "text-destructive" : "text-primary")}>{launch.text}</p>}

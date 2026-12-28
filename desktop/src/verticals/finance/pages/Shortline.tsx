@@ -136,7 +136,7 @@ export function Shortline() {
     <div>
       <PageHeader
         title="情绪复盘"
-        subtitle={`${day ? `${day} · ` : ""}短线情绪在什么温度:昨天涨停的今天赚不赚钱、晋级顺不顺、钱亏在哪个板位、钱在哪些题材`}
+        subtitle={day ?? undefined}
         actions={
           <>
             <label className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground">
@@ -168,7 +168,7 @@ export function Shortline() {
         </p>
       )}
       {!date && ctx?.review_reason && (
-        <p className="mb-3 text-[12px] text-muted-foreground">默认看 <b className="text-foreground">{ctx.review_date}</b>({ctx.review_reason})</p>
+        <p className="mb-3 text-[12px] text-muted-foreground">默认复盘日 <b className="text-foreground">{ctx.review_date}</b>（{ctx.review_reason}）</p>
       )}
 
       <PageTabs label="情绪复盘的分页" value={tab} onChange={pickTab} options={TABS} />

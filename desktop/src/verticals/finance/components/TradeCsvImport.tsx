@@ -172,10 +172,8 @@ export function TradeCsvImport({ method, hide, onDone }: { method: CostMethod; h
       </button>
       {open && (
         <div className="mt-3 space-y-3">
-          <p className="text-xs leading-5 text-muted-foreground">
-            第一行写列名：<b className="text-foreground">日期、类型、代码</b>必填，数量、价格、费用、金额、比例、名称、备注按类型填（和上面「记一笔」一样）。
-            类型写 买入 / 卖出 / 现金分红 / 送转 / 期初持仓；A 股代码写满 6 位，港股写成 00700.HK，美股写代码。
-            可以在表格软件里选中整张表复制、粘贴到下面，也可以选 CSV 文件（Excel 工作簿请先另存为 CSV）。一次最多 {CSV_MAX_ROWS} 行。
+          <p className="text-xs text-muted-foreground">
+            第一行写列名：<b className="text-foreground">日期、类型、代码</b>必填；Excel 请先另存为 CSV，一次最多 {CSV_MAX_ROWS} 行。
           </p>
           <div className="flex flex-wrap gap-2">
             <button onClick={() => fileRef.current?.click()} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground">
@@ -195,7 +193,6 @@ export function TradeCsvImport({ method, hide, onDone }: { method: CostMethod; h
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary/15 px-4 py-1.5 text-sm font-medium text-primary hover:bg-primary/25 disabled:opacity-50">
               {busy && !preview ? <Loader2 className="h-4 w-4 animate-spin" /> : null}检查
             </button>
-            {hide && <span className="text-[11px] text-muted-foreground">隐私模式下输入框里的内容显示成圆点</span>}
           </div>
           {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
           {parsed && !parsed.ok && <p role="alert" className="text-xs text-destructive">{parsed.error}</p>}
@@ -258,7 +255,7 @@ export function TradeCsvImport({ method, hide, onDone }: { method: CostMethod; h
                   {busy && preview ? <Loader2 className="h-4 w-4 animate-spin" /> : null}导入选中的 {chosen.length} 笔
                 </button>
                 <span className="text-[11px] text-muted-foreground">
-                  {rechecking ? "正在按新的勾选重新核对，核对完才能导入。" : "写进去之前先在本机数据库留备份；要么全部写进去，要么一笔都不写。"}{skipped > 0 && `有 ${skipped} 笔写进去后不参与计算（原因见上），确认无误再导入。`}
+                  {rechecking ? "正在按新的勾选重新核对，核对完才能导入。" : "导入前自动备份，全部成功或全部不写。"}{skipped > 0 && `有 ${skipped} 笔写进去后不参与计算（原因见上），确认无误再导入。`}
                 </span>
               </div>
             </>

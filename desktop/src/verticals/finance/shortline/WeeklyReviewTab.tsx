@@ -63,7 +63,7 @@ export function MyWeekCard({ view, from, to, hide }: { view: JournalView | null;
   const head = (
     <p className="mb-2 flex flex-wrap items-baseline gap-x-2 text-sm font-semibold">
       <span className="inline-flex items-center gap-1.5"><BookOpenCheck className="h-4 w-4 text-primary" /> 本周我的交易</span>
-      <span className="text-[11px] font-normal text-muted-foreground">{md(from)} 到 {md(to)} · 只在本机算、只在这里显示,不发给 AI</span>
+      <span className="text-[11px] font-normal text-muted-foreground">{md(from)} 到 {md(to)} · 只在本机显示，不发给 AI</span>
     </p>
   );
   if (!view) return <div className="glass p-4">{head}<p className="text-[12px] text-muted-foreground">交易日志读取中…</p></div>;
@@ -165,8 +165,7 @@ export function WeeklyReviewView({ r, onChanged, myWeek, pick: pickProp, onPick 
 
   return (
     <div className="space-y-3">
-      <Section icon={NotebookPen} title="AI 周报"
-        hint={`写 ${r.week_start} 起这一周(到 ${r.date} 为止):情绪走势、题材轮动、明日验证回看三段各看自己那几块数据、各用一个新对话写,最后汇总并写下周看什么。写完程序逐个核对数字和证据编号。同一周写的几版都存着;写一次要几分钟,可以切去别的页面。`}>
+      <Section icon={NotebookPen} title="AI 周报">
         <div className="flex flex-wrap items-center gap-2">
           {running ? (
             <>

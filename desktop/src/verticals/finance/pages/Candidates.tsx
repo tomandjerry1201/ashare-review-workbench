@@ -96,7 +96,7 @@ export function Candidates() {
 
   return <div>
     <PageHeader title="候选池"
-      subtitle="在自选、持仓或某个指数的成分股里,按你设的条件逐只核对:每一条都写明满足、不满足还是缺数据。只排除、不排名,不打分、不给买卖建议。"
+      subtitle="只排除、不排名,不打分、不给买卖建议"
       actions={data ? <button type="button" onClick={() => void run(true)} disabled={loading} className={BTN}><RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />{loading ? "取数中…" : "重新取行情"}</button> : undefined} />
 
     <GlassCard className="mb-5">
@@ -109,12 +109,11 @@ export function Candidates() {
               {UNIVERSES.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}
             </select>
           </label>
-          <p className="pb-2 text-[11px] text-muted-foreground">指数成分取自中证 / 国证指数官网的成分文件;自选和持仓只核对 A 股。</p>
         </div>
 
         <div className="grid gap-x-5 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
           {METRICS.map((m) => <fieldset key={m.id} className="min-w-0">
-            <legend className="mb-1.5 text-xs text-muted-foreground">{m.label}<span className="ml-1 text-muted-foreground/70">({m.unit})</span>{m.hint && <span className="ml-1.5 text-[11px] text-muted-foreground/70">{m.hint}</span>}</legend>
+            <legend className="mb-1.5 text-xs text-muted-foreground">{m.label}<span className="ml-1 text-muted-foreground/70">({m.unit})</span></legend>
             <div className="flex items-center gap-2">
               <input type="text" inputMode="decimal" aria-label={`${m.label}下限`} placeholder="不限" value={form.ranges[m.id].min}
                 onChange={(e) => setRange(m.id, "min", e.target.value)} className={INPUT} />
@@ -133,12 +132,11 @@ export function Candidates() {
             <Filter className="h-4 w-4" />{loading ? "核对中…" : "开始核对"}
           </button>
         </div>
-        <p className="text-[11px] leading-5 text-muted-foreground">两头都可以只填一头;区间包含边界。没取到的值单独算「缺数据」,既不算满足也不算不满足。</p>
       </form>
     </GlassCard>
 
     {error && <p role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">{error}</p>}
-    {loading && !data && <p role="status" className="mb-4 text-sm text-muted-foreground">正在取数…指数成分股要分批取行情,第一次可能要十几秒到半分钟。</p>}
+    {loading && !data && <p role="status" className="mb-4 text-sm text-muted-foreground">正在取数…</p>}
 
     {data && <div className="space-y-5">
       <GlassCard>
@@ -152,7 +150,6 @@ export function Candidates() {
           {data.universe.label} 共 {data.universe.size} 只{data.universe.as_of ? `(成分文件日期 ${data.universe.as_of},${data.universe.source})` : `(${data.universe.source})`}
           {data.universe.size > 0 && <>{" · "}行情:{data.quotes.source}{data.quotes.fetched_at ? `,取于 ${shortTime(data.quotes.fetched_at)}(北京时间)${data.quotes.cached ? ",用的是缓存" : ""}` : ",这次没取到"}</>}
         </p>
-        <p className="mb-4 text-xs text-muted-foreground">按代码排列,不排名。「全部满足」只说明过了你设的这几条,不是选股结论。</p>
 
         {rows.length === 0
           ? <p className="py-6 text-center text-sm text-muted-foreground">
@@ -192,7 +189,6 @@ export function Candidates() {
 
       {data.gaps.length > 0 && <GlassCard>
         <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold"><SearchX className="h-4 w-4 text-muted-foreground" />没取到的({data.gaps.length})</h2>
-        <p className="mb-2 text-[11px] text-muted-foreground">没取到的不算「不满足」,也不代表真的不符合。</p>
         <ul className="space-y-1 text-xs text-muted-foreground">{data.gaps.map((g) => <li key={g}>{g}</li>)}</ul>
       </GlassCard>}
     </div>}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Upload, FileText, Trash2, Download, Loader2, FolderOpen, Bot, Search, Play, Route } from "lucide-react";
+import { Upload, FileText, Trash2, Download, Loader2, FolderOpen, Bot, Play, Route } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { ReportAnswer } from "../components/ReportAnswer";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -279,30 +279,15 @@ export function MyReports() {
 
   return (
     <div>
-      <PageHeader
-        title="我的研报"
-        subtitle="上传后自动提取正文并进入本地资料库；对话会检索引用，A 股研报还能进入个股研究。原文件只保存在本机。"
-      />
-
-      <div className="mb-4 grid gap-2 sm:grid-cols-2">
-        <div className="flex items-center gap-2 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-foreground/80">
-          <Search className="h-4 w-4 text-primary" /> 正文已建立本地检索索引
-        </div>
-        <div className="flex items-center gap-2 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-foreground/80">
-          <Bot className="h-4 w-4 text-primary" /> AI 回答会标注研报 id 与页码
-        </div>
-      </div>
-      <p className="mb-4 text-[11px] leading-relaxed text-muted-foreground">
-        隐私说明：原文件不会上传。材料任务只读取勾选文件；系统会根据目标自动选择处理方式。
-        模型只会收到本轮需要的已提取正文或命中片段，正式报告保存在本机。
-        未识别出代码的文件仍可在对话中检索。识别出的 A 股、港股、美股代码会用于归档分组、对话检索和同一标的个股研究的自动召回。
+      <PageHeader title="我的研报" />
+      <p className="mb-4 text-[11px] text-muted-foreground">
+        原文件只保存在本机；模型只收到本轮需要的正文片段。
       </p>
 
       <GlassCard className="ai-surface mb-4 border-primary/25">
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold"><Bot className="h-4 w-4 text-primary" /> 材料任务</h2>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">勾选下方资料，直接描述目标。系统会自动选择合适的处理方式，并说明原因。</p>
           </div>
           <button type="button" disabled={!reports.length || taskBusy || busy || deleting}
             onClick={() => setSelected(selected.length === reports.length ? [] : reports.map((report) => report.id))}
@@ -315,7 +300,7 @@ export function MyReports() {
           maxLength={8000} placeholder="例如：找出这些研报中关于收入变化、原因和风险提示的原文段落"
           className="w-full resize-y rounded-xl border border-border/70 bg-background/45 px-3 py-2.5 text-sm outline-none placeholder:text-muted-foreground/65 focus:border-primary/60 disabled:opacity-50" />
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-muted-foreground">已选 {selected.length} 份 · 由系统自动判断</p>
+          <p className="text-xs text-muted-foreground">已选 {selected.length} 份</p>
           <button type="button" onClick={() => void submitTask()} disabled={!selected.length || !objective.trim() || taskBusy || busy || deleting}
             className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-35">
             {taskBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
@@ -403,8 +388,8 @@ export function MyReports() {
           <button type="button" autoFocus disabled={deleting} onClick={closePanel} className="shrink-0 text-primary">关闭</button>
         </div>
         {panel.kind === "preview" ? <>
-          <p className="mb-3 text-xs text-muted-foreground">本地提取的正文，不保留原文件版式；完整文件可下载查看。{panel.truncated ? "内容较长，此处仅显示前 10 万字或已提取部分。" : ""}</p>
-          {panel.page && <p className="mb-2 text-xs text-primary">引用指向第 {panel.page} 页。请在下方正文中查找“第 {panel.page} 页”标记；若不在预览范围内，请下载原文件核对。</p>}
+          {panel.truncated && <p className="mb-3 text-xs text-muted-foreground">仅显示前 10 万字或已提取部分。</p>}
+          {panel.page && <p className="mb-2 text-xs text-primary">引用指向第 {panel.page} 页；若不在预览范围内，请下载原文件核对。</p>}
           <button type="button" onClick={() => void download(panel.report)} className="mb-3 text-sm text-primary">下载完整原文件</button>
           {panel.error ? <p role="alert">{panel.error}</p> : panel.text === undefined ? <p role="status">正在读取正文…</p> : <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words text-sm">{panel.text}</pre>}
         </> : <>
@@ -419,7 +404,7 @@ export function MyReports() {
         <GlassCard>
           <div className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
             <FolderOpen className="h-8 w-8 text-muted-foreground/40" />
-          还没有归档的研报。把研报拖进上面的框，正文提取成功后就会进入本地资料库。
+          还没有归档的研报。
           </div>
         </GlassCard>
       ) : (

@@ -207,7 +207,6 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
     <div>
       <PageHeader
         title="自选股"
-        subtitle="批量添加、一屏总览你关注的标的。数据只存本地、不上传。"
         actions={
           <div className="flex items-center gap-2">
             <button
@@ -240,7 +239,7 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
 
       <GlassCard className="mb-4">
         <label className="mb-1.5 block text-xs text-muted-foreground">
-          批量添加 —— 代码、中文名、拼音首字母都行，支持 A 股、港股、美股（逗号 / 空格 / 换行分隔）
+          批量添加自选（代码 / 中文名 / 拼音首字母，逗号 / 空格 / 换行分隔）
         </label>
         <div className="flex gap-2">
           <textarea
@@ -268,7 +267,7 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
         )}
         {pending.length > 0 && (
           <div className="mt-3 space-y-1.5">
-            <p className="text-xs text-muted-foreground">下面这些还没加上：有候选的点一下要加的那只，没找到的换成代码或全名再试。</p>
+            <p className="text-xs text-muted-foreground">这些还没加上：</p>
             {pending.map((it) => {
               const code = codeFallback(it);
               return (
@@ -334,7 +333,7 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
         </div>
         {codes.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground/60">
-            还没有自选股，用上面的框粘贴一串代码批量添加。
+            还没有自选股。
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -390,7 +389,6 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
             </table>
           </div>
         )}
-        {codes.length > 0 && <p className="mt-2 text-[11px] text-muted-foreground/70">点一行，在下面看它的 K 线；点表头排序（再点反过来，第三下恢复）。</p>}
         {heldErr && codes.length > 0 && <p className="mt-2 text-[11px] text-muted-foreground/70">没取到持仓，「持有」标记暂缺。</p>}
       </GlassCard>
 

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Bell, BellOff, CheckCheck, Clock, Inbox as InboxIcon, Play, Plus, Send, Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { Disclaimer } from "@/components/ui/Disclaimer";
 import { backend, ApiError } from "@/lib/backend";
 import { NOTIFY_CHANGED, WEBHOOK_KINDS, barkPushUrl, formatInboxTime, jobStatusLabel, type NotifyJob, type NotifyOverview, type WebhookKind } from "@/lib/notify";
 import { useAiPage } from "../../../core/ai/pageContext";
@@ -52,7 +53,6 @@ function JobRow({ job, busy, onToggle, onTime, onRun }: { job: NotifyJob; busy: 
         <Play className="h-3.5 w-3.5" />{busy || job.running ? "运行中…" : "立即运行"}
       </button>
     </div>
-    <p className="mt-2 text-xs leading-5 text-muted-foreground">{job.description}</p>
     {job.note && <p className="mt-1 text-xs leading-5 text-muted-foreground/80">上次:{job.note}</p>}
   </div>;
 }
@@ -86,7 +86,6 @@ function AddWebhook({ onAdd }: { onAdd: (b: { kind: WebhookKind; url: string; se
       placeholder={isBark ? "Bark 设备 Key（或 https://api.day.app/<key> 地址）" : `${meta.label}机器人的 Webhook 地址`} className={cn(INPUT, "w-full py-1.5 font-mono")} />
     {meta.signLabel && <input aria-label={meta.signLabel} type="password" autoComplete="off" spellCheck={false} value={secret} onChange={(e) => setSecret(e.target.value)}
       placeholder={`${meta.signLabel}(可不填)`} className={cn(INPUT, "w-full py-1.5 font-mono")} />}
-    <p className="text-[11px] leading-5 text-muted-foreground">{meta.hint}{!isBark && " 只用「自定义关键词」校验时,消息可能被平台拒收。"}</p>
     {formErr && <p role="alert" className="text-[11px] text-destructive">{formErr}</p>}
     <button type="submit" disabled={saving || !url.trim()} className={BTN}><Plus className="h-3.5 w-3.5" />{saving ? "添加中…" : "添加"}</button>
   </form>;
@@ -144,18 +143,16 @@ export function Inbox() {
   const sched = data?.scheduler;
   return <div>
     <PageHeader title="提醒"
-      subtitle="交易日开盘前自动整理「盘前提醒」、收盘后整理「收盘摘要」和「自选变化」放进这里,也可以推到系统通知、Bark 或飞书 / 企业微信 / 钉钉群。只列事实,不给买卖建议。"
       actions={inbox && inbox.total > 0 && <>
         <button type="button" onClick={() => void act("read", "inbox/read", { all: true })} disabled={!inbox.unread || busy !== null} className={BTN}><CheckCheck className="h-3.5 w-3.5" />全部标为已读</button>
         <button type="button" onClick={() => { if (confirm("清空收件箱?")) void act("clear", "inbox/clear", {}); }} disabled={busy !== null} className={cn(BTN, "hover:text-destructive")}><Trash2 className="h-3.5 w-3.5" />清空</button>
       </>} />
 
     <div role="note" className="mb-5 rounded-xl border border-warning/30 bg-warning/[0.06] px-4 py-3 text-xs leading-6 text-muted-foreground">
-      <p><b className="text-foreground">只在本程序运行时生效:</b>电脑关机或程序没开时不会运行;当天再打开时,过了时刻还没跑的任务会补跑一次。</p>
+      <p><b className="text-foreground">只在本程序运行时生效。</b>推送里的链接只在运行本程序的电脑上能打开（{sched?.ui_base ?? "本机地址"}）。</p>
       {sched?.gate_note && <p>{sched.gate_note}</p>}
-      {sched && !sched.running && <p className="text-warning">后台的定时任务现在没有启动(可能设置了 VRA_SCHEDULER=off),下面的任务不会按点运行,只能手动运行。</p>}
+      {sched && !sched.running && <p className="text-warning">后台定时任务没有启动，下面的任务只能手动运行。</p>}
       {sched?.gate?.status === "unavailable" && <p className="text-warning">今天({sched.gate.day})还没判断出该不该运行:{sched.gate.reason}</p>}
-      <p>推送里的链接是 {sched?.ui_base ?? "本机地址"},只在运行本程序的电脑上能打开。</p>
     </div>
 
     {error && <p role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">{error}</p>}
@@ -164,7 +161,7 @@ export function Inbox() {
     {data && <div className="grid gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
       <Section title={`收件箱${inbox!.unread ? ` · ${inbox!.unread} 条未读` : ""}`} icon={<InboxIcon className="h-4 w-4 text-primary" />}>
         {inbox!.items.length === 0
-          ? <p className="py-8 text-center text-sm text-muted-foreground">还没有消息。到点运行后会出现在这里;也可以在右边点「立即运行」先看一眼。</p>
+          ? <p className="py-8 text-center text-sm text-muted-foreground">还没有消息。</p>
           : <ul className="space-y-2">
             {inbox!.items.map((x) => <li key={x.id} className={cn("rounded-xl border p-3", x.read ? "border-border/50" : "border-primary/40 bg-primary/[0.04]", x.kind === "notice" && "border-warning/40")}>
               <div className="flex flex-wrap items-center gap-2">
@@ -193,16 +190,15 @@ export function Inbox() {
         </Section>
 
         <Section title="推送渠道" icon={<Send className="h-4 w-4 text-primary" />}>
-          <p className="mb-3 text-xs leading-5 text-muted-foreground">不开任何渠道也没关系,消息照样进收件箱。推送内容和收件箱里一样,外加一个本机链接。</p>
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border/60 p-3">
               <Switch on={s!.system} label="系统通知" disabled={!s!.system_supported} onChange={(v) => void act("system", "settings", { system: v })} />
               <span className="text-sm">系统通知</span>
               <button type="button" onClick={() => void test("system")} disabled={!s!.system_supported || busy !== null} className={cn(BTN, "ml-auto")}><Send className="h-3.5 w-3.5" />发送测试</button>
-              <p className="w-full text-[11px] leading-5 text-muted-foreground">
-                {s!.system_supported ? "macOS 第一次使用时,如果没弹出来,到「系统设置 → 通知」里允许「脚本编辑器」。" : "系统通知目前只支持 macOS 和 Linux;Windows 请用 Bark 或群机器人推送。"}
-                {testResult.system && <span className="ml-1 text-foreground">{testResult.system}</span>}
-              </p>
+              {(!s!.system_supported || testResult.system) && <p className="w-full text-[11px] text-muted-foreground">
+                {!s!.system_supported && "系统通知暂不支持当前系统。"}
+                {testResult.system && <span className="text-foreground">{testResult.system}</span>}
+              </p>}
             </div>
             {s!.webhooks.map((h) => <div key={h.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-border/60 p-3">
               <Switch on={h.enabled} label={`${h.enabled ? "停用" : "启用"}${h.label || h.kind_label}`} onChange={(v) => void act(`hook:${h.id}`, "webhooks/update", { id: h.id, enabled: v })} />
@@ -226,12 +222,16 @@ export function Inbox() {
             到
             <input type="time" aria-label="静默结束" defaultValue={s!.quiet.to} key={`t${s!.quiet.to}`} onBlur={(e) => { if (e.target.value && e.target.value !== s!.quiet.to) void act("quiet", "settings", { quiet: { to: e.target.value } }); }} className={cn(INPUT, "w-[8.5rem] py-1")} />
           </div>
-          <p className="mt-2 text-[11px] leading-5 text-muted-foreground">静默时段里只进收件箱、不推送。同一条内容 24 小时内只推一次;同一个任务两次推送至少间隔
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] leading-5 text-muted-foreground">
+            <span>静默时段只进收件箱。冷却</span>
             <input type="number" min={0} max={1440} aria-label="冷却分钟" defaultValue={s!.cooldown_min} key={`c${s!.cooldown_min}`}
               onBlur={(e) => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 0 && n <= 1440 && n !== s!.cooldown_min) void act("cooldown", "settings", { cooldown_min: n }); }}
-              className={cn(INPUT, "mx-1 w-16 px-2 py-0.5 text-xs")} />分钟。手动运行和发送测试不受这些限制。</p>
+              className={cn(INPUT, "w-16 px-2 py-0.5 text-xs")} />
+            <span>分钟</span>
+          </div>
         </Section>
       </div>
     </div>}
+    <Disclaimer compact />
   </div>;
 }

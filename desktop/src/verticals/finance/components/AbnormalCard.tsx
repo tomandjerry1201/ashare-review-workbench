@@ -85,10 +85,7 @@ export function AbnormalCard({ codes, onData }: { codes: string[]; onData: (r: A
         <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} /> 重新取
       </button>
     </div>
-    <p className="mb-3 text-xs leading-5 text-muted-foreground">
-      自选里的 A 股离交易所「异常波动 / 严重异常波动」标准还有多远:累计涨跌幅减去基准指数的同期涨跌幅,和标准比。
-      按公开规则推算,<span className="text-foreground/80">以交易所公告为准</span>;只看离标准多远,不判断方向、不预测。
-    </p>
+    <p className="mb-3 text-xs text-muted-foreground">按公开规则推算，以交易所公告为准；不判断方向、不预测。</p>
 
     {error && <p role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">{error}</p>}
     {loading && !data && <p role="status" className="py-4 text-sm text-muted-foreground">正在取日 K 推算…每只一次,自选多的话要十几秒。</p>}
@@ -139,8 +136,6 @@ export function AbnormalCard({ codes, onData }: { codes: string[]; onData: (r: A
       {data.rules.length > 0 && <details className="mt-4 text-xs text-muted-foreground">
         <summary className="cursor-pointer select-none">标准和来源</summary>
         <ul className="mt-2 space-y-1">{data.rules.map((r) => <li key={r.board}>{ruleLine(r)}</li>)}</ul>
-        <p className="mt-2">「N 个交易日内」指截至当天、长度 1 到 N 天的任一区间;达到后交易所公告,从次一交易日起重新计算,停牌的从复牌日起算;新股上市初期没有涨跌幅限制的几天不算。日 K 用前复权价。</p>
-        <p className="mt-1">来源:{data.source}</p>
       </details>}
     </>}
   </GlassCard>;

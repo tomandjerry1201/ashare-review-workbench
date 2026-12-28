@@ -72,7 +72,7 @@ test("本周我的交易:写明只在本机、不发给 AI;隐私模式下金额
     const show = (props: Record<string, unknown>) => textOf(r.html(() => createElement(MemoryRouter, null, createElement(MyWeekCard, props)), {}));
     const view = { available: true, rows: ROWS };
     const t = show({ view, from: "2026-10-05", to: "2026-10-09", hide: false });
-    assert.match(t, /本周我的交易 10-05 到 10-09 · 只在本机算、只在这里显示,不发给 AI/);
+    assert.match(t, /本周我的交易 10-05 到 10-09 · 只在本机显示，不发给 AI/);
     assert.match(t, /卖光 2 笔、补记 1 笔:赚 1 · 亏 2 · 卖光那几笔合计 \+934\.57/);
     assert.match(t, /按计划 2 · 没按计划 1/);
     assert.doesNotMatch(t, /没标/);
@@ -93,7 +93,6 @@ test("写好的周报:汇总在前;写的 AI、时间、算进来的交易日;�
     const { WeeklyReviewView } = await r.load(FILE);
     const html = r.html(WeeklyReviewView, { r: { ...base, versions: [SAVED, OLDER] }, onChanged: noop, myWeek: createElement("p", null, "【我的交易卡】") });
     const t = textOf(html);
-    assert.match(t, /写 2026-10-05 起这一周\(到 2026-10-09 为止\)/);
     assert.match(t, /再写一版/);
     assert.match(t, /这一周写过 2 版: 截至 10-09 · 10-10 18:46\(最新\) 截至 10-08 · 10-09 17:00/);
     assert.match(t, /Claude订阅 写 · 10-10 18:46 写完 · 算进来的交易日 10-08、10-09/);

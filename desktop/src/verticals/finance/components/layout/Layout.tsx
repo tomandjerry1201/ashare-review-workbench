@@ -19,7 +19,7 @@ import { aiConnectionLabel } from "@/lib/aiConnection";
 import { useNotifyUnread } from "@/hooks/useNotifyUnread";
 import { NAV_SECTIONS, isGroup, navPageOf, navTitle, sectionHome, withSectors, type NavIcon, type NavSection } from "@/lib/nav";
 import sectorsData from "@/data/sectors.json";
-import { BRAND_MARK, PRODUCT_NAME, PRODUCT_TAGLINE, REPO_URL } from "@/lib/brand";
+import { BRAND_MARK, PRODUCT_NAME, REPO_URL } from "@/lib/brand";
 
 // 作者联系方式
 const X_URL = "https://x.com/linsizhen";
@@ -247,7 +247,6 @@ export function Layout() {
               {mobile && <button aria-label="关闭导航" className="p-1" onClick={closeMobileNav}><X className="h-4 w-4" /></button>}
             </div>
             {!compact && <div data-ai-identity className="mt-1.5 space-y-0.5">
-              <p className="text-[10px] leading-4 text-muted-foreground">{PRODUCT_TAGLINE}</p>
               <Link to="/settings" data-testid="ai-runtime-badge" title="查看或更改已保存的 AI 接入" className="flex min-w-0 items-start gap-1 text-[10px] leading-5 text-muted-foreground hover:text-primary">
                 <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-primary" /><span>{aiConnectionLabel(aiRuntime)}</span>
               </Link>
@@ -294,7 +293,6 @@ export function Layout() {
               <span className="hidden text-muted-foreground sm:inline">工作空间 /</span><strong className="truncate font-semibold">{currentTitle}</strong>
             </div>
             <div className="flex items-center gap-1.5" style={{ marginRight: "var(--ai-trigger-space, 0px)" }}>
-              <span className="hidden text-[10px] text-muted-foreground lg:inline">本地 A 股短线工作台</span>
               <FontScaleMenu />
               <button onClick={privacy.toggle} aria-pressed={privacy.on}
                 aria-label={privacy.on ? "关闭隐私模式" : "打开隐私模式"}

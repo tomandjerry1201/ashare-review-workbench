@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { backend } from "../src/verticals/finance/lib/backend.ts";
 import { WEBHOOK_KINDS, formatInboxTime, jobStatusLabel } from "../src/verticals/finance/lib/notify.ts";
+import { textOf, withRenderer } from "./helpers/render.ts";
 
 const read = (p: string) => readFileSync(new URL(`../src/verticals/finance/${p}`, import.meta.url), "utf8");
 
@@ -24,7 +25,7 @@ test("收件箱时间:当天只显示时分,跨天带日期,坏时间不显示",
 });
 
 test("三种群机器人都有接入说明,企业微信不出签名框", () => {
-  assert.deepEqual(WEBHOOK_KINDS.map((k) => k.kind), ["feishu", "wecom", "dingtalk"]);
+  assert.deepEqual(WEBHOOK_KINDS.map((k) => k.kind), ["bark", "feishu", "wecom", "dingtalk"]);
   assert.equal(WEBHOOK_KINDS.find((k) => k.kind === "wecom")!.signLabel, null);
   for (const k of WEBHOOK_KINDS) assert.ok(k.hint.length > 20, k.kind);
 });
@@ -46,13 +47,17 @@ test("前端调用:读走 GET,写走 POST JSON,测试只带渠道 id", async () 
   assert.deepEqual(JSON.parse(calls[2]!.body!), { channel: "system" });
 });
 
-test("提醒页:地址和密钥用密码框、不进本地存储,说明只在程序运行时生效,不给买卖建议", () => {
+test("提醒页:地址和密钥用密码框、不进本地存储,说明只在程序运行时生效,不给买卖建议", async () => {
   const page = read("pages/Inbox.tsx");
-  assert.match(page, /aria-label="Webhook 地址" type="password" autoComplete="off"/);
+  assert.match(page, /aria-label=\{isBark \? "Bark 设备 Key" : "Webhook 地址"\} type="password" autoComplete="off"/);
   assert.match(page, /type="password" autoComplete="off" spellCheck=\{false\} value=\{secret\}/);
   assert.doesNotMatch(page, /localStorage|storageSet|sessionStorage/);
-  assert.match(page, /电脑关机或程序没开时不会运行/);
-  assert.match(page, /只列事实,不给买卖建议/);
+  assert.match(page, /只在本程序运行时生效/);
+  assert.match(page, /<Disclaimer compact \/>/);
+  await withRenderer(async (r) => {
+    const { Disclaimer } = await r.load("/src/verticals/finance/components/ui/Disclaimer.tsx");
+    assert.match(textOf(r.html(Disclaimer, { compact: true })), /不构成投资建议/);
+  });
   assert.match(page, /NOTIFY_CHANGED/);
   const layout = read("components/layout/Layout.tsx");
   assert.match(read("lib/nav.ts"), /\{ to: "\/inbox", label: "提醒", icon: "Bell" \}/);

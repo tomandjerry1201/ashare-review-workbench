@@ -125,7 +125,7 @@ export function BoardLadderPanel({ r }: { r: BoardLadderResult }) {
         <Caliber text={CALIBER} />
         {lad.available && (
           <span className="text-xs text-muted-foreground">
-            涨停 {lad.total_limit_up ?? "—"} 家 · 连板 {lad.consec_count ?? "—"} 只 · 最高 {lad.highest ?? "—"} 板{r.prev_date && ` · 晋级对比 ${r.prev_date}`} · 客观公开榜单,非推荐 / 非预测
+            涨停 {lad.total_limit_up ?? "—"} 家 · 连板 {lad.consec_count ?? "—"} 只 · 最高 {lad.highest ?? "—"} 板{r.prev_date && ` · 晋级对比 ${r.prev_date}`}
           </span>
         )}
       </div>

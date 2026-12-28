@@ -46,7 +46,6 @@ export function Journal() {
     <div className="mx-auto max-w-7xl">
       <PageHeader
         title="交易日志"
-        subtitle="每笔交易自动对上入场那天的情绪和板位;时间久了能回答「我在情绪弱的日子是不是明显更差」这类问题。数据只存在本机。"
         actions={(
           <button type="button" onClick={reload} disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
@@ -63,7 +62,7 @@ export function Journal() {
         : st.state === "failed" ? <p role="status" className="glass p-6 text-sm text-muted-foreground">交易日志没读到:{st.why}。可点右上角刷新重试。</p>
         : !st.data.available ? (
           <div className="space-y-4">
-            <Panel title="交易日志的设置有问题,先修好才能算" hint="读到的设置不完整或不合规则。原来的记录没有动;按自己的账户把费率和规矩重新填一遍、保存,就能恢复。">
+            <Panel title="交易日志的设置有问题,先修好才能算">
               <p role="status" className="text-[12px] text-warning">⚠️ {st.data.reason}</p>
             </Panel>
             <section className="glass p-4 sm:p-5"><FeeSettings settings={st.data.settings} act={act} /></section>
@@ -76,7 +75,7 @@ export function Journal() {
         : <ModesTab modes={st.data.modes} playbooks={st.data.playbooks} act={act} />}
 
       <p className="mt-6 border-t border-border pt-4 text-xs text-muted-foreground/80">
-        交易日志只存在本机的数据目录里,不上传,也不发给 AI。本页只统计你自己记下的历史行为,不构成投资建议。
+        交易日志只保存在本机，不上传，也不发给 AI。
       </p>
       <Disclaimer />
     </div>

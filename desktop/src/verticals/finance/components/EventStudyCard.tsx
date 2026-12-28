@@ -5,7 +5,7 @@ import { EChart } from "@/components/ui/EChart";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { usePalette } from "@/components/ui/chartPalette";
 import { ApiError, backend } from "@/lib/backend";
-import { EVENT_BENCHMARK, eventDateLabel, eventFlags, eventKindsFor, eventOption, parseEvents, summaryRows, type EventKind, type EventResult, type EventView } from "@/lib/eventStudyView";
+import { eventDateLabel, eventFlags, eventKindsFor, eventOption, parseEvents, summaryRows, type EventKind, type EventResult, type EventView } from "@/lib/eventStudyView";
 import { marketOfSymbol } from "@/lib/marketSymbol";
 import { pctSigned } from "@/lib/perfView";
 import { cn } from "@/lib/utils";
@@ -63,7 +63,6 @@ function Summary({ v }: { v: EventView }) {
           </tbody>
         </table>
       </div>
-      <p className="mt-1 text-[11px] text-muted-foreground">每格是平均值；「上涨」是这一档超额收益大于 0 的次数占比。</p>
       {sameAsAll.map((g) => <p key={g.key} className="text-[11px] text-muted-foreground">这 {g.events} 次全部是{g.label}，所以没有单列这一组。</p>)}
       {rows.filter((g) => g.note).map((g) => <p key={g.key} className="text-[11px] text-muted-foreground">{g.label}：{g.note}</p>)}
     </div>
@@ -130,7 +129,7 @@ function Upcoming({ v }: { v: EventView }) {
           <li key={u.date}><span className="font-mono">{u.date}</span> <span className="text-muted-foreground">{u.detail}</span></li>
         ))}
       </ul>
-      <p className="mt-1 text-[11px] text-muted-foreground">还没发生，只列出来，不算涨跌；排期以公司公告为准，可能调整。</p>
+      <p className="mt-1 text-[11px] text-muted-foreground">还没发生，不算涨跌；以公司公告为准。</p>
     </div>
   );
 }
@@ -145,9 +144,6 @@ function Result({ v }: { v: EventView }) {
       {option && v.path && (
         <div className="mb-4">
           <EChart option={option} height={220} />
-          <p className="text-[11px] text-muted-foreground">
-            窗口完整、没有停牌的 {v.path.n} 次，从事件前第 {v.pre} 个交易日起累计的超额收益，每天取平均和中位数；横轴是相对第 0 天的交易日。
-          </p>
         </div>
       )}
       {v.events.length > 0 && <EventTable key={`${v.symbol}|${v.kind}`} v={v} />}
@@ -161,7 +157,6 @@ function Result({ v }: { v: EventView }) {
       )}
       <div className="space-y-0.5 text-[11px] leading-5 text-muted-foreground">
         {v.notes.map((n) => <p key={n}>{n}</p>)}
-        {v.sources.length > 0 && <p>数据来源：{v.sources.join("、")}</p>}
       </div>
     </div>
   );
@@ -178,7 +173,6 @@ export function EventStudyCard({ symbol, onData }: { symbol: string; onData: (d:
   const [picked, setKind] = useState<EventKind>("earnings_forecast");
   // 从 A 股换到港美股时，上次选的类型可能这个市场没有，就用这个市场的第一类
   const kind = kinds.some((x) => x.key === picked) ? picked : kinds[0]?.key ?? picked;
-  const bench = market ? EVENT_BENCHMARK[market] : "大盘";
   const k = keyOf(symbol, kind);
   const [state, setState] = useState<{ key: string | null; result: EventResult | null }>({ key: null, result: null });
   const [loading, setLoading] = useState<string | null>(null);
@@ -213,7 +207,6 @@ export function EventStudyCard({ symbol, onData }: { symbol: string; onData: (d:
     <GlassCard className="mb-4">
       <div className="mb-1 flex flex-wrap items-center gap-2">
         <h3 className="flex items-center gap-1.5 text-sm font-semibold"><CalendarSearch className="h-4 w-4 text-primary" /> 事件回看</h3>
-        <span className="text-xs text-muted-foreground">这只股票过去每次{market === "CN" ? "事件" : "发业绩"}前后，相对{bench}多涨或少涨了多少</span>
       </div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div role="group" aria-label="事件类型" className="flex min-w-0 flex-wrap rounded-lg border border-border/60 p-0.5">
@@ -236,14 +229,7 @@ export function EventStudyCard({ symbol, onData }: { symbol: string; onData: (d:
         </p>
       )}
       {!result && !busy && (
-        <p className="text-sm text-muted-foreground">
-          {market === "CN"
-            ? "选一类事件（业绩预告、股东增减持、回购方案、机构调研、龙虎榜上榜、限售解禁），列出这只股票历史上每一次事件前 5 个交易日到后 20 个交易日、相对沪深300指数的累计超额收益（限售解禁还会列出已经排期的），"
-            : market === "HK"
-              ? "按港交所披露易的业绩公告（末期、中期、季度），列出这只股票每次发业绩前 5 个交易日到后 20 个交易日、相对盈富基金的累计超额收益（16:00 收市后发的从下一个交易日算），"
-              : "按 SEC 8-K 里的业绩公布（Item 2.02），列出这只股票每次发业绩前 5 个交易日到后 20 个交易日、相对 SPY 的累计超额收益（外国公司用 6-K 报业绩，取不到），"}
-          次数够 8 次再给平均。要取多年数据，不会自动运行，点「开始回看」开始。只描述过去，不代表下一次。
-        </p>
+        <p className="text-sm text-muted-foreground">点「开始回看」查看历史事件前后的超额收益。</p>
       )}
       {result && !result.ok && <p role="alert" className="text-sm text-muted-foreground">这次回看没做成：{result.error}</p>}
       {result?.ok && <Result v={result.view} />}

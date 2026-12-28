@@ -42,13 +42,10 @@ test("通达信 Key 卡片:未填 / 已填 / 环境变量 / 编辑各状态显�
     const savedHtml = r.html(TdxKeyCardView, props({ st: { source: "saved", masked: "TDX:***0001", valid: true } }));
     const saved = textOf(savedHtml);
     assert.match(saved, /通达信 MCP（盘后三池，选填）/);
-    assert.match(saved, /涨停 \/ 炸板 \/ 跌停/);
-    assert.match(saved, /通达信官网或控制台/);
-    assert.match(saved, /TDX:…/);
+    assert.match(saved, /只保存在本机/);
     assert.match(saved, /0600/);
-    assert.match(saved, /只交给通达信 MCP 取数进程/);
     assert.match(saved, /不进仓库、日志或研究产物/);
-    assert.match(saved, /未填时不会发起请求/);
+    assert.match(saved, /未填时不发起请求/);
     assert.match(saved, /已填： TDX:\*\*\*0001/);
     assert.match(saved, /修改/);
     assert.match(saved, /清除/);
