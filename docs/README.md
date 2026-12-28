@@ -27,10 +27,11 @@
 - [总任务书_历史数据与交割单与SQLite_2026-12-24.md](fork/总任务书_历史数据与交割单与SQLite_2026-12-24.md) — 主 Agent 总控任务书：角色边界、任务包、依赖波次、验收 Gate 与子 Agent 派发模板。
 - [JSON转SQLite详细方案_2026-12-24.md](fork/JSON转SQLite详细方案_2026-12-24.md) — 本地数据层 JSON → SQLite 的接口兼容、表结构、迁移与测试方案。
 - [历史数据包与交割单导入方案_2026-12-24.md](fork/历史数据包与交割单导入方案_2026-12-24.md) — v2 历史行情数据包评估、待补数据优先级与世纪证券交割单导入方案。
-- [统一历史数据源DuckDB方案_2026-12-28.md](fork/统一历史数据源DuckDB方案_2026-12-28.md) — 以 `/mnt/storage/data/astock/astock.db` 为唯一历史行情库、通达信主口径、默认排除 ST、东财参考校验与旧历史数据收口方案。
+- [统一历史数据源DuckDB方案_2026-12-28.md](fork/统一历史数据源DuckDB方案_2026-12-28.md) — 以 `/mnt/storage/data/astock/astock.db` 为唯一历史行情库、通达信主口径、默认排除 ST、东财参考校验与旧历史数据收口方案；§13 记录 2026-12-29 运行时 DuckDB 接入、维护锁、快照/可靠性改造与未决缺口。
 
 ## 项目文档入口
 
+- 生产部署与运维（systemd / nginx / 健康检查 / 维护窗口 / 清理 / 密钥安全）:[../deploy/README.md](../deploy/README.md)
 - 编排器细节(状态机 / validator / 收工检查 / 大脑与受控工具 / 配置 / MCP / HTTP API / 批量 / 提醒 / 矩阵):[../orchestrator/README.md](../orchestrator/README.md)
 - 数据源端点目录(自动生成):[../datasources/CATALOG.md](../datasources/CATALOG.md)
 - 计算库契约:[../calc/SPEC.md](../calc/SPEC.md)

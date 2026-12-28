@@ -42,6 +42,16 @@ v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用
 - **AI 用自己的**：Claude Code、Codex、WorkBuddy 订阅，或 DeepSeek、通义千问、Kimi、MiMo 等任意兼容 Chat Completions 的模型 API。
 - **Windows、macOS、Linux 都能运行**；也可以装在 macOS / Linux 云端电脑上，用带访问口令的链接远程打开。
 
+## 本仓库说明（fork）
+
+本仓库是 [Vibe AStock](https://github.com/simonlin1212/vibe-astock) 的自维护 fork（上游 v2.0.0+ 底座来自 [Vibe Research](https://github.com/simonlin1212/Vibe-Research)），研究方法、数据脚本和计算口径继续跟随上游；本 fork 的主要差异：
+
+- **AI 接入与联网搜索**：新增 OpenCode Go 订阅（OpenCode Console 个人 API key + OpenAI 兼容地址，自动带 `x-opencode-session` 与产品 User-Agent）；「接入 AI」页可填 Exa API key（或 `VRA_EXA_API_KEY`），没填时沿用免费公开通道。
+- **访问控制与部署**：局域网模式增加单用户登录（scrypt 密码哈希 + HttpOnly 签名 Cookie，登录页不显示产品名或站点类型提示），未配置密码拒绝启动；支持 `/a/` 子路径挂载与 HTTPS 反向代理；生产部署用 `scripts/start --prod-static` 托管 `desktop/dist`，模板见 [`deploy/vibe-astock.service`](deploy/vibe-astock.service)、[`deploy/nginx.conf`](deploy/nginx.conf) 和 [`deploy/README.md`](deploy/README.md)。
+- **历史行情库**：可设置 `ASTOCK_HISTORY_DB` 只读接入统一 DuckDB 历史库（`/mnt/storage/data/astock/astock.db`）；未设置时回退旧 `.local/history` 派生库，设置后库不可用或必要表缺失按错误/缺口说明；运行时异步查询、维护写窗口与缺表处理见 [`docs/fork/统一历史数据源DuckDB方案_2026-12-28.md`](docs/fork/统一历史数据源DuckDB方案_2026-12-28.md)。
+- **交割单与推送**：持仓页提供世纪证券交割单导入（本机解析、`source_ref` 幂等去重、写入前备份到本机数据库 `ledger_backups` 表）；「提醒」页增加 Bark 推送（官方 `api.day.app`），key 只留本机并打码显示。
+- **安全与运维**：统一安全响应头/CSP（HSTS 仅 HTTPS）、`/health`、`/health/ready`、`/metrics`、结构化访问日志与 `X-Request-Id`；`scripts/maintenance/cleanup_local.py` 白名单清理 `.local` 可再生缓存，`scripts/security-audit` 做依赖漏洞审计。完整命令与环境变量见 [`deploy/README.md`](deploy/README.md)。
+
 ---
 
 ## 界面预览
@@ -284,9 +294,10 @@ K 线下面是「财报前瞻与复盘」（A 股、港股、美股都能看）�
 
 - 找股票：个股深挖、多空辩论、持仓（记一笔）共用一个搜索框，输入「gzmt」「茅台」「600519」都能找到；自选可以粘贴一串代码、中文名或拼音首字母批量添加，有歧义的会列出候选。搜索接口不通时退回只认代码，并给出提示。
 - 异动接近度：A 股自选显示离交易所「异常波动 / 严重异常波动」标准还有多远：3 日、10 日、30 日的累计偏离（区间涨跌幅减去基准指数同期涨跌幅）对照标准，以及 10 日内已有几次同向异常波动。标准取自沪深北交易所 2026 年修订的交易规则，按公开规则推算，以交易所公告为准；只看离标准多远，不判断方向、不预测。北交所（行情来源不支持）、基金、债券、港美股不算，页面写明；沪深主板「换手率放大」那一条日 K 里没有换手率，也写明没算。
-- 交易流水：持仓按一笔笔流水记——期初持仓、买入、卖出、现金分红、送转拆股，按日期重放出当前持仓、已实现盈亏和分红；成本法可选先进先出或移动加权平均。数据不对的流水逐条写原因、不参与计算。各币种分别合计，另给一行按当前汇率折合的人民币参考（写明汇率和日期）。以前一只一条的持有记录会自动转成「期初持仓」流水，转之前先备份到数据目录的 `ledger/持仓迁移备份-日期/`；同一代码已经有自己记的流水时不自动转，由你来选。
+- 交易流水：持仓按一笔笔流水记——期初持仓、买入、卖出、现金分红、送转拆股，按日期重放出当前持仓、已实现盈亏和分红；成本法可选先进先出或移动加权平均。数据不对的流水逐条写原因、不参与计算。各币种分别合计，另给一行按当前汇率折合的人民币参考（写明汇率和日期）。以前一只一条的持有记录会自动转成「期初持仓」流水，转之前先把 position / trade 现有记录快照存进本机数据库的 `ledger_backups` 表（备份标识如 `ledger/持仓迁移备份-日期`）；同一代码已经有自己记的流水时不自动转，由你来选。
 - 收益率：按币种分开给时间加权收益（看所选的票本身走得怎么样）和资金加权收益（XIRR，看这些钱实际赚了多少），不满一年不给年化。A 股用不复权价、按流水里的送转换算股数；港美股按流水里的送转拆股还原成当时的价格，所以送转拆股要记上。取不到价格的整只不算、写进缺口，不拿成本价凑市值；价格大约能取到近 5 年，更早就卖光的不算，写明几只。流水里没填费用的买卖按 0 算，说明里写明几笔、收益率可能偏高。
-- 从表格批量导入流水：选 CSV 文件或从表格软件复制粘贴，在本机按列名解析、不发给 AI；常见券商导出的列名和 GBK 编码都认。每行和手动记一笔过同一套检查；表格软件吃掉开头 0 的纯数字代码（如 1、700）一律拒，免得把 A 股记成港股。先预览（和已记的重复、写进去会卖超的、已记的会因此算不了的都标出来），勾选的行要么全写、要么全不写，写之前先备份到 `ledger/持仓导入备份-日期/`。
+- 从表格批量导入流水：选 CSV 文件或从表格软件复制粘贴，在本机按列名解析、不发给 AI；常见券商导出的列名和 GBK 编码都认。每行和手动记一笔过同一套检查；表格软件吃掉开头 0 的纯数字代码（如 1、700）一律拒，免得把 A 股记成港股。先预览（和已记的重复、写进去会卖超的、已记的会因此算不了的都标出来），勾选的行要么全写、要么全不写，写之前先备份到本机数据库的 `ledger_backups` 表（备份标识 `ledger/持仓导入备份-日期`）。
+- 交割单导入：持仓页首屏「导入交割单」按钮（也可直接打开 `/my-stocks?tab=hold&import=1`）支持世纪证券交割单 `.xls`（实为 GB18030 制表符文本）、`.txt`、`.tsv`，可多选，单份不超过 2MB。文件只在浏览器本机解析，不发给 AI、不上传外部；先预览再勾选，按请求大小分片，每片先备份、整批成功或整批不写，服务端按 `source_ref` 幂等跳过已导入记录；跨分片按前片已选记录累计校验卖出是否超持有，并沿用当前成本法。费用与清算金额不符的行会拦下，银证转账、回购、利息、指定交易不进入交易流水；隐私模式遮住股数、价格、金额和费用。写入前的备份在本机数据库 `ledger_backups` 表（备份标识如 `ledger/持仓导入备份-日期`），不是磁盘目录。
 - 持仓体检：按币种分别算集中度、年化波动、最大回撤、单日 95% VaR / ES、每只的风险贡献和两两相关性，以及行业暴露（A 股按申万一级；港美股按 GICS 一级，来自东财公司资料，美股按东财给的细分行业对回一级），每个行业下面列出是哪几只；ETF、基金这类没有行业资料的单独一组，不算进单一行业提醒线。提醒线自己设，超线时在持仓页顶部提示；只给数字，不出综合分，缺数据的写进缺口。
 - 历史情景回放：按现在的持仓比例，把几段历史大跌期重放一遍——A 股 5 段（2015 年股灾、2016 年熔断、2018 年、2020 年 3 月、2021–2024 年），港股、美股各 4 段，并排看组合涨跌、期间最大回撤、最差单日和同期指数，点开一段看走势图和每只的贡献。按币种分开、不换汇；当时还没上市或没有价格的写进缺口，有价格的不到这一组市值一半时不给组合数字。A 股能回到 2015 年，港美股约 10 年；A 股的 ETF、指数、可转债这一版回放不了（港美股 ETF 可以）。点「开始回放」才取数；只回看，不预测、不给操作提示。
 - 防篡改核对：每次研究结束、每次在软件里保存或删除记录，都在本地登记簿里记一个指纹。「研究记录」页最下面点「核对」，能查出报告、证据、原始数据和台账记录有没有被人绕开软件改过或删掉，并写明是哪几个文件。登记簿和数据在同一个文件夹，能改数据的人也能整份重写登记簿，所以页面会给一个「链头」，复制到别处保存，以后粘回来比一下就能发现。
@@ -334,6 +345,7 @@ A 股最多查 30 只，持有的优先。某个来源没取到会列在「没�
 | 自选股、持仓、研报库、AI 对话 | ✓ | ✓ | ✓ |
 | 六阶段个股研究 | ✓ | ✓ | ✓ |
 
+- **统一历史行情库（可选）**：设置 `ASTOCK_HISTORY_DB=/mnt/storage/data/astock/astock.db` 后，历史日期的龙虎榜及涨停 / 炸板 / 跌停、昨日涨停和情绪计数等端点由本机 DuckDB 只读历史库提供（原生异步、只读连接、默认排除 ST；打开/查询超时与内存/线程可配，维护窗口用 `<db>.maintenance.lock` 协调）；今日、未覆盖日期或 `fresh` 请求仍走实时取数。未设置该环境变量时回退旧 `.local/history` 派生库；设置了但库不可用或缺失时按错误/缺口或 `partial` 说明，不静默切换来源，也不把缺失当 0。当前真实库仍缺 `fund_daily`、`index_daily`、`market_breadth`、`app_daily_readings`、`app_settled_pool` 等表；实现细节、补录缺口和维护流程见[方案文档](docs/fork/统一历史数据源DuckDB方案_2026-12-28.md)，部署环境变量见[deploy/README.md](deploy/README.md)。
 - 短线功能只看 A 股：涨停、炸板、连板、梯队这些读数来自东财涨停池、同花顺和问财等 A 股来源。交易日志也只管 A 股股票（费率、印花税、T+1 都按 A 股股票的规则）；ETF、可转债和港股、美股的成交在「自选与持仓」照样记账、算盈亏，不进交易日志，页面上只报个数。
 - 东财的涨停、炸板、跌停池只保留约一个月；「短线收盘取数」每个交易日 15:35 把定稿的读数存到本机，存下来以后一直能看。程序没开、没存上的日子，超过一个月就补不回来；没取到的读数写明原因，不当成 0。
 - 港股、美股研究的口径差异见上文「个股深挖」。
@@ -436,7 +448,7 @@ scripts/start
 - Vite 只在本机代理 `/api/*`，并在服务端补上鉴权信息。若设置了 `VRA_DATA_ROOT`，两个进程必须使用同一个值。
 - 盯盘的自动刷新、收盘取数和盘中快照都要程序开着；电脑关机或程序没开时不会运行，盘中快照过了时点补不回来。
 
-部署、接口与维护说明见 [AGENTS.md](AGENTS.md)；`desktop/` 是浏览器前端目录，不是桌面客户端。
+部署、接口与维护说明见 [AGENTS.md](AGENTS.md)、[deploy/README.md](deploy/README.md)（生产 systemd / nginx 部署与运维）和[统一历史数据源方案](docs/fork/统一历史数据源DuckDB方案_2026-12-28.md)；`desktop/` 是浏览器前端目录，不是桌面客户端。
 
 ### 免安装版（Windows / macOS）
 
@@ -473,13 +485,30 @@ scripts/start --remote --no-open --public-url https://<平台给页面端口（�
 - 远程模式的页面端口不会自动换（云平台映射的是固定端口）：5940 被占用时先停掉占用它的程序，或用 `--port` 换成平台开放的端口。
 - 程序一直开着的云端电脑适合跑收盘取数和盘中快照，不会因为本机关机漏存。
 
+### 生产部署（systemd / nginx 子路径）
+
+局域网或反向代理常驻部署时用 `scripts/start --prod-static`：它由内置静态服务托管 `desktop/dist`，不再启动 Vite 开发服务器或 `vite preview`。
+
+1. 安装并初始化：`scripts/setup`；设置单用户登录密码：`scripts/set-password --username admin`（只保存 scrypt 哈希到 `.local/auth.json`，权限 0600）。
+2. 按挂载路径构建页面：`cd desktop && VRA_BASE_PATH=/a/ npm run build`（资源路径必须和对外子路径一致；不要把 `desktop/dist` 直接交给 nginx 当静态根目录，登录门与 `/a/api/*` 的 token 注入在 Node 页面服务里）。
+3. 安装并启动 systemd 服务：按实际路径修改 [`deploy/vibe-astock.service`](deploy/vibe-astock.service) 后复制到 `/etc/systemd/system/vibe-astock.service`，执行 `sudo systemctl daemon-reload && sudo systemctl enable --now vibe-astock.service`。
+4. nginx 反向代理 `/a/` 到本机 5940：模板见 [`deploy/nginx.conf`](deploy/nginx.conf)。已有站点（如现网 `koma`）不要直接覆盖，按模板注释逐项手工同步 HSTS、`proxy_hide_header Strict-Transport-Security`、脱敏 `log_format` 以及 `X-Forwarded-For` / `X-Real-IP` / `X-Forwarded-Proto`；改完先 `sudo nginx -t` 再 `sudo systemctl reload nginx`。
+
+生产环境的关键环境变量、维护窗口、升级回滚、清理脚本和密钥安全见 [`deploy/README.md`](deploy/README.md)。安全头（CSP、`X-Frame-Options`、`Referrer-Policy` 等）由应用统一设置，HSTS 只在 HTTPS 下发送；nginx 访问日志模板不记录查询串，避免登录/访问口令进入日志。
+
+本机 API（默认 `127.0.0.1:8770`）提供只读运维端点，均需 Bearer token（`.local/api.token` 或 `VRA_API_TOKEN`）：
+
+- `GET /health`：存活探针，返回 `{ok, version}`。
+- `GET /health/ready`：就绪探针，检查 SQLite、历史 DuckDB、磁盘余量、调度器、取数子进程与事件循环延迟；状态为 `ready` / `degraded` / `not_ready`，`not_ready` 返回 503。
+- `GET /metrics`：Prometheus 文本格式指标（HTTP、取数子进程、DuckDB 等），不带路径或 query 标签。
+
 ### 从旧版（v1.x）升级
 
 旧版 v1.x 是 Python 程序（数据在 `~/.duanxian-agents`，页面在 8910 端口），新版是另一套程序，不能原地升级：
 
 - 重新克隆仓库，或下载免安装包，按上面的步骤安装。旧版的文件夹和数据目录不用删，新版不会改动它们。
 - 页面地址从 `http://127.0.0.1:8910` 换成 `http://127.0.0.1:5940`（本机 API 在 8770）。
-- 旧版数据：到「接入 AI」页最下面的「从旧版导入」，先预览、再导入。能导的有交易记录、交易日志设置（费率、规矩、账户规模）、模式卡（带全部版本）、AI 复盘、明日验证条件、盘中快照和个股深挖；导入前把涉及的台账文件备份到数据目录的 `ledger/旧版导入备份-日期/`，旧版的文件只读。不导的（方向命中评估、涨停池存档、各种缓存、回测结果、被拒的复盘）在预览里列出数量和原因。旧版设过 `ASTOCK_DATA_HOME` 的，导入时默认去那里找。
+- 旧版数据：到「接入 AI」页最下面的「从旧版导入」，先预览、再导入。能导的有交易记录、交易日志设置（费率、规矩、账户规模）、模式卡（带全部版本）、AI 复盘、明日验证条件、盘中快照和个股深挖；导入前把涉及种类的现有记录快照备份到本机数据库的 `ledger_backups` 表（备份标识 `ledger/旧版导入备份-日期`），旧版的文件只读。不导的（方向命中评估、涨停池存档、各种缓存、回测结果、被拒的复盘）在预览里列出数量和原因。旧版设过 `ASTOCK_DATA_HOME` 的，导入时默认去那里找。
 - 导入前先按新版规则预演：会算不了的、已记的标注会被顶掉的、和已记的成交一模一样（可能记重）的，预览里先列出来；不合新版规则的（读不出的文件、符号链接、超过 30MB、卖出超过持有、代码或价格不对、B 股等）跳过并写原因。可以重复导，导过的按来源跳过。
 - AI 要重新接一次：Claude Code、Codex、WorkBuddy 订阅直接用本机已登录的官方 CLI；旧版产品专用的 Codex 登录不再使用。
 - 旧版的启动方式（`scripts/manage.py`、`启动 Vibe AStock.command / .cmd`）和 `VIBE_ALLOW_HOSTS` 不再使用；局域网和远程访问的开法见上文。
@@ -529,7 +558,9 @@ Cursor：在 `~/.cursor/mcp.json`（只给某个项目用就放项目里的 `.cu
 ## 安全与隐私
 
 - 交易日志、持仓和自选只存在本机。自己的成交、持仓、成本和盈亏**不发给 AI**（和 Vibe Research 不同）：交易日志的几页和 AI 周报里的「本周我的交易」不登记页面上下文、不进 AI 资料包；持仓页只告诉 AI「这页的数据不提供」；盯盘、候选池、事件日历发给 AI 的内容去掉只因持仓才出现的股票；AI 在对话里读台账时拿不到成交、持仓、交易日志和模式卡。自选、笔记、论点和判据可以发给 AI。例外是你主动选的：自选和持仓的「从截图或表格识别」会把选中的文件发给当前 AI；你在对话里自己写出来的内容也会发给所选模型。
-- 从旧版导入只读旧版的文件，导入前先把新版里涉及的台账文件备份到 `ledger/旧版导入备份-日期/`，附恢复说明。
+- 从旧版导入只读旧版的文件，导入前先把新版里涉及的台账记录快照备份到本机数据库的 `ledger_backups` 表（备份标识 `ledger/旧版导入备份-日期`），附恢复说明。
+- 生产部署（局域网 + nginx）使用 `--prod-static` 并参考 [`deploy/README.md`](deploy/README.md)：`VRA_LAN=1` 必须设置单用户登录密码，登录失败限速在受信反向代理后取最右侧真实客户端 IP；不要把 5940 端口直接暴露到不可信网络。统一安全头（CSP / `X-Frame-Options` / `Referrer-Policy` 等）由应用设置，HSTS 只在 HTTPS 代理或 `VRA_HSTS=1` 时发送。
+- 结构化访问日志和错误信息会脱敏查询串与绝对路径；`/health`、`/health/ready` 和 `/metrics` 不返回本机路径、密钥或 query 原文。
 - AI 读取公开网页时可能经第三方 Jina Reader 转发；目标网址（包括查询参数）会发送给该服务。不要提交含私密令牌、内部资料或签名下载凭据的网址。搜索请求同样会发送到对应搜索服务。
 - 原始研报文件只保存在本机；模型只接收服务端检索命中的正文片段。
 - 后端默认 provider 的 key 只走环境变量，不写入产品配置或仓库。
@@ -555,6 +586,8 @@ Cursor：在 `~/.cursor/mcp.json`（只给某个项目用就放项目里的 `.cu
 - 港股、美股六阶段研究和 Vibe Research 是同一套代码：Vibe Research v2.1.0 发布前用 Claude Code 订阅各真跑了一只完整研究（苹果、腾讯控股），美股按现在的判分硬测试全部通过（报告数字 142/142 对上出处），港股只差一项：报告里还有 3 处数字真没标出处。其他 AI 来源还没在港股、美股上跑过硬测试。研究过去某天的港股时，东财会把旧报告期的公告日改成之后再次披露的日期，按公告日筛选会保守地丢掉这些期，近四季合计可能算不出（只会少用数据，不会用到研究日之后才公布的数）。ADR 与本地股的换股比例本版不处理。
 - 远程访问只支持 macOS / Linux。
 - 源码运行需要本机依赖环境。
+- 本轮（2026-12-29）最终验收：orchestrator 类型检查通过，全量顺序测试 **1636 项：1628 通过、0 失败、8 项 Windows 专项跳过**；desktop 类型检查与 `VRA_BASE_PATH=/a/` 生产构建通过，全量 **472/472** 通过；data-access 与 maintenance pytest **975 项通过**；mypy 全量仅剩既有基线 `backtest/scenario_replay.py:272`（该文件 HEAD 未改，非本轮引入），本轮新增错误已清零，定向 mypy 3 个文件通过；`secret-scan` 的 worktree / tree / all 扫描通过；真实 `astock.db` 只读冒烟通过（2026-12-28 读数 44 涨停 / 17 炸板等，DB mtime 未变，事件循环最大延迟约 75ms）；静态服务临时端口冒烟通过。真实依赖漏洞审计因离线未执行；生产部署切换（现网 nginx 手工同步与 systemd `--prod-static` 切换）尚未执行，不把这两项视为已验证。
+- 统一 DuckDB 历史库当前仍缺 `fund_daily` / `index_daily` / `market_breadth` / `app_daily_readings` / `app_settled_pool` 等表，相关读取按缺口或 `partial` 返回；真实全量压测与生产部署切换验证尚未完成（模板/配置见 [`deploy/README.md`](deploy/README.md) 和[统一历史数据源方案](docs/fork/统一历史数据源DuckDB方案_2026-12-28.md)）。
 
 ## 开发与测试
 
@@ -607,7 +640,9 @@ v2.0.0 起不再内置 Codex Harness：三家订阅直接调用使用者本机�
 | `providers/` | 模型供应商模板，不包含密钥 |
 | `methodology/` | 研究宪法（`constitution.md`），研究线程的最高纪律 |
 | `AGENTS.md` | 部署、接口与维护说明 |
-| `scripts/` | 安装、启动、初始化与体检 |
+| `deploy/` | systemd 服务、nginx 模板与生产部署/运维说明 |
+| `docs/fork/` | 本 fork 的方案与实施记录 |
+| `scripts/` | 安装、启动、初始化、体检、维护锁与缓存清理 |
 | `.local/` | 用户私有数据、配置、报告、交易记录、访问口令和运行产物；已 gitignore |
 
 和 Vibe Research 共用的部分照它的结构放，方便以后合并它的修复；产品名、仓库地址和端口集中写在 `orchestrator/src/brand.ts` 和 `desktop/src/verticals/finance/lib/brand.ts`。
@@ -670,7 +705,9 @@ npm run build --prefix desktop
 .venv/bin/python -m pytest .agents/skills/data-access/scripts/tests -q
 ```
 
-最近本机验收记录（2026-10-18，v2.1.2 发布前，macOS）：
+依赖安全审计：`sh scripts/security-audit`（对 orchestrator / desktop 跑 `npm audit --omit=dev --audit-level=high`，Python 依赖用 `pip-audit`）；需要联网查询漏洞库，离线失败不算通过。CI 的 `dependency-audit` job 与 `.github/dependabot.yml` 已配置在本 fork 中。
+
+以下为 v2.1.2 历史验收记录（2026-10-18，macOS），不代表本 fork 2026-12-29 工作树；本轮验证状态见「当前边界」：
 
 - orchestrator：Node 26 运行全部后端测试，**1443 项：1433 通过、8 项 Windows 专项跳过**；另有 2 项对时间敏感的测试在机器负载高时超时，所在文件单独重跑全部通过；类型检查通过。
 - desktop：**406/406**，类型检查与生产构建通过（构建只有 Vite 的打包体积提示）；Python（计算库 311、回测 583、数据脚本 783）：**1677/1677**；mypy 检查 115 个文件通过。
