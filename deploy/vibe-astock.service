@@ -9,6 +9,8 @@
 #
 # 说明:
 # - 页面前端与 API 只监听回环地址,由 nginx 的 HTTPS 443 转发 /a/;
+# - 生产模式使用 `scripts/start --prod-static`:托管 `desktop/dist` 的生产静态构建,不再运行 Vite 开发服务器 / vite preview;
+# - 启动前先在 desktop 目录构建与挂载路径一致的页面:`VRA_BASE_PATH=/a/ npm run build`;
 # - 运行前需先设置单用户登录密码:scripts/set-password --username admin;
 # - VRA_PUSH_LINK_BASE 是通知里「打开」链接用的对外地址,按实际域名/IP 与子路径修改。
 
@@ -30,7 +32,16 @@ Environment=VRA_LAN=1
 Environment=VRA_LAN_HOST=127.0.0.1
 Environment=VRA_BASE_PATH=/a/
 Environment=VRA_PUSH_LINK_BASE=https://192.168.2.20/a
-ExecStart=/mnt/storage/projects/astock/scripts/start --no-open
+# 统一历史行情 DuckDB(只读);不设或未构建时回退旧 .local/history 派生库
+Environment=ASTOCK_HISTORY_DB=/mnt/storage/data/astock/astock.db
+# 取数跨进程锁/限流/并发配置(状态目录须为 admin 可写;root 手动脚本也须沿用同一目录)
+Environment=VRA_STATE_DIR=/mnt/storage/projects/astock/.local/state
+Environment=VRA_FETCH_CONCURRENCY=4
+Environment=VRA_FETCH_QUEUE_TIMEOUT_MS=30000
+Environment=VRA_FETCH_MAX_BUFFER_MB=12
+Environment=VRA_EM_LOCK_TIMEOUT_SEC=45
+Environment=VRA_HTTP_CROSS_PROCESS_THROTTLE=1
+ExecStart=/mnt/storage/projects/astock/scripts/start --no-open --prod-static
 Restart=always
 RestartSec=5
 # 停止时先给启动器发 SIGTERM,由它同步关闭 API 与页面;超时后 systemd 再强杀整个 cgroup。

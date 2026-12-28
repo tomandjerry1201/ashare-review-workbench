@@ -1,0 +1,33 @@
+#!/usr/bin/env sh
+# 依赖安全审计(本地 / CI 共用):Node 生产依赖阻断 high/critical,Python 依赖用 pip-audit。
+# 不修改依赖、不自动修复;需要联网查询漏洞库,离线环境会失败(不是通过)。
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STATUS=0
+REQ="$ROOT/.agents/skills/data-access/scripts/requirements.txt"
+
+for dir in orchestrator desktop; do
+  echo "[audit] npm audit --omit=dev --audit-level=high ($dir)"
+  if ! (cd "$ROOT/$dir" && npm audit --omit=dev --audit-level=high); then
+    STATUS=1
+  fi
+done
+
+PIP_AUDIT=""
+if command -v pip-audit >/dev/null 2>&1; then
+  PIP_AUDIT="pip-audit"
+elif [ -x "$ROOT/.venv/bin/pip-audit" ]; then
+  PIP_AUDIT="$ROOT/.venv/bin/pip-audit"
+fi
+
+if [ -n "$PIP_AUDIT" ]; then
+  echo "[audit] pip-audit -r $REQ --strict"
+  if ! "$PIP_AUDIT" -r "$REQ" --strict; then
+    STATUS=1
+  fi
+else
+  echo "[audit] 未安装 pip-audit，跳过 Python 依赖审计；本地可运行: python -m pip install pip-audit" >&2
+fi
+
+exit "$STATUS"

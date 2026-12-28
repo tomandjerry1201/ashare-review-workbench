@@ -40,6 +40,7 @@ const SENSITIVE_PATHS = [
   { name: "本机配置文件 pi-config", re: /(^|\/)pi-config\.ya?ml$/i },
   { name: "登录账号文件 auth.json", re: /(^|\/)auth\.json$/i },
   { name: "Exa Key 文件 exa-key.json", re: /(^|\/)exa-key\.json$/i },
+  { name: "通达信 MCP Key 文件 tdx-api-key.json", re: /(^|\/)tdx-api-key\.json$/i },
   { name: "本机 API token", re: /(^|\/)api\.token$/i },
   { name: "环境变量文件", re: /(^|\/)\.env($|\.)/, allow: /(^|\/)\.env\.(example|sample|template)$/i },
   { name: "私钥/证书文件", re: /\.(pem|key|p12|pfx|jks|keystore)$/i },
@@ -57,6 +58,8 @@ const RULES = [
   { name: "OpenCode API Key 赋值", re: /\bOPENCODE(?:_GO)?_API_KEY\b\s*[:=]\s*["']?([A-Za-z0-9_-]{16,})["']?/g, group: 1 },
   { name: "Exa API Key (exa_ / exa- 前缀)", re: /\b(exa[_-][A-Za-z0-9]{16,})\b/g, group: 1 },
   { name: "Exa API Key 赋值", re: /\b(?:VRA_)?EXA(?:SEARCH)?_API_KEY\b\s*[:=]\s*["']?([A-Za-z0-9_-]{20,})["']?/g, group: 1 },
+  { name: "通达信 MCP API Key 赋值", re: /\bTDX(?:_MCP)?_API_KEY\b\s*[:=]\s*["']?([A-Za-z0-9_:-]{8,256})["']?/g, group: 1 },
+  { name: "通达信 MCP API Key (TDX: / TDX- 前缀)", re: /\b(TDX[:-][A-Za-z0-9_-]{8,})\b/g, group: 1 },
   { name: "x-api-key 请求头字面值", re: /\bx-api-key["']?\s*[:=]\s*["']?([A-Za-z0-9_-]{20,})["']?/gi, group: 1 },
   { name: "Exa 上下文中的 UUID", re: /exa[^\n]{0,60}\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/gi, group: 1 },
   { name: "Bark 推送地址", re: /https:\/\/api\.day\.app\/([A-Za-z0-9_-]{12,128})(?![A-Za-z0-9_-])/g, group: 1 },
@@ -102,7 +105,7 @@ function passesRule(rule, value) {
 function maskSecret(value) {
   const s = String(value ?? "");
   if (!s) return "";
-  const prefix = /^(?:oc_sk_|sk-[a-z]+-|sk-|exa[_-]|gh[pousr]_|github_pat_|AKIA|ASIA|AIza|xox[abper]-|eyJ)/.exec(s)?.[0] ?? "";
+  const prefix = /^(?:oc_sk_|sk-[a-z]+-|sk-|exa[_-]|gh[pousr]_|github_pat_|AKIA|ASIA|AIza|xox[abper]-|eyJ|TDX[:-])/.exec(s)?.[0] ?? "";
   const tail = s.slice(prefix.length, prefix.length + 4);
   return `${prefix}${tail}…(${s.length} 位)`;
 }
