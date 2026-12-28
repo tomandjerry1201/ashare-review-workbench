@@ -40,6 +40,25 @@ def test_registry_shape_and_uniqueness():
             assert e.get("mapper"), f"{e['id']} 非 legacy 端点必须有 mapper"
 
 
+def test_enabled_endpoints_declare_cache_max_age():
+    """每个启用端点必须声明非负数字 cache_max_age_sec;不再允许缺省=永不过期。"""
+    reg = load_reg()
+    problems = []
+    for e in reg["endpoints"]:
+        if not e.get("enabled", True):
+            continue
+        v = e.get("cache_max_age_sec")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            problems.append(f"{e['id']}: cache_max_age_sec={v!r}")
+    assert not problems, "启用端点缺合法缓存上限:\n" + "\n".join(problems)
+    # 既有显式 TTL 未被覆盖 / 降低到 0(除本来就声明 0 的日历端点)
+    by_id = {e["id"]: e for e in reg["endpoints"]}
+    assert by_id["fetch_trade_calendar"]["cache_max_age_sec"] == 0
+    assert by_id["fetch_quote"]["cache_max_age_sec"] == 300
+    assert by_id["cn_shortline_live"]["cache_max_age_sec"] == 15
+    assert by_id["em_zt_pool"]["cache_max_age_sec"] > 0
+
+
 def test_all_modules_functions_and_mappers_importable():
     reg = load_reg()
     for e in reg["endpoints"]:

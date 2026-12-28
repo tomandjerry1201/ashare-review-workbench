@@ -657,9 +657,10 @@ class TestMappers:
         assert "晋级率：1进2 8/33（24%）" in r["extra"]["text"]
 
     def test_unsettled_day_is_partial_so_it_is_never_cached(self):
-        """取数服务只缓存 exit 0 的结果:盘中算出来的数若被缓存住,晚上打开还是下午两点的样子。"""
+        """未收盘当天 extra.settled=false,取数服务不写快照:盘中的数不会被冻住,晚上打开不是下午两点的样子。"""
         r = M.shortline_emotion_map(_metrics(settled=False), _mctx("cn_shortline_emotion"))
         assert r["status"] == "partial" and "不缓存" in r["degraded"]
+        assert r["extra"]["settled"] is False
 
     def test_unavailable_block_becomes_missing(self):
         r = M.shortline_emotion_map(_metrics(consec_premium={"available": False, "reason": "昨日无 2 板以上个股"}), _mctx("cn_shortline_emotion"))
@@ -714,12 +715,16 @@ def test_registry_entries_resolve():
     reg = json.load(open(REGISTRY, encoding="utf-8"))
     by_id = {e["id"]: e for e in reg["endpoints"]}
     import importlib
-    for ep_id, args in (("cn_shortline_emotion", {"date"}), ("cn_shortline_cycle", {"date", "lookback"}), ("cn_shortline_facts", {"date"}), ("cn_shortline_daily", {"date"}), ("cn_shortline_settled", {"date"}),
-                         ("cn_shortline_themes", {"date", "top"}), ("cn_shortline_firstboard", {"date"}),
-                         ("cn_shortline_board_ladder", {"date"}), ("cn_shortline_theme_rotation", {"date", "days"})):
+    for ep_id, args, ttl in (("cn_shortline_emotion", {"date"}, 86400), ("cn_shortline_cycle", {"date", "lookback"}, 86400),
+                             ("cn_shortline_facts", {"date"}, 86400), ("cn_shortline_daily", {"date"}, 86400), ("cn_shortline_settled", {"date"}, 86400),
+                             ("cn_shortline_themes", {"date", "top"}, 86400), ("cn_shortline_firstboard", {"date"}, 86400),
+                             ("cn_shortline_board_ladder", {"date"}, 86400), ("cn_shortline_theme_rotation", {"date", "days"}, 86400)):
         e = by_id[ep_id]
         assert e["symbol_kind"] == "none" and e["computed"] is True and set(e["args"]) == args
-        assert "cache_max_age_sec" not in e, "已收盘的日子结果不变;没收盘的靠 partial 不进缓存"
+        age = e.get("cache_max_age_sec")
+        assert isinstance(age, int) and not isinstance(age, bool) and age == ttl and age >= 3600, f"{ep_id} 必须显式声明较长的数字 TTL"
+        note = e.get("notes") or ""
+        assert "settled=false" in note and "不可变快照" in note, f"{ep_id} notes 要写明未收盘不写快照与已收盘历史日期不可变策略"
         mod = importlib.import_module(f"sources.{e['module']}")
         maps = importlib.import_module(f"sources.{e['mapper_module']}")
         assert callable(getattr(mod, e["function"])) and callable(getattr(maps, e["mapper"]))

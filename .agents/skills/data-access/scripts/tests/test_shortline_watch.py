@@ -230,8 +230,10 @@ class TestBigcaps:
 def test_registry_entries():
     reg = json.load(open(REGISTRY, encoding="utf-8"))
     by_id = {e["id"]: e for e in reg["endpoints"]}
-    for ep_id, args, cache in (("cn_shortline_ladder", {"date"}, None), ("cn_shortline_turnover_top", {"date", "top"}, None), ("cn_shortline_bigcaps", {"min_cap_yi"}, 3600)):
+    for ep_id, args, cache in (("cn_shortline_ladder", {"date"}, 3600), ("cn_shortline_turnover_top", {"date", "top"}, 3600), ("cn_shortline_bigcaps", {"min_cap_yi"}, 3600)):
         e = by_id[ep_id]
         assert e["symbol_kind"] == "none" and e["computed"] is True and set(e["args"]) == args and e["module"] == "shortline_watch"
-        assert e.get("cache_max_age_sec") == cache, ep_id
+        age = e.get("cache_max_age_sec")
+        assert isinstance(age, int) and not isinstance(age, bool) and age == cache and age > 0, ep_id
+        assert "cache_max_age_sec" in (e.get("notes") or ""), f"{ep_id} notes 要说明声明的 TTL"
         assert callable(getattr(W, e["function"])) and callable(getattr(M, e["mapper"]))

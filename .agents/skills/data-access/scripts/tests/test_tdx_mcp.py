@@ -680,3 +680,118 @@ def test_mapper_real_headers_data_and_meta_total_mismatch(tmp_path):
         assert expected in note, (expected, note)
     saved = json.loads((tmp_path / got["extra"]["extracted_ref"]).read_text(encoding="utf-8"))
     assert saved["structured"]["headers"] == REAL_HEADERS and saved["pagination"]["total"] == 53
+
+
+def test_tdx_client_serializes_concurrent_calls_and_session_state():
+    """多线程共享同一 TdxMcpClient:调用串行化,共享 requests.Session / session_id 不被并发写乱。"""
+    import threading
+    import time
+
+    class SlowMcpSession(FakeMcpSession):
+        def __init__(self, replies):
+            super().__init__(replies)
+            self.active = 0
+            self.max_active = 0
+            self.guard = threading.Lock()
+
+        def post(self, url, **kwargs):
+            with self.guard:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            try:
+                time.sleep(0.02)
+                return super().post(url, **kwargs)
+            finally:
+                with self.guard:
+                    self.active -= 1
+
+    fake = SlowMcpSession([
+        _init_reply(session_id="sess-concurrent"),
+        _notif_reply(),
+        _rpc_result(2, {"content": [{"type": "text", "text": "{\"rows\":[{\"code\":\"A\"}]}"}]}),
+        _rpc_result(3, {"content": [{"type": "text", "text": "{\"rows\":[{\"code\":\"B\"}]}"}]}),
+    ])
+    client = tdx_mcp.TdxMcpClient(api_key=FAKE_KEY, url=URL, session=fake)
+    results, errors = [], []
+    barrier = threading.Barrier(2)
+
+    def worker(question):
+        try:
+            barrier.wait(timeout=3)
+            results.append(client.call_tool("tdx_wenda_quotes", {"question": question}))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(q,)) for q in ("涨停", "炸板")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    assert not errors, errors
+    assert len(results) == 2
+    assert fake.max_active == 1, "同一客户端的调用必须串行"
+    assert [c["json_body"]["method"] for c in fake.calls] == ["initialize", "notifications/initialized", "tools/call", "tools/call"]
+    assert fake.calls[0]["headers"].get("Mcp-Session-Id") is None
+    assert all(c["headers"].get("Mcp-Session-Id") == "sess-concurrent" for c in fake.calls[1:])
+    assert sorted(r["rows"][0]["code"] for r in results if r["rows"]) == ["A", "B"]
+
+
+def test_tdx_client_resets_expired_session_and_retries_once():
+    """HTTP 404(会话过期)重置 session 并重新 initialize 后重试一次,不循环扣费;key 不泄漏。"""
+    fake = FakeMcpSession([
+        _init_reply(req_id=1, session_id="sess-old"),
+        _notif_reply(),
+        FakeResponse(404, "Session not found"),
+        _init_reply(req_id=3, session_id="sess-new"),
+        _notif_reply(),
+        _rpc_result(4, {"content": [{"type": "text", "text": "{\"rows\":[{\"code\":\"000001\"}]}"}]}),
+    ])
+    client = tdx_mcp.TdxMcpClient(api_key=FAKE_KEY, url=URL, session=fake)
+    out = client.call_tool("tdx_wenda_quotes", {"question": "2026-12-28 涨停股票"})
+    assert out["rows"] == [{"code": "000001"}]
+    assert len(fake.calls) == 6
+    methods = [c["json_body"]["method"] for c in fake.calls]
+    assert methods == ["initialize", "notifications/initialized", "tools/call",
+                       "initialize", "notifications/initialized", "tools/call"]
+    assert fake.calls[0]["headers"].get("Mcp-Session-Id") is None
+    assert fake.calls[1]["headers"].get("Mcp-Session-Id") == "sess-old"
+    assert fake.calls[2]["headers"].get("Mcp-Session-Id") == "sess-old"
+    # 重置后重新 initialize 不带旧会话头
+    assert fake.calls[3]["headers"].get("Mcp-Session-Id") is None
+    assert fake.calls[4]["headers"].get("Mcp-Session-Id") == "sess-new"
+    assert fake.calls[5]["headers"].get("Mcp-Session-Id") == "sess-new"
+    assert FAKE_KEY not in json.dumps([c["json_body"] for c in fake.calls], ensure_ascii=False)
+
+
+def test_tdx_client_expired_session_retries_at_most_once():
+    fake = FakeMcpSession([
+        _init_reply(req_id=1, session_id="sess-1"),
+        _notif_reply(),
+        FakeResponse(404, "Session not found"),
+        _init_reply(req_id=3, session_id="sess-2"),
+        _notif_reply(),
+        FakeResponse(404, f"Session expired key={FAKE_KEY}"),
+    ])
+    client = tdx_mcp.TdxMcpClient(api_key=FAKE_KEY, url=URL, session=fake)
+    with pytest.raises(tdx_mcp.TdxMcpError) as exc:
+        client.call_tool("tdx_wenda_quotes", {"question": "2026-12-28 涨停股票"})
+    assert len(fake.calls) == 6
+    assert FAKE_KEY not in str(exc.value)
+    assert "404" in str(exc.value)
+
+
+def test_tdx_client_jsonrpc_session_error_resets_and_retries_once():
+    session_err = FakeResponse(200, {"jsonrpc": "2.0", "id": 2, "error": {"code": -32000, "message": "Session expired"}})
+    fake = FakeMcpSession([
+        _init_reply(req_id=1, session_id="sess-old"),
+        _notif_reply(),
+        session_err,
+        _init_reply(req_id=3, session_id="sess-new"),
+        _notif_reply(),
+        _rpc_result(4, {"content": [{"type": "text", "text": "{\"rows\":[]}"}]}),
+    ])
+    client = tdx_mcp.TdxMcpClient(api_key=FAKE_KEY, url=URL, session=fake)
+    out = client.call_tool("tdx_wenda_quotes", {"question": "2026-12-28 涨停股票"})
+    assert out["rows"] == []
+    assert len(fake.calls) == 6
+    assert fake.calls[5]["headers"].get("Mcp-Session-Id") == "sess-new"

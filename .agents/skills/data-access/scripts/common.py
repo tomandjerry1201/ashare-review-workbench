@@ -14,12 +14,14 @@ import argparse
 import errno
 import hashlib
 import json
+import logging
 import math
 import os
 import random
 import re
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
@@ -34,7 +36,96 @@ else:
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
 TZ_SH = timezone(timedelta(hours=8))
 EM_MIN_INTERVAL = 1.0  # 东财两次请求最小间隔(秒),跨进程生效
-EM_LOCK_PATH = os.path.join(tempfile.gettempdir(), "vibe-research-agent-eastmoney.lock")
+LOG = logging.getLogger("vibe_astock.data_access")
+
+# 东财跨进程锁:默认放在持久状态目录(绝不再依赖 /tmp:systemd PrivateTmp=true 会把
+# 服务内子进程与维护脚本的 /tmp 隔开,导致跨进程串行锁失效)。
+EM_LOCK_ENV_KEYS = ("VRA_EM_LOCK_PATH", "ASTOCK_EM_LOCK_PATH")
+EM_LOCK_TIMEOUT_ENV = "VRA_EM_LOCK_TIMEOUT_SEC"
+EM_LOCK_TIMEOUT_DEFAULT = 45.0
+EM_LOCK_TIMEOUT_MIN = 0.1
+EM_LOCK_TIMEOUT_MAX = 600.0
+EM_LOCK_POLL_MIN = 0.02
+EM_LOCK_POLL_MAX = 0.25
+EM_LOCK_LEGACY_NAME = "vibe-research-agent-eastmoney.lock"
+# None = 按环境变量 / 持久目录自动解析;测试或调用方可显式赋值覆盖。
+EM_LOCK_PATH: Optional[str] = None
+_LEGACY_WARNED: set = set()
+
+
+class EMLockError(RuntimeError):
+    """东财跨进程锁无法取得 / 配置错误。"""
+
+
+class EMLockTimeout(EMLockError):
+    """等待东财跨进程锁超过上限(不会无限阻塞)。"""
+
+
+class LockTimeout(RuntimeError):
+    """通用跨进程文件锁等待超时。"""
+
+
+def state_dir() -> str:
+    """产品持久状态目录:优先 VRA_STATE_DIR,否则用户缓存目录(vibe-astock)。"""
+    raw = os.environ.get("VRA_STATE_DIR", "").strip()
+    if raw:
+        return os.path.abspath(os.path.expanduser(raw))
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA", "").strip() or os.path.expanduser(os.path.join("~", "AppData", "Local"))
+        return os.path.join(base, "vibe-astock")
+    cache = os.environ.get("XDG_CACHE_HOME", "").strip() or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(cache, "vibe-astock")
+
+
+def default_em_lock_path() -> str:
+    return os.path.join(state_dir(), "eastmoney.lock")
+
+
+def _is_legacy_tmp_em_lock_path(path: str) -> bool:
+    try:
+        legacy = os.path.abspath(os.path.join(tempfile.gettempdir(), EM_LOCK_LEGACY_NAME))
+        return os.path.normcase(os.path.abspath(os.path.expanduser(os.fspath(path)))) == os.path.normcase(legacy)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def em_lock_path() -> str:
+    """解析东财锁文件路径(优先级:显式 EM_LOCK_PATH → VRA_EM_LOCK_PATH / ASTOCK_EM_LOCK_PATH → 持久默认)。"""
+    explicit = EM_LOCK_PATH
+    if explicit:
+        p = os.path.abspath(os.path.expanduser(os.fspath(explicit)))
+        if not _is_legacy_tmp_em_lock_path(p):
+            return p
+        if p not in _LEGACY_WARNED:
+            _LEGACY_WARNED.add(p)
+            LOG.warning("东财锁不再使用 /tmp(会被 systemd PrivateTmp 隔离),已迁移到持久目录")
+        return default_em_lock_path()
+    for key in EM_LOCK_ENV_KEYS:
+        raw = os.environ.get(key, "").strip()
+        if not raw:
+            continue
+        p = os.path.abspath(os.path.expanduser(raw))
+        if not _is_legacy_tmp_em_lock_path(p):
+            return p
+        if p not in _LEGACY_WARNED:
+            _LEGACY_WARNED.add(p)
+            LOG.warning("%s 指向旧 /tmp 锁文件(会被 systemd PrivateTmp 隔离),已迁移到持久目录", key)
+        return default_em_lock_path()
+    return default_em_lock_path()
+
+
+def em_lock_timeout_sec() -> float:
+    raw = os.environ.get(EM_LOCK_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return EM_LOCK_TIMEOUT_DEFAULT
+    try:
+        val = float(raw)
+    except ValueError:
+        LOG.warning("%s 不是数字,使用默认 %ss", EM_LOCK_TIMEOUT_ENV, EM_LOCK_TIMEOUT_DEFAULT)
+        return EM_LOCK_TIMEOUT_DEFAULT
+    if not math.isfinite(val) or val <= 0:
+        return EM_LOCK_TIMEOUT_DEFAULT
+    return min(max(val, EM_LOCK_TIMEOUT_MIN), EM_LOCK_TIMEOUT_MAX)
 
 _TICKER_RE = re.compile(r"^(?:(sh|sz|bj)(\d{6})|(\d{6})(?:\.(sh|sz|bj))?)$", re.IGNORECASE)
 
@@ -129,30 +220,64 @@ def _em_session(trust_env: bool):
     return _em_sessions[trust_env]
 
 
-def _lock_em_file(lf) -> None:
-    """Block until the one-byte EastMoney lock is held on this platform."""
+def lock_file(lf, timeout: float, *, label: str = "文件锁") -> None:
+    """非阻塞轮询获取排他文件锁,带绝对等待上限;拿到锁之前不写文件任何字节。
+
+    失败只对锁竞争类 errno 重试,其余错误原样抛出;超时抛 LockTimeout(不持锁)。
+    Windows 优先 LK_NBLCK 逐次尝试,旧环境没有 LK_NBLCK 时退回 LK_LOCK 并在每次尝试前检查 deadline。
+    """
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    interval = EM_LOCK_POLL_MIN
+    while True:
+        lf.seek(0)
+        try:
+            if sys.platform != "win32":
+                fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                nb = getattr(msvcrt, "LK_NBLCK", None)
+                if nb is not None:
+                    msvcrt.locking(lf.fileno(), nb, 1)
+                else:
+                    msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
+            return
+        except BlockingIOError:
+            pass
+        except OSError as exc:
+            if sys.platform == "win32":
+                deadlock = getattr(errno, "EDEADLOCK", errno.EDEADLK)
+                if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK, deadlock}:
+                    raise
+            else:
+                if exc.errno not in {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES}:
+                    raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise LockTimeout(f"等待{label}超时({float(timeout):g}s)")
+        step = min(remaining, interval + random.uniform(0, EM_LOCK_POLL_MIN))
+        time.sleep(step)
+        interval = min(EM_LOCK_POLL_MAX, interval * 1.6)
+
+
+def _lock_em_file(lf, timeout: Optional[float] = None) -> float:
+    """Block until the one-byte EastMoney lock is held, bounded by timeout."""
     # 🔴 拿到锁之前不许往文件里写任何东西。Windows 的字节锁是强制的:别的进程锁着第 0 字节时,
     #    往那里写会直接 PermissionError。原来空文件时先补写一个 "0" 再上锁,两个进程同时起跑
     #    (或别人在锁里刚 truncate、还没写回时间戳)就会撞上,这一路取数报错(CI Windows 偶发)。
     #    Windows 允许锁文件末尾之外的字节,空文件直接锁第 0 字节即可;空内容在读时间戳时按 0 处理。
-    lf.seek(0)
-    if sys.platform != "win32":
-        fcntl.flock(lf, fcntl.LOCK_EX)
-    else:
-        # msvcrt.locking locks from the current file position. LK_LOCK retries for
-        # roughly ten seconds, so repeat only the documented lock-contention errors
-        # to preserve the POSIX blocking semantics for requests that take longer.
-        while True:
-            try:
-                msvcrt.locking(lf.fileno(), msvcrt.LK_LOCK, 1)
-                return
-            except OSError as exc:
-                deadlock = getattr(errno, "EDEADLOCK", errno.EDEADLK)
-                if exc.errno not in {errno.EACCES, errno.EDEADLK, deadlock}:
-                    raise
+    limit = em_lock_timeout_sec() if timeout is None else max(0.0, float(timeout))
+    started = time.monotonic()
+    try:
+        lock_file(lf, limit, label="东财跨进程锁")
+    except LockTimeout as exc:
+        raise EMLockTimeout(
+            f"东财(eastmoney)跨进程锁等待超时({limit:g}s);pid={os.getpid()},"
+            "可设环境变量 VRA_EM_LOCK_TIMEOUT_SEC 调整等待上限"
+        ) from exc
+    return time.monotonic() - started
 
 
-def _unlock_em_file(lf) -> None:
+def unlock_file(lf) -> None:
+    """释放 lock_file() 取得的排他锁。"""
     lf.seek(0)
     if sys.platform == "win32":
         msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
@@ -160,29 +285,124 @@ def _unlock_em_file(lf) -> None:
         fcntl.flock(lf, fcntl.LOCK_UN)
 
 
+def _unlock_em_file(lf) -> None:
+    unlock_file(lf)
+
+
+def _lock_inode_matches(lf, path: str) -> bool:
+    """持锁后核对路径仍指向同一 inode:锁文件被删除/重建时不能锁在已脱链的旧 inode 上。"""
+    try:
+        a = os.fstat(lf.fileno())
+        b = os.stat(path)
+    except (FileNotFoundError, OSError):
+        return False
+    if sys.platform == "win32" and (a.st_ino == 0 or b.st_ino == 0):
+        return True
+    return a.st_dev == b.st_dev and a.st_ino == b.st_ino
+
+
+def _open_em_lock_file(path: str):
+    parent = os.path.dirname(path) or "."
+    try:
+        os.makedirs(parent, exist_ok=True, mode=0o700)
+    except OSError as exc:
+        raise EMLockError(
+            f"无法创建东财锁目录 {redact_text(parent)}:{exc};"
+            "可用环境变量 VRA_EM_LOCK_PATH 指定持久路径"
+        ) from exc
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    except OSError as exc:
+        raise EMLockError(
+            f"无法打开东财锁文件 {redact_text(path)}:{exc};"
+            "请检查目录权限或用环境变量 VRA_EM_LOCK_PATH 指定当前用户可写的持久路径"
+        ) from exc
+    try:
+        if sys.platform != "win32":
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        return os.fdopen(fd, "a+", encoding="utf-8")
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
 def _em_serial(fn):
     """跨进程**串行**执行一次东财请求:文件锁覆盖"等间隔 → 发请求 → 收响应 → 写时间戳"全程,
-    并行启动的多个脚本在锁上排队,任一时刻最多一个东财请求在途(手册铁律:绝不对东财并发)。"""
-    with open(EM_LOCK_PATH, "a+") as lf:
-        _lock_em_file(lf)
+    并行启动的多个脚本在锁上排队,任一时刻最多一个东财请求在途(手册铁律:绝不对东财并发)。
+    锁路径为持久目录(可用 VRA_EM_LOCK_PATH 覆盖);等待有上限,超时抛 EMLockTimeout 且不持锁。"""
+    path = em_lock_path()
+    timeout = em_lock_timeout_sec()
+    started = time.monotonic()
+    deadline = started + timeout
+    lf = None
+    wait_acquire = 0.0
+    while True:
+        lf = _open_em_lock_file(path)
         try:
-            lf.seek(0)
+            _lock_em_file(lf, timeout=max(0.0, deadline - time.monotonic()))
+            if not _lock_inode_matches(lf, path):
+                # 锁文件在排队期间被删除/重建:释放旧 inode,重新打开并排队
+                _unlock_em_file(lf)
+                lf.close()
+                lf = None
+                if time.monotonic() >= deadline:
+                    raise EMLockTimeout(
+                        f"东财(eastmoney)跨进程锁等待超时({timeout:g}s,锁文件被重建);pid={os.getpid()}"
+                    )
+                time.sleep(random.uniform(EM_LOCK_POLL_MIN, EM_LOCK_POLL_MAX))
+                continue
+            wait_acquire = time.monotonic() - started
+            break
+        except BaseException:
+            if lf is not None:
+                try:
+                    lf.close()
+                except OSError:
+                    pass
+            raise
+    hold_start: Optional[float] = None
+    try:
+        lf.seek(0)
+        try:
+            last = float(lf.read().strip() or 0)
+        except ValueError:
+            last = 0.0
+        wait = EM_MIN_INTERVAL - (time.time() - last)
+        if wait > 0:
+            time.sleep(wait + random.uniform(0.1, 0.5))
+        hold_start = time.monotonic()
+        return fn()
+    finally:
+        hold = (time.monotonic() - hold_start) if hold_start is not None else 0.0
+        try:
             try:
-                last = float(lf.read().strip() or 0)
-            except ValueError:
-                last = 0.0
-            wait = EM_MIN_INTERVAL - (time.time() - last)
-            if wait > 0:
-                time.sleep(wait + random.uniform(0.1, 0.5))
-            try:
-                return fn()
-            finally:
                 lf.seek(0)
                 lf.truncate()
                 lf.write(str(time.time()))
                 lf.flush()
+            except OSError as exc:
+                LOG.debug("东财锁时间戳写入失败: %s", redact_text(str(exc))[:120])
         finally:
-            _unlock_em_file(lf)
+            try:
+                _unlock_em_file(lf)
+            except OSError:
+                pass
+            try:
+                lf.close()
+            except OSError:
+                pass
+            if wait_acquire >= 1.0:
+                LOG.info("东财跨进程锁排队 %.2fs(文件 %s)", wait_acquire, os.path.basename(path))
+            LOG.debug(
+                "东财跨进程锁释放 wait=%.3fs hold=%.3fs file=%s",
+                wait_acquire, hold, os.path.basename(path),
+            )
 
 
 def em_get(url: str, params: Optional[dict] = None, headers: Optional[dict] = None, timeout: int = 15):
@@ -211,10 +431,42 @@ def em_multi_host(hosts: tuple, path: str, params: Optional[dict] = None, timeou
 
 
 # ---------------- 落盘 ----------------
+_ACTIVE_TMP_FILES: set = set()
+_ACTIVE_TMP_LOCK = threading.Lock()
+
+
+def _track_tmp(path: str) -> None:
+    with _ACTIVE_TMP_LOCK:
+        _ACTIVE_TMP_FILES.add(path)
+
+
+def _untrack_tmp(path: str) -> None:
+    with _ACTIVE_TMP_LOCK:
+        _ACTIVE_TMP_FILES.discard(path)
+
+
+def cleanup_active_tmp_files() -> int:
+    """清理本进程已创建但尚未替换完成的 `.tmp-*.part`(信号中断 / 取消时调用,不碰别的进程临时文件)。"""
+    with _ACTIVE_TMP_LOCK:
+        paths = list(_ACTIVE_TMP_FILES)
+        _ACTIVE_TMP_FILES.clear()
+    removed = 0
+    for p in paths:
+        try:
+            os.unlink(p)
+            removed += 1
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+    return removed
+
+
 def atomic_write(path: str, data: bytes) -> None:
     d = os.path.dirname(path) or "."
     os.makedirs(d, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".part")
+    _track_tmp(tmp)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -227,6 +479,8 @@ def atomic_write(path: str, data: bytes) -> None:
         except OSError:
             pass
         raise
+    finally:
+        _untrack_tmp(tmp)
 
 
 def atomic_write_json(path: str, obj: Any) -> None:

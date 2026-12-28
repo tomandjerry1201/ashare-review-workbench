@@ -17,6 +17,12 @@ Usage:
   # Requires a DuckDB 2.x Python package (e.g. duckdb 2.0.1) importable by the interpreter.
   # If duckdb lives outside the default environment, expose it via PYTHONPATH.
   .venv/bin/python scripts/astock/backfill_20261228.py fetch
+  # Maintenance window protocol: stop runtime & wait for exit first, then write/verify:
+  #   systemctl stop <vibe-astock service> && systemctl is-active <vibe-astock service>
+  #   .venv/bin/python scripts/astock/backfill_20261228.py write   # acquires persistent maintenance lock
+  #   .venv/bin/python scripts/astock/backfill_20261228.py verify
+  #   systemctl start <vibe-astock service>  # check /health afterwards
+  # Manual lock helpers: scripts/astock/maintenance_lock.py status|acquire|release
   .venv/bin/python scripts/astock/backfill_20261228.py write
   .venv/bin/python scripts/astock/backfill_20261228.py verify
   .venv/bin/python scripts/astock/backfill_20261228.py all
@@ -40,6 +46,7 @@ from typing import Any, Optional
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 SCRIPTS_DIR = REPO_ROOT / ".agents" / "skills" / "data-access" / "scripts"
+sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(SCRIPTS_DIR))
 sys.dont_write_bytecode = True
 
@@ -333,7 +340,9 @@ def cmd_fetch_daily(args) -> None:
 
 
 def _bs_code(code: str) -> str:
-    return ("sh." if code.startswith("6") else "sz.") + code
+    if code.startswith(("60", "68")):
+        return "sh." + code
+    return "sz." + code
 
 
 # ---------------- fetch: LHB ----------------
@@ -449,10 +458,10 @@ def board_type_of(code: str) -> str:
 
 
 def market_of_code(code: str) -> str:
-    if code.startswith(("6", "9")):
-        return "SH" if not code.startswith(("83", "87", "88", "43", "92")) else "BJ"
-    if code.startswith(("83", "87", "88", "43", "92")):
+    if code.startswith(("92", "83", "87", "88", "43")):
         return "BJ"
+    if code.startswith(("60", "68", "90")):
+        return "SH"
     return "SZ"
 
 
@@ -465,7 +474,11 @@ def market_from_secucode(secucode: Any, fallback: Any = None) -> str:
     f = str(fallback or "").upper()
     if f in ("SH", "SZ", "BJ"):
         return f
-    return "SH" if str(s).startswith("6") else "SZ"
+    if s.startswith(("92", "83", "87", "88", "43")):
+        return "BJ"
+    if s.startswith(("60", "68", "90")):
+        return "SH"
+    return "SZ"
 
 
 def classify_reason(raw: str, known: dict[str, str]) -> str:
@@ -1209,6 +1222,24 @@ def _rows_for_insert(daily_rows: list[dict], auction_rows: list[dict],
 
 
 def cmd_write(args) -> None:
+    """维护窗口写入口:先取持久维护锁,再执行备份→写入;遇到只读连接占用时给出明确提示。"""
+    from maintenance_lock import LockHeldError, maintenance_lock, write_conflict_hint
+
+    db_path = Path(args.db)
+    try:
+        with maintenance_lock(db_path, purpose="backfill_20261228 write"):
+            try:
+                _cmd_write_locked(args)
+            except Exception as e:
+                msg = str(e)
+                if "lock" in msg.lower() or "conflict" in msg.lower():
+                    raise RuntimeError(write_conflict_hint(db_path, msg)) from e
+                raise
+    except LockHeldError as e:
+        raise SystemExit(f"维护锁已被占用，拒绝并发写入: {e}；请确认前一次维护已结束或按协议释放锁。")
+
+
+def _cmd_write_locked(args) -> None:
     db_path = Path(args.db)
     archive = Path(args.archive)
     backup_path = Path(str(db_path) + BACKUP_SUFFIX)

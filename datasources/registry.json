@@ -17,7 +17,8 @@
       "stages": {
         "profile": "required"
       },
-      "enabled": true
+      "enabled": true,
+      "cache_max_age_sec": 86400
     },
     {
       "id": "fetch_quote",
@@ -72,7 +73,8 @@
         "financials": "required"
       },
       "critical": true,
-      "enabled": true
+      "enabled": true,
+      "cache_max_age_sec": 21600
     },
     {
       "id": "fetch_estimates",
@@ -90,7 +92,8 @@
         "estimates": "required"
       },
       "critical": true,
-      "enabled": true
+      "enabled": true,
+      "cache_max_age_sec": 3600
     },
     {
       "id": "fetch_pe_history",
@@ -107,7 +110,8 @@
       "stages": {
         "valuation": "optional"
       },
-      "enabled": true
+      "enabled": true,
+      "cache_max_age_sec": 3600
     },
     {
       "id": "fetch_announcements",
@@ -124,7 +128,8 @@
       "stages": {
         "risk": "optional"
       },
-      "enabled": true
+      "enabled": true,
+      "cache_max_age_sec": 900
     },
     {
       "id": "fetch_kline",
@@ -141,7 +146,8 @@
       "stages": {
         "risk": "optional"
       },
-      "enabled": true
+      "enabled": true,
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -166,7 +172,8 @@
       "args": {
         "max_pages": 2
       },
-      "notes": "PDF 可由 infoCode 拼 pdf.dfcfw.com 下载;reportapi 只认 6 位码"
+      "notes": "PDF 可由 infoCode 拼 pdf.dfcfw.com 下载;reportapi 只认 6 位码",
+      "cache_max_age_sec": 1800
     },
     {
       "market": [
@@ -188,7 +195,8 @@
       "args": {
         "industry_code": "*",
         "max_pages": 1
-      }
+      },
+      "cache_max_age_sec": 1800
     },
     {
       "market": [
@@ -208,7 +216,8 @@
       "layer": "3 信号",
       "function": "eastmoney_concept_blocks",
       "mapper": "em_concept_blocks",
-      "endpoint_label": "push2/slist"
+      "endpoint_label": "push2/slist",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -247,7 +256,8 @@
       "function": "stock_fund_flow_120d",
       "mapper": "em_fund_flow_120d",
       "endpoint_label": "push2his/stock/fflow/daykline",
-      "notes": "push2his 在部分网络(含本机)不通,失败属预期;备源见 fund_flow_backup"
+      "notes": "push2his 在部分网络(含本机)不通,失败属预期;备源见 fund_flow_backup",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -267,7 +277,8 @@
       "layer": "3 信号",
       "function": "dragon_tiger_board",
       "mapper": "em_dragon_tiger",
-      "endpoint_label": "datacenter/RPT_DAILYBILLBOARD_DETAILSNEW"
+      "endpoint_label": "datacenter/RPT_DAILYBILLBOARD_DETAILSNEW",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -287,7 +298,8 @@
       "layer": "3 信号",
       "function": "lockup_expiry",
       "mapper": "em_lockup",
-      "endpoint_label": "datacenter/RPT_LIFT_STAGE"
+      "endpoint_label": "datacenter/RPT_LIFT_STAGE",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -305,7 +317,8 @@
       "layer": "3 信号",
       "function": "industry_comparison",
       "mapper": "em_industry_comparison",
-      "endpoint_label": "push2/clist fs=m:90+t:2"
+      "endpoint_label": "push2/clist fs=m:90+t:2",
+      "cache_max_age_sec": 600
     },
     {
       "market": [
@@ -375,7 +388,8 @@
         "min_net_buy": null
       },
       "mapper": "em_daily_dragon_tiger",
-      "endpoint_label": "datacenter/RPT_DAILYBILLBOARD_DETAILSNEW 全市场"
+      "endpoint_label": "datacenter/RPT_DAILYBILLBOARD_DETAILSNEW 全市场",
+      "cache_max_age_sec": 900
     },
     {
       "market": [
@@ -395,7 +409,8 @@
       "layer": "4 资金筹码",
       "function": "margin_trading",
       "mapper": "em_margin",
-      "endpoint_label": "datacenter/RPTA_WEB_RZRQ_GGMX"
+      "endpoint_label": "datacenter/RPTA_WEB_RZRQ_GGMX",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -415,7 +430,8 @@
       "layer": "4 资金筹码",
       "function": "block_trade",
       "mapper": "em_block_trade",
-      "endpoint_label": "datacenter/RPT_DATA_BLOCKTRADE"
+      "endpoint_label": "datacenter/RPT_DATA_BLOCKTRADE",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -435,7 +451,8 @@
       "layer": "4 资金筹码",
       "function": "holder_num_change",
       "mapper": "em_holder_num",
-      "endpoint_label": "datacenter/RPT_HOLDERNUMLATEST"
+      "endpoint_label": "datacenter/RPT_HOLDERNUMLATEST",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -455,7 +472,8 @@
       "layer": "4 资金筹码",
       "function": "dividend_history",
       "mapper": "em_dividend",
-      "endpoint_label": "datacenter/RPT_SHAREBONUS_DET"
+      "endpoint_label": "datacenter/RPT_SHAREBONUS_DET",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -478,7 +496,8 @@
       "endpoint_label": "search-api-web/search/jsonp",
       "args": {
         "page_size": 20
-      }
+      },
+      "cache_max_age_sec": 600
     },
     {
       "market": [
@@ -499,7 +518,8 @@
       "endpoint_label": "np-weblist/getFastNewsList",
       "args": {
         "page_size": 50
-      }
+      },
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -520,7 +540,8 @@
       "function": "eastmoney_stock_info",
       "mapper": "em_stock_info",
       "endpoint_label": "push2/stock/get",
-      "notes": "与 fetch_profile(腾讯 + baostock)交叉核对用"
+      "notes": "与 fetch_profile(腾讯 + baostock)交叉核对用",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -539,7 +560,8 @@
       "function": "em_zt_pool",
       "mapper": "em_zt_pools",
       "endpoint_label": "push2ex/getTopicZTPool",
-      "notes": "--args {\"date\":\"YYYYMMDD\"} 指定交易日,默认北京时间当天"
+      "notes": "--args {\"date\":\"YYYYMMDD\"} 指定交易日,默认北京时间当天",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -558,7 +580,8 @@
       "function": "em_zb_pool",
       "mapper": "em_zt_pools",
       "endpoint_label": "push2ex/getTopicZBPool",
-      "notes": "--args {\"date\":\"YYYYMMDD\"} 指定交易日,默认北京时间当天"
+      "notes": "--args {\"date\":\"YYYYMMDD\"} 指定交易日,默认北京时间当天",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -577,7 +600,8 @@
       "function": "em_dt_pool",
       "mapper": "em_zt_pools",
       "endpoint_label": "push2ex/getTopicDTPool",
-      "notes": "--args {\"date\":\"YYYYMMDD\"} 指定交易日,默认北京时间当天"
+      "notes": "--args {\"date\":\"YYYYMMDD\"} 指定交易日,默认北京时间当天",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -596,7 +620,8 @@
       "function": "em_yzt_pool",
       "mapper": "em_zt_pools",
       "endpoint_label": "push2ex/getYesterdayZTPool",
-      "notes": "--args {\"date\":\"YYYYMMDD\"} 指定交易日,默认北京时间当天"
+      "notes": "--args {\"date\":\"YYYYMMDD\"} 指定交易日,默认北京时间当天",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -633,7 +658,8 @@
       "layer": "8 打板",
       "function": "em_stock_monitor",
       "mapper": "em_stock_monitor",
-      "endpoint_label": "emcfg/stock_monitor.json"
+      "endpoint_label": "emcfg/stock_monitor.json",
+      "cache_max_age_sec": 600
     },
     {
       "market": [
@@ -651,7 +677,8 @@
       "layer": "8 打板",
       "function": "em_price_anomaly",
       "mapper": "em_price_anomaly",
-      "endpoint_label": "dycalchis/price-anomaly/list"
+      "endpoint_label": "dycalchis/price-anomaly/list",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -669,7 +696,8 @@
       "layer": "8 打板",
       "function": "em_price_anomaly_count",
       "mapper": "em_price_anomaly_count",
-      "endpoint_label": "dycalchis/price-anomaly/count"
+      "endpoint_label": "dycalchis/price-anomaly/count",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -709,7 +737,8 @@
       "layer": "10 情绪",
       "function": "em_hot_concept",
       "mapper": "em_hot_concept",
-      "endpoint_label": "emappdata/stockrank/getHotStockRankList"
+      "endpoint_label": "emappdata/stockrank/getHotStockRankList",
+      "cache_max_age_sec": 900
     },
     {
       "market": [
@@ -728,7 +757,8 @@
       "function": "ths_hot_reason",
       "mapper": "ths_hot_reason",
       "endpoint_label": "zx.10jqka/event/api/getharden",
-      "notes": "--args {\"date\":\"YYYY-MM-DD\"}"
+      "notes": "--args {\"date\":\"YYYY-MM-DD\"}",
+      "cache_max_age_sec": 600
     },
     {
       "market": [
@@ -793,7 +823,8 @@
       "args": {
         "kind": "up"
       },
-      "notes": "东财涨停池不通时用;只有最近一个交易日;含 ST,所以会比东财多几只;kind=up / streak / broken / down。上游 a-stock-data「V3.11.0 新增备胎」"
+      "notes": "东财涨停池不通时用;只有最近一个交易日;含 ST,所以会比东财多几只;kind=up / streak / broken / down。上游 a-stock-data「V3.11.0 新增备胎」",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -814,7 +845,8 @@
       "endpoint_label": "dq.10jqka/fuyao/hot_list",
       "args": {
         "period": "hour"
-      }
+      },
+      "cache_max_age_sec": 900
     },
     {
       "market": [
@@ -892,7 +924,8 @@
       "endpoint_label": "finance.sina.com.cn/realstock/qfq.js",
       "args": {
         "kind": "qfq"
-      }
+      },
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -918,7 +951,8 @@
         "report_type": "lrb",
         "num": 8
       },
-      "notes": "与 fetch_financials(新浪 abstract)交叉核对;科目原值未换算"
+      "notes": "与 fetch_financials(新浪 abstract)交叉核对;科目原值未换算",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -944,7 +978,8 @@
         "report_type": "fzb",
         "num": 8
       },
-      "notes": "与 fetch_financials(新浪 abstract)交叉核对;科目原值未换算"
+      "notes": "与 fetch_financials(新浪 abstract)交叉核对;科目原值未换算",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -970,7 +1005,8 @@
         "report_type": "llb",
         "num": 8
       },
-      "notes": "与 fetch_financials(新浪 abstract)交叉核对;科目原值未换算"
+      "notes": "与 fetch_financials(新浪 abstract)交叉核对;科目原值未换算",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -1020,7 +1056,8 @@
         "max_contracts": 40
       },
       "notes": "--symbol 510050|510300|588000|510500;--args {\"side\":\"put\",\"month\":\"YYMM\"}",
-      "sample": "510050"
+      "sample": "510050",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -1042,7 +1079,8 @@
       "endpoint_label": "cls.cn/v1/roll/get_roll_list",
       "args": {
         "page_size": 50
-      }
+      },
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -1066,7 +1104,8 @@
       "endpoint_label": "cninfo.com.cn/hisAnnouncement/query",
       "args": {
         "page_size": 30
-      }
+      },
+      "cache_max_age_sec": 900
     },
     {
       "market": [
@@ -1090,7 +1129,8 @@
       "endpoint_label": "irm.cninfo.com.cn/company/question",
       "args": {
         "page_size": 30
-      }
+      },
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -1115,7 +1155,8 @@
       "libs": [
         "pandas",
         "xlrd"
-      ]
+      ],
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -1138,7 +1179,8 @@
       "libs": [
         "pandas"
       ],
-      "notes": "--args {\"year\":2024};仅支持 2021 年起版式"
+      "notes": "--args {\"year\":2024};仅支持 2021 年起版式",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -1157,7 +1199,8 @@
       "module": "macro",
       "function": "nbs_pmi",
       "mapper": "nbs_pmi_map",
-      "endpoint_label": "stats.gov.cn/sj/zxfb 正文解析"
+      "endpoint_label": "stats.gov.cn/sj/zxfb 正文解析",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -1267,7 +1310,8 @@
         "end": null,
         "freq": null
       },
-      "notes": "indicator=cpi / ppi / industrial / retail / fixed_investment / unemployment / money_supply / trade / gdp / gdp_growth,或 nbs_catalog 查到的目录路径(须同时给 freq=month/quarter/year);CPI、PPI 是「上年同月=100」的指数。上游 a-stock-data §11.7"
+      "notes": "indicator=cpi / ppi / industrial / retail / fixed_investment / unemployment / money_supply / trade / gdp / gdp_growth,或 nbs_catalog 查到的目录路径(须同时给 freq=month/quarter/year);CPI、PPI 是「上年同月=100」的指数。上游 a-stock-data §11.7",
+      "cache_max_age_sec": 21600
     },
     {
       "id": "nbs_catalog",
@@ -1295,7 +1339,8 @@
         "path": [],
         "freq": "month"
       },
-      "notes": "path 传目录名列表,一级级往下看。上游 a-stock-data §11.7"
+      "notes": "path 传目录名列表,一级级往下看。上游 a-stock-data §11.7",
+      "cache_max_age_sec": 86400
     },
     {
       "id": "cny_central_parity",
@@ -1324,7 +1369,8 @@
         "end": null,
         "pairs": null
       },
-      "notes": "pairs 缺省 USD / EUR / 100JPY / HKD,[\"ALL\"] 取全部 25 对;start 缺省近 90 天。上游 a-stock-data §11.8"
+      "notes": "pairs 缺省 USD / EUR / 100JPY / HKD,[\"ALL\"] 取全部 25 对;start 缺省近 90 天。上游 a-stock-data §11.8",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "shibor_rates",
@@ -1352,7 +1398,8 @@
         "start": null,
         "end": null
       },
-      "notes": "单位 %;start 缺省近 90 天。上游 a-stock-data §11.8"
+      "notes": "单位 %;start 缺省近 90 天。上游 a-stock-data §11.8",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -1375,7 +1422,8 @@
       "args": {
         "trade_date": null
       },
-      "notes": "--args {\"trade_date\":\"YYYY-MM-DD\"},默认北京时间当天"
+      "notes": "--args {\"trade_date\":\"YYYY-MM-DD\"},默认北京时间当天",
+      "cache_max_age_sec": 900
     },
     {
       "id": "tdx_dragon_tiger",
@@ -1403,7 +1451,8 @@
         "start": null,
         "end": null
       },
-      "notes": "东财龙虎榜不通时用;买卖营业部和金额(元);当日榜、三日榜分开给;start 缺省近 90 天。上游 a-stock-data「V3.11.0 新增备胎」"
+      "notes": "东财龙虎榜不通时用;买卖营业部和金额(元);当日榜、三日榜分开给;start 缺省近 90 天。上游 a-stock-data「V3.11.0 新增备胎」",
+      "cache_max_age_sec": 900
     },
     {
       "id": "tx_board_rank",
@@ -1430,7 +1479,8 @@
       "args": {
         "kind": "industry"
       },
-      "notes": "kind=industry / industry2 / concept / region;申万口径,和东财板块名称、成分都不同,不能直接对号。上游 a-stock-data「V3.11.0 新增备胎」"
+      "notes": "kind=industry / industry2 / concept / region;申万口径,和东财板块名称、成分都不同,不能直接对号。上游 a-stock-data「V3.11.0 新增备胎」",
+      "cache_max_age_sec": 300
     },
     {
       "id": "tx_stock_boards",
@@ -1454,7 +1504,8 @@
         "requests",
         "pandas"
       ],
-      "notes": "地域 / 行业 / 概念 + 板块当日涨跌;不含北交所。上游 a-stock-data「V3.11.0 新增备胎」"
+      "notes": "地域 / 行业 / 概念 + 板块当日涨跌;不含北交所。上游 a-stock-data「V3.11.0 新增备胎」",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -1476,7 +1527,8 @@
       "endpoint_label": "szse annList / np-anotice-stock",
       "args": {
         "page_size": 20
-      }
+      },
+      "cache_max_age_sec": 900
     },
     {
       "market": [
@@ -1502,7 +1554,8 @@
         "channel": "report",
         "size": 50
       },
-      "notes": "需 IWENCAI_API_KEY;--args {\"query\":\"...\"}"
+      "notes": "需 IWENCAI_API_KEY;--args {\"query\":\"...\"}",
+      "cache_max_age_sec": 600
     },
     {
       "market": [
@@ -1526,7 +1579,8 @@
       "args": {
         "query": "",
         "limit": 50
-      }
+      },
+      "cache_max_age_sec": 600
     },
     {
       "market": [
@@ -1551,7 +1605,8 @@
       "libs": [
         "baostock"
       ],
-      "notes": "fetch_pe_history 已覆盖 PE/PB;本端点补 PS/PCF/换手/ST/停牌"
+      "notes": "fetch_pe_history 已覆盖 PE/PB;本端点补 PS/PCF/换手/ST/停牌",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "bs_kline_qfq",
@@ -1580,7 +1635,8 @@
         "fields": "date,open,high,low,close,volume,turn,tradestatus",
         "adjustflag": "2"
       },
-      "notes": "raw 为 extracted JSON {query, rows:[{date,open,high,low,close,volume,turn,tradestatus}]};calc 用 history_json(rows_path=rows, where tradestatus=1)读取"
+      "notes": "raw 为 extracted JSON {query, rows:[{date,open,high,low,close,volume,turn,tradestatus}]};calc 用 history_json(rows_path=rows, where tradestatus=1)读取",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -1604,7 +1660,8 @@
       "endpoint_label": "query_stock_basic",
       "libs": [
         "baostock"
-      ]
+      ],
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -1632,7 +1689,8 @@
         "decay": 1.0
       },
       "computed": true,
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),信封 extra.computation 记库 / 版本 / 输入 raw / 参数供复算;不进研究阶段计划(计算型端点待迁 calc);仅供手工调用"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),信封 extra.computation 记库 / 版本 / 输入 raw / 参数供复算;不进研究阶段计划(计算型端点待迁 calc);仅供手工调用",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -1689,7 +1747,8 @@
         "trade_date": null
       },
       "pass_market": true,
-      "notes": "交易所按代码所属市场自动选;trade_date 缺省 = 上一个交易日(两融数据次日发布);不覆盖北交所;筛不到代码 = 不是两融标的。上游 a-stock-data §12 官方备胎"
+      "notes": "交易所按代码所属市场自动选;trade_date 缺省 = 上一个交易日(两融数据次日发布);不覆盖北交所;筛不到代码 = 不是两融标的。上游 a-stock-data §12 官方备胎",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -1721,7 +1780,8 @@
         "count": 320
       },
       "sample": "sz300308",
-      "notes": "代码原样传:个股 600519,指数带前缀 sh000001(不带前缀的 000001 是平安银行);period=day/week/month/m1/m5/m15/m30/m60;日周月默认前复权、分钟只有不复权;科创板成交量是股、其余是手;日周月带成交额(元)和换手率,分钟没有成交额;不支持北交所(用 ths_kline)。替代 2026-09 起失效的通达信 K 线。上游 a-stock-data §1.2"
+      "notes": "代码原样传:个股 600519,指数带前缀 sh000001(不带前缀的 000001 是平安银行);period=day/week/month/m1/m5/m15/m30/m60;日周月默认前复权、分钟只有不复权;科创板成交量是股、其余是手;日周月带成交额(元)和换手率,分钟没有成交额;不支持北交所(用 ths_kline)。替代 2026-09 起失效的通达信 K 线。上游 a-stock-data §1.2",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -1773,7 +1833,8 @@
         "requests",
         "pandas"
       ],
-      "notes": "替代 2026-09 起失效的通达信逐笔;一批 100 笔往前翻到第一笔,seq 是本次重新编的号(2026-11 换的新接口,旧接口已停);15:31 以后才核对盘后定价段(之前取到的标 partial);成交量是手(科创板也是);不支持北交所 / 指数。上游 a-stock-data §1.4"
+      "notes": "替代 2026-09 起失效的通达信逐笔;一批 100 笔往前翻到第一笔,seq 是本次重新编的号(2026-11 换的新接口,旧接口已停);15:31 以后才核对盘后定价段(之前取到的标 partial);成交量是手(科创板也是);不支持北交所 / 指数。上游 a-stock-data §1.4",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -1801,7 +1862,8 @@
         "trade_date": null
       },
       "sample": "920982",
-      "notes": "只接受北交所代码(920 / 4 / 8 开头);官网当前快照,trade_date 缺省 = 今天(交易日)或最近一个交易日,快照日期对不上时上游直接报错、不冒充别的日子;成交量是股。上游 a-stock-data §12 官方备胎"
+      "notes": "只接受北交所代码(920 / 4 / 8 开头);官网当前快照,trade_date 缺省 = 今天(交易日)或最近一个交易日,快照日期对不上时上游直接报错、不冒充别的日子;成交量是股。上游 a-stock-data §12 官方备胎",
+      "cache_max_age_sec": 300
     },
     {
       "id": "tx_market_snapshot",
@@ -1829,7 +1891,8 @@
         "board": "all",
         "codes": null
       },
-      "notes": "价 / 涨跌幅 / 量额 / 换手 / 估值 / 市值 / 主力净流入;board=all / kcb / cyb / bj,codes 只留几只;盘中各行取价时刻最多差二三十秒;北交所没有主力净流入。上游 a-stock-data §1.8"
+      "notes": "价 / 涨跌幅 / 量额 / 换手 / 估值 / 市值 / 主力净流入;board=all / kcb / cyb / bj,codes 只留几只;盘中各行取价时刻最多差二三十秒;北交所没有主力净流入。上游 a-stock-data §1.8",
+      "cache_max_age_sec": 120
     },
     {
       "id": "ths_kline",
@@ -1860,7 +1923,8 @@
         "start": null,
         "end": null
       },
-      "notes": "北交所单只历史日线只有这里有;量统一是股(基金是份);period=day/week/month/m1/m5/m15/m30/m60;adjust=''(默认)/ qfq / hfq;start 缺省:日线近一年、分钟近 10 天;前复权是等差口径,早年可能变负会直接报错。上游 a-stock-data §1.9"
+      "notes": "北交所单只历史日线只有这里有;量统一是股(基金是份);period=day/week/month/m1/m5/m15/m30/m60;adjust=''(默认)/ qfq / hfq;start 缺省:日线近一年、分钟近 10 天;前复权是等差口径,早年可能变负会直接报错。上游 a-stock-data §1.9",
+      "cache_max_age_sec": 300
     },
     {
       "id": "sse_daily_kline",
@@ -1889,7 +1953,8 @@
         "start": null,
         "end": null
       },
-      "notes": "腾讯、baostock 日 K 的备胎;全历史、不复权;不含北交所;start 缺省近一年。上游 a-stock-data「V3.11.0 新增备胎」"
+      "notes": "腾讯、baostock 日 K 的备胎;全历史、不复权;不含北交所;start 缺省近一年。上游 a-stock-data「V3.11.0 新增备胎」",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -1912,7 +1977,8 @@
       "libs": [
         "mootdx"
       ],
-      "notes": "按财务命令验活(K 线命令失效不影响,上游 #52);证据只收每股净资产与股本,金额字段量纲与报表不一致、只放 extra;海外网络通常全部超时"
+      "notes": "按财务命令验活(K 线命令失效不影响,上游 #52);证据只收每股净资产与股本,金额字段量纲与报表不一致、只放 extra;海外网络通常全部超时",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -1935,7 +2001,8 @@
       "libs": [
         "mootdx"
       ],
-      "notes": "类别以服务器 F10C 实际提供的为准(2026-09 起只剩「最新提示」,上游 #52);海外网络通常全部超时"
+      "notes": "类别以服务器 F10C 实际提供的为准(2026-09 起只剩「最新提示」,上游 #52);海外网络通常全部超时",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -1982,7 +2049,8 @@
       "endpoint_label": "US_MinKService.getDailyK",
       "args": {
         "num": 250
-      }
+      },
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2010,7 +2078,8 @@
         "interval": "1d",
         "range_": "6mo"
       },
-      "sample": "AAPL"
+      "sample": "AAPL",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2035,7 +2104,8 @@
         "baostock"
       ],
       "computed": true,
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),信封 extra.computation 记库 / 版本 / 输入 raw / 参数供复算;不进研究阶段计划(计算型端点待迁 calc);仅供手工调用"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),信封 extra.computation 记库 / 版本 / 输入 raw / 参数供复算;不进研究阶段计划(计算型端点待迁 calc);仅供手工调用",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2057,7 +2127,8 @@
       "endpoint_label": "indicator_snapshot",
       "pass_market": true,
       "computed": true,
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),信封 extra.computation 记库 / 版本 / 输入 raw / 参数供复算"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),信封 extra.computation 记库 / 版本 / 输入 raw / 参数供复算",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2079,7 +2150,8 @@
       "endpoint_label": "indicator_snapshot",
       "pass_market": true,
       "computed": true,
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),信封 extra.computation 记库 / 版本 / 输入 raw / 参数供复算"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),信封 extra.computation 记库 / 版本 / 输入 raw / 参数供复算",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2107,7 +2179,8 @@
         "statement": "income",
         "page_size": 200
       },
-      "sample": "AAPL"
+      "sample": "AAPL",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -2135,7 +2208,8 @@
         "statement": "balance",
         "page_size": 200
       },
-      "sample": "00700"
+      "sample": "00700",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -2163,7 +2237,8 @@
         "statement": "cashflow",
         "page_size": 200
       },
-      "sample": "AAPL"
+      "sample": "AAPL",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -2188,7 +2263,8 @@
       "args": {
         "page_size": 4
       },
-      "sample": "AAPL"
+      "sample": "AAPL",
+      "cache_max_age_sec": 21600
     },
     {
       "compliance": "cn-public",
@@ -2359,7 +2435,8 @@
       "endpoint_label": "quoteSummary financialData+defaultKeyStatistics+summaryDetail",
       "pass_market": true,
       "sample": "AAPL",
-      "notes": "不输出分析师目标价与评级(产品口径);raw 原样落盘存证"
+      "notes": "不输出分析师目标价与评级(产品口径);raw 原样落盘存证",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2384,7 +2461,8 @@
       "endpoint_label": "quoteSummary earningsTrend+recommendationTrend+earningsHistory",
       "pass_market": true,
       "sample": "AAPL",
-      "notes": "评级分布是机构聚合篇数;逐家升降级与目标价不输出(产品口径)"
+      "notes": "评级分布是机构聚合篇数;逐家升降级与目标价不输出(产品口径)",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2408,7 +2486,8 @@
       "mapper": "yahoo_holders_map",
       "endpoint_label": "quoteSummary institutionOwnership+majorHoldersBreakdown",
       "pass_market": true,
-      "sample": "AAPL"
+      "sample": "AAPL",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -2436,7 +2515,8 @@
         "period": "annual"
       },
       "notes": "period=annual 全年 / quarterly 单季 / trailing 近四季(只含利润表与现金流科目);金额按报告币种(港股常以人民币列报)",
-      "sample": "AAPL"
+      "sample": "AAPL",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -2489,7 +2569,8 @@
         "dte_max": null,
         "top_unusual": 20
       },
-      "notes": "--args {\"expiry\":\"0DTE\"} 或 {\"dte_max\":7}"
+      "notes": "--args {\"expiry\":\"0DTE\"} 或 {\"dte_max\":7}",
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -2531,7 +2612,8 @@
       "endpoint_label": "v7/finance/options",
       "args": {
         "expiration": null
-      }
+      },
+      "cache_max_age_sec": 300
     },
     {
       "market": [
@@ -2551,7 +2633,8 @@
       "function": "ticker_to_cik",
       "mapper": "sec_ticker_cik_map",
       "endpoint_label": "sec.gov/files/company_tickers.json",
-      "auth_env": "VRA_SEC_CONTACT"
+      "auth_env": "VRA_SEC_CONTACT",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -2575,7 +2658,8 @@
       "args": {
         "form_type": null,
         "limit": 50
-      }
+      },
+      "cache_max_age_sec": 900
     },
     {
       "market": [
@@ -2599,7 +2683,8 @@
       "args": {
         "metrics": null,
         "last_n": 12
-      }
+      },
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -2627,7 +2712,8 @@
           "8-K",
           "13F-HR"
         ]
-      }
+      },
+      "cache_max_age_sec": 900
     },
     {
       "market": [
@@ -2653,7 +2739,8 @@
         "limit": 20
       },
       "notes": "--symbol '\"HBM4\"'",
-      "sample": "\"HBM4\""
+      "sample": "\"HBM4\"",
+      "cache_max_age_sec": 1800
     },
     {
       "market": [
@@ -2680,7 +2767,8 @@
         "top": 50
       },
       "notes": "--symbol 净利润|NetIncomeLoss --args {\"year\":2025,\"quarter\":2}",
-      "sample": "净利润"
+      "sample": "净利润",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -2704,7 +2792,8 @@
       "endpoint_label": "cdn.finra.org/equity/regsho/daily",
       "args": {
         "days": 5
-      }
+      },
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2727,7 +2816,8 @@
       "args": {
         "min_total": 1000000,
         "top": 20
-      }
+      },
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2749,7 +2839,8 @@
       "endpoint_label": "home.treasury.gov daily-treasury-rates.csv",
       "args": {
         "year": null
-      }
+      },
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2773,7 +2864,8 @@
         "limit": 20,
         "market_contains": null
       },
-      "notes": "--args {\"market_contains\":\"GOLD\"}"
+      "notes": "--args {\"market_contains\":\"GOLD\"}",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -2795,7 +2887,8 @@
       "endpoint_label": "api.nasdaq.com/api/calendar/earnings",
       "args": {
         "date": null
-      }
+      },
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2819,7 +2912,8 @@
       "args": {
         "count": 10
       },
-      "sample": "苹果"
+      "sample": "苹果",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -2846,7 +2940,8 @@
         "sort_desc": true,
         "page": 1,
         "page_size": 20
-      }
+      },
+      "cache_max_age_sec": 1800
     },
     {
       "market": [
@@ -2870,7 +2965,8 @@
       "args": {
         "count": 10
       },
-      "sample": "AAPL"
+      "sample": "AAPL",
+      "cache_max_age_sec": 600
     },
     {
       "id": "rss_news",
@@ -2897,7 +2993,8 @@
         "recent_days": 3,
         "max_sources": 40
       },
-      "notes": "--args {\"industry\":\"semiconductor\"} 或 {\"sources\":[\"OpenAI\"]};行业 key 见 rss_sources.json"
+      "notes": "--args {\"industry\":\"semiconductor\"} 或 {\"sources\":[\"OpenAI\"]};行业 key 见 rss_sources.json",
+      "cache_max_age_sec": 900
     },
     {
       "market": [
@@ -2983,7 +3080,8 @@
         "max_chars": 1200,
         "limit": 40
       },
-      "notes": "查询词由模块按公司名确定性生成(业绩进展 / 风险 / 行业竞争 / 英文分析师);标题与摘录经 textsafe 脱敏(动作词替换、控制字符剥离、截断),原文在 raw;数字不可作事实引用"
+      "notes": "查询词由模块按公司名确定性生成(业绩进展 / 风险 / 行业竞争 / 英文分析师);标题与摘录经 textsafe 脱敏(动作词替换、控制字符剥离、截断),原文在 raw;数字不可作事实引用",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "exa_forum_voice",
@@ -3010,7 +3108,8 @@
         "recent_days": 90,
         "limit": 40
       },
-      "notes": "雪球 / 股吧匿名直连被阿里云 WAF 拦截(2026-08-23 实测),Jina 读帖子正文也被 IP 频繁墙挡;本端点只提供讨论的存在性与热度线索"
+      "notes": "雪球 / 股吧匿名直连被阿里云 WAF 拦截(2026-08-23 实测),Jina 读帖子正文也被 IP 频繁墙挡;本端点只提供讨论的存在性与热度线索",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "tw_monthly_revenue",
@@ -3044,7 +3143,8 @@
         "tw_monthly_revenue",
         "tw_monthly_revenue_mom_pct",
         "tw_monthly_revenue_yoy_pct"
-      ]
+      ],
+      "cache_max_age_sec": 86400
     },
     {
       "id": "gpu_rent_thermometer",
@@ -3075,7 +3175,8 @@
         "gpu_spot_median_usd_per_gpu_hr",
         "gpu_forward_p_below_lowest_strike",
         "gpu_forward_lowest_strike_usd"
-      ]
+      ],
+      "cache_max_age_sec": 3600
     },
     {
       "id": "policy_access",
@@ -3102,7 +3203,8 @@
         "with_mofcom": false
       },
       "notes": "判定以联邦公报通知全文检索公司英文名为准;无英文名 = undetermined(≠ not_on_list);没被点名 ≠ 不受影响;'被建议列入' ≠ '已列入';中方侧默认不接(商务部公告列表 JS 渲染零配置抓不到,证据里给 not_connected 护栏)。移植自 V2 policy_access.py",
-      "exposure": "agent"
+      "exposure": "agent",
+      "cache_max_age_sec": 21600
     },
     {
       "id": "next_disclosure",
@@ -3124,7 +3226,8 @@
         "risk": "optional"
       },
       "enabled": true,
-      "notes": "预约日可能提前或推迟,以公司公告为准;过了预约日仍未披露=延期信号;result=null 是真实状态(无记录)不是故障;成功但一行都解析不出=结构变了必须抛"
+      "notes": "预约日可能提前或推迟,以公司公告为准;过了预约日仍未披露=延期信号;result=null 是真实状态(无记录)不是故障;成功但一行都解析不出=结构变了必须抛",
+      "cache_max_age_sec": 21600
     },
     {
       "id": "us_anchor_earnings",
@@ -3152,7 +3255,8 @@
       "args": {
         "tickers": "NVDA"
       },
-      "notes": "文案带 * / expected = 交易所与 Zacks 预估日,不是公司确认日,证据 note 必须写明;逐 ticker 隔离失败;解析不出日期=结构变了必须抛;证据 market=US / record_key=ticker"
+      "notes": "文案带 * / expected = 交易所与 Zacks 预估日,不是公司确认日,证据 note 必须写明;逐 ticker 隔离失败;解析不出日期=结构变了必须抛;证据 market=US / record_key=ticker",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -3216,7 +3320,8 @@
       "history_fields": [
         "commodity_futures_close"
       ],
-      "notes": "全市场证据 → symbol=MARKET / record_key=品种代码;期货价不是本公司采购价(护栏原样进 note);工业硅需求由光伏主导对半导体是弱信号;资料超 10 天未更新标 stale 并降 partial;逐品种隔离失败,全失败才抛;DataFrame 非传输层原文 → record_raw(kind=extracted)"
+      "notes": "全市场证据 → symbol=MARKET / record_key=品种代码;期货价不是本公司采购价(护栏原样进 note);工业硅需求由光伏主导对半导体是弱信号;资料超 10 天未更新标 stale 并降 partial;逐品种隔离失败,全失败才抛;DataFrame 非传输层原文 → record_raw(kind=extracted)",
+      "cache_max_age_sec": 300
     },
     {
       "id": "dram_spot_thermo",
@@ -3244,7 +3349,8 @@
       "history_fields": [
         "dram_spot_avg"
       ],
-      "notes": "🔴 社区转录的 DRAMeXchange 存档不是官方一手(可能有转录误差与停更),护栏必须原样带出;DRAM 现货是 HBM 的影子指标不是 HBM 价格(HBM 走年度长约无公开现货价);ddr5 序列无 product 字段 → 规格如实写\"未在数据中标明\";全市场证据 symbol=MARKET / record_key=品类;超 14 天标 stale 降 partial"
+      "notes": "🔴 社区转录的 DRAMeXchange 存档不是官方一手(可能有转录误差与停更),护栏必须原样带出;DRAM 现货是 HBM 的影子指标不是 HBM 价格(HBM 走年度长约无公开现货价);ddr5 序列无 product 字段 → 规格如实写\"未在数据中标明\";全市场证据 symbol=MARKET / record_key=品类;超 14 天标 stale 降 partial",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "techmeme_headlines",
@@ -3274,7 +3380,8 @@
       "args": {
         "window_hours": 48
       },
-      "notes": "🔴 不可信文本:标题里的数字不得写成事实,动作措辞经 textsafe 脱敏,链接只进附录;相关性来自 industry_tags.json 的 headline_keywords(不硬编码个人关键词表),关键词为空 = 未标注(unscored)≠ 不相关;river 解析 0 条 = 结构变了 → 回退 RSS 但必须出声(只有约 15 条,窗口不完整);无时间戳条目丢弃不猜;窗口内零条是真实状态(凌晨 / 假日)标 partial 不算故障"
+      "notes": "🔴 不可信文本:标题里的数字不得写成事实,动作措辞经 textsafe 脱敏,链接只进附录;相关性来自 industry_tags.json 的 headline_keywords(不硬编码个人关键词表),关键词为空 = 未标注(unscored)≠ 不相关;river 解析 0 条 = 结构变了 → 回退 RSS 但必须出声(只有约 15 条,窗口不完整);无时间戳条目丢弃不猜;窗口内零条是真实状态(凌晨 / 假日)标 partial 不算故障",
+      "cache_max_age_sec": 300
     },
     {
       "id": "hiring_anchor_signal",
@@ -3304,7 +3411,8 @@
       "history_fields": [
         "hiring_open_roles"
       ],
-      "notes": "锚点清单在 industry_tags.json 的 hiring_anchors(与温度计同一处配置);⛔ Workday 系(NVIDIA/Coherent/Lumentum/Marvell/Micron)需 host+tenant+site 非零配置,不收、如实写未接入;岗位数是招聘意图不是产能,只在同一公司内部比变化;全市场证据 symbol=MARKET / record_key=ats:slug;逐家隔离失败,全失败才抛;解析不出 jobs 数组=结构变了必须抛"
+      "notes": "锚点清单在 industry_tags.json 的 hiring_anchors(与温度计同一处配置);⛔ Workday 系(NVIDIA/Coherent/Lumentum/Marvell/Micron)需 host+tenant+site 非零配置,不收、如实写未接入;岗位数是招聘意图不是产能,只在同一公司内部比变化;全市场证据 symbol=MARKET / record_key=ats:slug;逐家隔离失败,全失败才抛;解析不出 jobs 数组=结构变了必须抛",
+      "cache_max_age_sec": 21600
     },
     {
       "id": "macro_probability",
@@ -3331,7 +3439,8 @@
       "history_fields": [
         "macro_probability"
       ],
-      "notes": "移植自 simonlin1212/GlobalPercent 的模块分类器与取数形态。只收 6 个核心模块(货币政策 / 宏观经济 / 地缘政治 / 政治选举 / 股指大宗 / AI科技),参考类(加密 / 体育 / 娱乐 / 其他)丢弃;每模块取前 3(排序键 = max(24h 成交量, 未平仓量) —— 月度宏观合约典型是持仓大、当日安静,只看当日量会被冷门合约挤掉)。**近端允许安静、远期必须有 24h 成交量** —— 纯日期窗口会误杀有意义的远期宏观合约(实测「Recession in 2027?」有真实成交却结算在 500 多天后),纯流动性又留不住 2099 年的僵尸盘。⚠️ 这是**市场当前的定价预期,不是事实也不是预测**,概率随时在变、只在 as_of 那一刻成立;低成交量合约噪音极大。⚠️ Kalshi 的成交量字段是 volume_24h_fp / volume_fp(不是 volume_24h),且服务端**忽略 category 查询参数**,只能翻页后本地分类。"
+      "notes": "移植自 simonlin1212/GlobalPercent 的模块分类器与取数形态。只收 6 个核心模块(货币政策 / 宏观经济 / 地缘政治 / 政治选举 / 股指大宗 / AI科技),参考类(加密 / 体育 / 娱乐 / 其他)丢弃;每模块取前 3(排序键 = max(24h 成交量, 未平仓量) —— 月度宏观合约典型是持仓大、当日安静,只看当日量会被冷门合约挤掉)。**近端允许安静、远期必须有 24h 成交量** —— 纯日期窗口会误杀有意义的远期宏观合约(实测「Recession in 2027?」有真实成交却结算在 500 多天后),纯流动性又留不住 2099 年的僵尸盘。⚠️ 这是**市场当前的定价预期,不是事实也不是预测**,概率随时在变、只在 as_of 那一刻成立;低成交量合约噪音极大。⚠️ Kalshi 的成交量字段是 volume_24h_fp / volume_fp(不是 volume_24h),且服务端**忽略 category 查询参数**,只能翻页后本地分类。",
+      "cache_max_age_sec": 1800
     },
     {
       "market": [
@@ -3558,7 +3667,8 @@
         "end": null
       },
       "sample": "RB0",
-      "notes": "例 RB0 / M2601 / MA2601(郑商所也写 4 位年月);含大商所。上游 a-stock-data §13.7"
+      "notes": "例 RB0 / M2601 / MA2601(郑商所也写 4 位年月);含大商所。上游 a-stock-data §13.7",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -3636,7 +3746,8 @@
         "report_date": null,
         "limit": 500
       },
-      "notes": "单只;report_date 为报告期(如 2026-09-30);金额单位元。上游 a-stock-data §14"
+      "notes": "单只;report_date 为报告期(如 2026-09-30);金额单位元。上游 a-stock-data §14",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -3666,7 +3777,8 @@
         "detail": false,
         "limit": 500
       },
-      "notes": "单只;detail=true 时返回逐家机构明细。上游 a-stock-data §14"
+      "notes": "单只;detail=true 时返回逐家机构明细。上游 a-stock-data §14",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -3696,7 +3808,8 @@
         "end": null,
         "limit": 500
       },
-      "notes": "单只;股数单位万股,减持为负。上游 a-stock-data §14"
+      "notes": "单只;股数单位万股,减持为负。上游 a-stock-data §14",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -3724,7 +3837,8 @@
         "progress": null,
         "limit": 500
       },
-      "notes": "单只;股数单位股、金额单位元。上游 a-stock-data §14"
+      "notes": "单只;股数单位股、金额单位元。上游 a-stock-data §14",
+      "cache_max_age_sec": 21600
     },
     {
       "market": [
@@ -3751,7 +3865,8 @@
       "args": {
         "limit": 500
       },
-      "notes": "单只;一个方案一行,按首次公告日倒序;金额单位元。first_notice=方案第一次公告那天(share_buyback 没有这一列)。事件回看用"
+      "notes": "单只;一个方案一行,按首次公告日倒序;金额单位元。first_notice=方案第一次公告那天(share_buyback 没有这一列)。事件回看用",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -3778,7 +3893,8 @@
       "args": {
         "limit": 2000
       },
-      "notes": "单只;一条上榜理由一行;金额单位元,按累计偏离上榜的是那几天的合计;不取东财自编的成功率。em_dragon_tiger 只看近 30 天。事件回看用"
+      "notes": "单只;一条上榜理由一行;金额单位元,按累计偏离上榜的是那几天的合计;不取东财自编的成功率。em_dragon_tiger 只看近 30 天。事件回看用",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -3805,7 +3921,8 @@
       "args": {
         "limit": 500
       },
-      "notes": "单只;一批一行;实际可流通股数(万股)和占总股本(%);源的占流通股比例新旧批次分母不一致,不取。em_lockup_expiry 历史只取 15 条。事件回看用"
+      "notes": "单只;一批一行;实际可流通股数(万股)和占总股本(%);源的占流通股比例新旧批次分母不一致,不取。em_lockup_expiry 历史只取 15 条。事件回看用",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -3832,7 +3949,8 @@
       "args": {
         "limit": 5000
       },
-      "notes": "单只历次统计;只覆盖沪深;股数万股、市值万元。上游 a-stock-data §14"
+      "notes": "单只历次统计;只覆盖沪深;股数万股、市值万元。上游 a-stock-data §14",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -3945,7 +4063,8 @@
         "end": null,
         "limit": 200
       },
-      "notes": "缺省最近 200 条;给 start / end 取整段(一页 20 条,一秒一页);货币基金给的是每万份收益和七日年化,不是净值。上游 a-stock-data §16"
+      "notes": "缺省最近 200 条;给 start / end 取整段(一页 20 条,一秒一页);货币基金给的是每万份收益和七日年化,不是净值。上游 a-stock-data §16",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "fund_holdings",
@@ -3973,7 +4092,8 @@
       "args": {
         "year": null
       },
-      "notes": "year 缺省今年,没披露就取去年;只有定期报告的前十大。上游 a-stock-data §16"
+      "notes": "year 缺省今年,没披露就取去年;只有定期报告的前十大。上游 a-stock-data §16",
+      "cache_max_age_sec": 86400
     },
     {
       "id": "fund_rank",
@@ -4002,7 +4122,8 @@
         "sort": "1y",
         "limit": 100
       },
-      "notes": "kind=all / stock / mixed / bond / index / qdii / fof;sort=1d 1w 1m 3m 6m 1y 2y 3y ytd since;客观公开榜单,只展示历史涨幅,不是推荐。上游 a-stock-data §16"
+      "notes": "kind=all / stock / mixed / bond / index / qdii / fof;sort=1d 1w 1m 3m 6m 1y 2y 3y ytd since;客观公开榜单,只展示历史涨幅,不是推荐。上游 a-stock-data §16",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "em_turnover_rank",
@@ -4098,7 +4219,8 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。已收盘的日子结果不变可长期缓存;没收盘的那一天一律 partial(取数服务不缓存 partial,免得盘中的数被冻住)。约 8 次东财请求,串行限流下约 10–20 秒"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。约 8 次东财请求,串行限流下约 10–20 秒",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -4124,7 +4246,8 @@
         "date": null,
         "lookback": 10
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。已收盘的日子结果不变可长期缓存;没收盘的那一天一律 partial(取数服务不缓存 partial,免得盘中的数被冻住)。每个交易日 2 次东财请求(默认 10 天 ≈ 20 次),最慢,所以和当天四项分开;lookback 3–30"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。每个交易日 2 次东财请求(默认 10 天 ≈ 20 次),最慢,所以和当天四项分开;lookback 3–30",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -4149,7 +4272,8 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian/stats_context 的六项读数;字段名与口径和 cn_shortline_emotion / cn_shortline_facts 的同名证据一致。约 4 次东财请求。东财这几张池只留最近一个月左右:已收盘的日子结果不变、长期缓存,历史靠缓存越积越长;没收盘的那一天一律 partial(不缓存)。界面视图「情绪历史」按日扇出调用它,再算分位、跟前一天比和走势"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian/stats_context 的六项读数;字段名与口径和 cn_shortline_emotion / cn_shortline_facts 的同名证据一致。约 4 次东财请求。东财这几张池只留最近一个月左右。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。界面视图「情绪历史」按日扇出调用它,再算分位、跟前一天比和走势",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -4174,7 +4298,8 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian/backtest.py 的取数部分;逐只证据以代码作 record_key。1 次东财请求。东财只留最近一个月左右:已收盘的日子结果不变、长期缓存,历史靠缓存越积越长;没收盘的那一天一律 partial(不缓存)。⚠️ 样本只含前一天收盘留在涨停池里的票(冲板没封住的不在内);封板时间是前一天的最后封板时间,不是首封。界面视图「涨停样本统计」按日扇出调用它,再按策略分组算胜率、期望和分环境表现"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian/backtest.py 的取数部分;逐只证据以代码作 record_key。1 次东财请求。东财只留最近一个月左右。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。⚠️ 样本只含前一天收盘留在涨停池里的票(冲板没封住的不在内);封板时间是前一天的最后封板时间,不是首封。界面视图「涨停样本统计」按日扇出调用它,再按策略分组算胜率、期望和分环境表现",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -4199,7 +4324,8 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian/drift.py 的每日结构读数、archive 的字段清单和 weekly.py 的每日最高标。约 4 次东财请求。制度构成按当天的涨跌幅规则归类(创业板 2020-08-24 前算 10%,主板 ST 按当时 5% / 10%);最高标按东财连板数,同高按首封时间排、最多列 5 只、总数另给;字段清单是上游原始行的键(含 zttj 子键),池子为空只在 extra 说明、不标 partial(跌停池为空是正常的一天),取数出错才进 missing。东财只留最近一个月左右:已收盘的日子结果不变、长期缓存,历史靠缓存越积越长;没收盘的那一天一律 partial(不缓存)。界面视图「结构变化」「近 5 天热度」按日扇出调用它"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian/drift.py 的每日结构读数、archive 的字段清单和 weekly.py 的每日最高标。约 4 次东财请求。制度构成按当天的涨跌幅规则归类(创业板 2020-08-24 前算 10%,主板 ST 按当时 5% / 10%);最高标按东财连板数,同高按首封时间排、最多列 5 只、总数另给;字段清单是上游原始行的键(含 zttj 子键),池子为空只在 extra 说明、不标 partial(跌停池为空是正常的一天),取数出错才进 missing。东财只留最近一个月左右。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。界面视图「结构变化」「近 5 天热度」按日扇出调用它",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -4245,8 +4371,11 @@
       "function": "build_ladder",
       "mapper": "shortline_ladder_map",
       "endpoint_label": "push2ex 前一交易日涨停池 → previous_ladder",
-      "args": { "date": null },
-      "notes": "计算型端点,移植自 Vibe AStock v2.0.0 vr/previous_ladder;date = 盯的那一场(行情日),不给 = 今天(非交易日用最近一个交易日)。不改用其他日期的名单;涨停池为空不当 0 只(东财只留约一个月)。约 1 次东财请求;样本日已收盘,结果不变、长期缓存。界面「盯盘」用它圈昨日梯队,行情和封板状态由界面另取"
+      "args": {
+        "date": null
+      },
+      "notes": "计算型端点,移植自 Vibe AStock v2.0.0 vr/previous_ladder;date = 盯的那一场(行情日),不给 = 今天(非交易日用最近一个交易日)。不改用其他日期的名单;涨停池为空不当 0 只(东财只留约一个月)。约 1 次东财请求;样本日已收盘,结果固定。注册表声明 cache_max_age_sec=3600;指定过去日期时按不可变快照策略复用,不带日期时按声明 TTL 刷新。界面「盯盘」用它圈昨日梯队,行情和封板状态由界面另取",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -4271,8 +4400,12 @@
       "function": "build_turnover_top",
       "mapper": "shortline_turnover_top_map",
       "endpoint_label": "通达信官网盘后包(全市场日线) → 按成交额排序",
-      "args": { "date": null, "top": 10 },
-      "notes": "计算型端点,替代 Vibe AStock v2.0.0 盯盘的「昨日成交前十」(VA 用东财列表接口当天收盘自己存快照,首日只能拿实时榜暂代)。date 缺省 = 最近一个盘后包已发布的交易日(当天 17 点后才有);只算沪深京 A 股号段(B 股、指数、基金、债券不算)。下载约 2.7MB、约 10 秒;已发布的日子结果不变、长期缓存。字段名与 em_turnover_rank 相同"
+      "args": {
+        "date": null,
+        "top": 10
+      },
+      "notes": "计算型端点,替代 Vibe AStock v2.0.0 盯盘的「昨日成交前十」(VA 用东财列表接口当天收盘自己存快照,首日只能拿实时榜暂代)。date 缺省 = 最近一个盘后包已发布的交易日(当天 17 点后才有);只算沪深京 A 股号段(B 股、指数、基金、债券不算)。下载约 2.7MB、约 10 秒;已发布的日子结果固定。注册表声明 cache_max_age_sec=3600;指定过去日期时按不可变快照策略复用。字段名与 em_turnover_rank 相同",
+      "cache_max_age_sec": 3600
     },
     {
       "market": [
@@ -4294,9 +4427,11 @@
       "function": "build_bigcaps",
       "mapper": "shortline_bigcaps_map",
       "endpoint_label": "新浪 Market_Center.getHQNodeData hs_a 按 mktcap 降序翻页",
-      "args": { "min_cap_yi": 500 },
+      "args": {
+        "min_cap_yi": 500
+      },
       "cache_max_age_sec": 3600,
-      "notes": "计算型端点,替代 Vibe AStock v2.0.0 盯盘的「500 亿大票」池(VA 用东财列表接口,09-22 起成片失败)。只出名单和总市值,价格涨跌由界面另取实时行情。每页 100 只,500 亿约 4 页、20 秒左右;盘中翻页期间排名在变,页边界附近个别票可能漏掉(重复已去掉)。缓存最多 1 小时"
+      "notes": "计算型端点,替代 Vibe AStock v2.0.0 盯盘的「500 亿大票」池(VA 用东财列表接口,09-22 起成片失败)。只出名单和总市值,价格涨跌由界面另取实时行情。每页 100 只,500 亿约 4 页、20 秒左右;盘中翻页期间排名在变,页边界附近个别票可能漏掉(重复已去掉)。注册表声明 cache_max_age_sec=3600(缓存最多 1 小时)"
     },
     {
       "market": [
@@ -4321,7 +4456,8 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。已收盘的日子结果不变可长期缓存;没收盘的那一天一律 partial(取数服务不缓存 partial,免得盘中的数被冻住)。主板 ST 跌停按 2026-07-06 起的 10% 判(此前 5%)"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。主板 ST 跌停按 2026-07-06 起的 10% 判(此前 5%)",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -4347,7 +4483,8 @@
         "date": null,
         "top": 10
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。涨停原因配了 IWENCAI_API_KEY 先问问财(用列名日期核对场次),问财出错或没配走同花顺涨停揭秘(逐行核对封板时间,不含北交所);取不到原因整棵树不可用,不拿行业分类冒充题材。已收盘的日子长期缓存;没收盘的那一天一律 partial。top 3–30"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。涨停原因配了 IWENCAI_API_KEY 先问问财(用列名日期核对场次),问财出错或没配走同花顺涨停揭秘(逐行核对封板时间,不含北交所);取不到原因整棵树不可用,不拿行业分类冒充题材。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。top 3–30",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -4372,7 +4509,8 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。涨停原因来源同 cn_shortline_themes;原因取不到时名单照出、标 partial(不缓存,下次再取)。已收盘的日子长期缓存;没收盘的那一天一律 partial"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。涨停原因来源同 cn_shortline_themes;原因取不到时名单照出、标 partial(短窗口缓存,过后重取)。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -4397,7 +4535,8 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG);信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。板位按东财连板数(反包票连板数是 1,标「N天M板」),晋级按昨天这一档的票今天还在涨停池里,与情绪四项同口径;最高标断板那一档今天没人也留一行。没接上的票当天涨跌幅先用定稿记录(东财昨日涨停池),缺了再看炸板 / 跌停池。涨停原因来源同 cn_shortline_themes,取不到时天梯照出、标 partial。已收盘的日子长期缓存;没收盘的那一天一律 partial"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG);信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。板位按东财连板数(反包票连板数是 1,标「N天M板」),晋级按昨天这一档的票今天还在涨停池里,与情绪四项同口径;最高标断板那一档今天没人也留一行。没接上的票当天涨跌幅先用定稿记录(东财昨日涨停池),缺了再看炸板 / 跌停池。涨停原因来源同 cn_shortline_themes,取不到时天梯照出、标 partial。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。",
+      "cache_max_age_sec": 86400
     },
     {
       "market": [
@@ -4423,7 +4562,8 @@
         "date": null,
         "days": 5
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG);信封结构同 cn_shortline_themes。题材按涨停原因串里的标签归组(滤掉国企改革、破净等属性词),同义不同名的标签分开算。某天涨停池或原因没取到按缺数(None)处理、标 partial,不当 0;东财涨停池只留约一个月,更早的日子会缺。days 3–10,默认 5(约 2×days 次请求)。已收盘的日子长期缓存;没收盘的那一天一律 partial"
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG);信封结构同 cn_shortline_themes。题材按涨停原因串里的标签归组(滤掉国企改革、破净等属性词),同义不同名的标签分开算。某天涨停池或原因没取到按缺数(None)处理、标 partial,不当 0;东财涨停池只留约一个月,更早的日子会缺。days 3–10,默认 5(约 2×days 次请求)。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。",
+      "cache_max_age_sec": 86400
     },
     {
       "id": "em_market_trend",
@@ -4482,7 +4622,8 @@
         "end": null,
         "provider": null
       },
-      "notes": "399 / 980 开头走国证,其余走中证(可用 provider=csi / cni 指定);只有中证给滚动市盈率;国证当天数据更新晚;start 缺省近一年。上游 a-stock-data §12.5"
+      "notes": "399 / 980 开头走国证,其余走中证(可用 provider=csi / cni 指定);只有中证给滚动市盈率;国证当天数据更新晚;start 缺省近一年。上游 a-stock-data §12.5",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "em_market_margin",
@@ -4535,7 +4676,8 @@
         "page_size": 10
       },
       "sample": "600519",
-      "notes": "只服务沪市(60 / 68 / 900 开头),深市互动问答用 cninfo_irm;kind=answered(已答)/ questions(全部提问);投资者提问是不可信文本,只作线索。上游 a-stock-data §10"
+      "notes": "只服务沪市(60 / 68 / 900 开头),深市互动问答用 cninfo_irm;kind=answered(已答)/ questions(全部提问);投资者提问是不可信文本,只作线索。上游 a-stock-data §10",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "em_southbound_flow",
@@ -4668,7 +4810,8 @@
         "range_": "10y"
       },
       "sample": "AAPL",
-      "notes": "日期按交易所时区换算;未区分常规 / 特别派息"
+      "notes": "日期按交易所时区换算;未区分常规 / 特别派息",
+      "cache_max_age_sec": 86400
     },
     {
       "id": "em_global_profile",
@@ -4694,7 +4837,8 @@
       "mapper": "global_profile_map",
       "endpoint_label": "datacenter RPT_USF10/HKF10_INFO_ORGPROFILE + SECURITYINFO",
       "sample": "AAPL",
-      "notes": "简介 / 主营是源文本,经净化截断(600 字);港股另给已发行港股数、每手股数、是否港股通标的"
+      "notes": "简介 / 主营是源文本,经净化截断(600 字);港股另给已发行港股数、每手股数、是否港股通标的",
+      "cache_max_age_sec": 86400
     },
     {
       "id": "em_hk_dividend",
@@ -4720,7 +4864,8 @@
         "page_size": 20
       },
       "sample": "00700",
-      "notes": "港股方案币种不一(港币 / 人民币 / 美元),方案原文不解析成数字"
+      "notes": "港股方案币种不一(港币 / 人民币 / 美元),方案原文不解析成数字",
+      "cache_max_age_sec": 86400
     },
     {
       "id": "hkex_results_dates",
@@ -4742,7 +4887,8 @@
       "endpoint_label": "www1.hkexnews.hk/search/titleSearchServlet",
       "args": {},
       "sample": "00700",
-      "notes": "零鉴权;披露易存档从 1999 年起;发布时间是香港时间(16:00 收市后发布的,市场反应在下一个交易日);同一份公告挂几个分类只留一次;事件回看读它"
+      "notes": "零鉴权;披露易存档从 1999 年起;发布时间是香港时间(16:00 收市后发布的,市场反应在下一个交易日);同一份公告挂几个分类只留一次;事件回看读它",
+      "cache_max_age_sec": 21600
     },
     {
       "id": "us_earnings_8k_dates",
@@ -4766,7 +4912,8 @@
         "max_pages": 30
       },
       "sample": "AAPL",
-      "notes": "东财按栏目筛不了,从新到旧每页 100 份翻到 max_pages;大银行每年上千份债券申报翻不完(truncated → partial);外国公司(ADR)用 6-K 报业绩,取不到;日期是美东提交日,没有可靠的提交时刻;事件回看在没填 SEC 联系方式、或 SEC 这次取不到时读它"
+      "notes": "东财按栏目筛不了,从新到旧每页 100 份翻到 max_pages;大银行每年上千份债券申报翻不完(truncated → partial);外国公司(ADR)用 6-K 报业绩,取不到;日期是美东提交日,没有可靠的提交时刻;事件回看在没填 SEC 联系方式、或 SEC 这次取不到时读它",
+      "cache_max_age_sec": 21600
     },
     {
       "id": "sec_earnings_8k_dates",
@@ -4791,7 +4938,8 @@
         "max_pages": 5
       },
       "sample": "AAPL",
-      "notes": "SEC 官方全文检索(2001 年至今),按 8-K 自带的 items 只留 2.02,更正版 8-K/A 不算;一般一页取完,大银行也能取全;检索结果按相关度排,翻到上限才记 truncated(缺的不一定是最早的);外国公司(ADR)用 6-K 报业绩,取不到;日期是美东提交日;需在「接入 AI」页填 SEC 联系方式(英文姓名和邮箱;或环境变量 VRA_SEC_CONTACT);事件回看填了就优先用它,没填或取不到时用东财的 us_earnings_8k_dates"
+      "notes": "SEC 官方全文检索(2001 年至今),按 8-K 自带的 items 只留 2.02,更正版 8-K/A 不算;一般一页取完,大银行也能取全;检索结果按相关度排,翻到上限才记 truncated(缺的不一定是最早的);外国公司(ADR)用 6-K 报业绩,取不到;日期是美东提交日;需在「接入 AI」页填 SEC 联系方式(英文姓名和邮箱;或环境变量 VRA_SEC_CONTACT);事件回看填了就优先用它,没填或取不到时用东财的 us_earnings_8k_dates",
+      "cache_max_age_sec": 21600
     },
     {
       "id": "baidu_valuation_global",
@@ -4818,7 +4966,8 @@
         "period": "近一年"
       },
       "sample": "AAPL",
-      "notes": "全序列存为提取 CSV(列 date / pe_ttm / pb / market_cap),历史分位用 calc percentile_rank 的 history_csv;源在周末节假日延续上一日值,周末已剔除、节假日可能仍有重复"
+      "notes": "全序列存为提取 CSV(列 date / pe_ttm / pb / market_cap),历史分位用 calc percentile_rank 的 history_csv;源在周末节假日延续上一日值,周末已剔除、节假日可能仍有重复",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "em_top10_holders",
@@ -4841,7 +4990,8 @@
         "free": false,
         "periods": 2
       },
-      "sample": "600519"
+      "sample": "600519",
+      "cache_max_age_sec": 86400
     },
     {
       "id": "em_top10_free_holders",
@@ -4866,7 +5016,8 @@
         "free": true,
         "periods": 2
       },
-      "sample": "600519"
+      "sample": "600519",
+      "cache_max_age_sec": 86400
     },
     {
       "id": "etf_pcf",
@@ -4894,7 +5045,8 @@
       "args": {
         "date": null
       },
-      "notes": "沪市只有当前这一份;深市 2023-01 起可按 date 取;给 ETF 代码(510300 / 159919)。上游 a-stock-data §4.8"
+      "notes": "沪市只有当前这一份;深市 2023-01 起可按 date 取;给 ETF 代码(510300 / 159919)。上游 a-stock-data §4.8",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "tx_fund_flow",
@@ -4922,7 +5074,8 @@
       "args": {
         "days": 50
       },
-      "notes": "东财日级资金流不通时用;主力口径和东财不同,不能混着比;只有最近一天带四档;沪深个股和 ETF。上游 a-stock-data「V3.11.0 新增备胎」"
+      "notes": "东财日级资金流不通时用;主力口径和东财不同,不能混着比;只有最近一天带四档;沪深个股和 ETF。上游 a-stock-data「V3.11.0 新增备胎」",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "tdx_block_trade",
@@ -4949,7 +5102,8 @@
       "args": {
         "date": null
       },
-      "notes": "东财大宗交易不通时用;date 缺省 = 最近有数据的一天;含买卖营业部。上游 a-stock-data「V3.11.0 新增备胎」"
+      "notes": "东财大宗交易不通时用;date 缺省 = 最近有数据的一天;含买卖营业部。上游 a-stock-data「V3.11.0 新增备胎」",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "em_main_business",
@@ -4974,7 +5128,8 @@
         "periods": 1
       },
       "sample": "600519",
-      "notes": "收入占比 / 毛利率是源给的小数(0.86 = 86%)"
+      "notes": "收入占比 / 毛利率是源给的小数(0.86 = 86%)",
+      "cache_max_age_sec": 21600
     },
     {
       "id": "em_suspensions",
@@ -5046,7 +5201,8 @@
         "adjust": ""
       },
       "sample": "0700.HK",
-      "notes": "不给 start 取最近 num 根;adjust=''(默认,不复权)/ qfq;港股 qfq 是等差口径,价格变负会报错;多数美股最早 2007-03。上游 global-stock-data §2.4"
+      "notes": "不给 start 取最近 num 根;adjust=''(默认,不复权)/ qfq;港股 qfq 是等差口径,价格变负会报错;多数美股最早 2007-03。上游 global-stock-data §2.4",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "ths_global_kline",
@@ -5076,7 +5232,8 @@
         "adjust": ""
       },
       "sample": "AAPL",
-      "notes": "interval=1d / 1m / 5m / 15m / 30m / 60m;复权只支持港股个股日线;不给 start 取最近 num 根。上游 global-stock-data §2.4"
+      "notes": "interval=1d / 1m / 5m / 15m / 30m / 60m;复权只支持港股个股日线;不给 start 取最近 num 根。上游 global-stock-data §2.4",
+      "cache_max_age_sec": 300
     },
     {
       "id": "tx_global_index",
@@ -5103,7 +5260,8 @@
         "num": 250
       },
       "sample": "^GSPC",
-      "notes": "代码 ^HSI / ^HSCE / HSTECH.HK / ^GSPC / ^IXIC / ^DJI;不给成交量(来源口径变过)。上游 global-stock-data §2.4"
+      "notes": "代码 ^HSI / ^HSCE / HSTECH.HK / ^GSPC / ^IXIC / ^DJI;不给成交量(来源口径变过)。上游 global-stock-data §2.4",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "sina_world_index",
@@ -5128,7 +5286,8 @@
         "num": 250
       },
       "sample": "^FTSE",
-      "notes": "^TWII / ^STI / ^FTSE / ^GDAXI / ^FCHI / FTSEMIB.MI / ^AEX / ^SSMI / ^GSPTSE;最多最近 1000 个交易日;个别日子停在盘中价,算收益率前要和别处核对。上游 global-stock-data §2.5"
+      "notes": "^TWII / ^STI / ^FTSE / ^GDAXI / ^FCHI / FTSEMIB.MI / ^AEX / ^SSMI / ^GSPTSE;最多最近 1000 个交易日;个别日子停在盘中价,算收益率前要和别处核对。上游 global-stock-data §2.5",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "bis_policy_rates",
@@ -5535,7 +5694,8 @@
         "periods": 2
       },
       "sample": "AAPL",
-      "notes": "periods=最近几期(1–24),每期一个约 2.7MB 的全市场文件;和每日空头成交占比是两回事。上游 global-stock-data §9.2"
+      "notes": "periods=最近几期(1–24),每期一个约 2.7MB 的全市场文件;和每日空头成交占比是两回事。上游 global-stock-data §9.2",
+      "cache_max_age_sec": 21600
     },
     {
       "id": "sec_fails_to_deliver",
@@ -5560,7 +5720,8 @@
         "period": null
       },
       "sample": "GME",
-      "notes": "period 写 2026-11a / 2026-11b,缺省最新一期;累计余额,不能按天相加。上游 global-stock-data §9.3"
+      "notes": "period 写 2026-11a / 2026-11b,缺省最新一期;累计余额,不能按天相加。上游 global-stock-data §9.3",
+      "cache_max_age_sec": 21600
     },
     {
       "id": "vix_term_structure",
@@ -5579,7 +5740,8 @@
       "mapper_module": "mappers_gstock",
       "mapper": "vix_term_map",
       "endpoint_label": "cdn.cboe.com indices daily_prices",
-      "notes": "各期限指数的最新收盘;价差要算走 calc。上游 global-stock-data §6.3"
+      "notes": "各期限指数的最新收盘;价差要算走 calc。上游 global-stock-data §6.3",
+      "cache_max_age_sec": 300
     },
     {
       "id": "cboe_vol_index",
@@ -5604,7 +5766,8 @@
         "end": null
       },
       "sample": "VIX",
-      "notes": "start 缺省近一年。上游 global-stock-data §6.3"
+      "notes": "start 缺省近一年。上游 global-stock-data §6.3",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "sec_insider_trades",
@@ -5631,7 +5794,8 @@
         "codes": null
       },
       "sample": "AAPL",
-      "notes": "按申报日回看 days 天,从新到旧最多读 max_filings 份;codes 如 P,S 只看公开市场买卖。每份一次请求,约半分钟。上游 global-stock-data §10.3"
+      "notes": "按申报日回看 days 天,从新到旧最多读 max_filings 份;codes 如 P,S 只看公开市场买卖。每份一次请求,约半分钟。上游 global-stock-data §10.3",
+      "cache_max_age_sec": 3600
     },
     {
       "id": "sec_13f_holdings",
@@ -5656,7 +5820,8 @@
         "period": null
       },
       "sample": "1067983",
-      "notes": "代码写机构 CIK(伯克希尔 1067983);period=季末日,缺省最新一季;季末后 45 天内才申报。上游 global-stock-data §10.4"
+      "notes": "代码写机构 CIK(伯克希尔 1067983);period=季末日,缺省最新一季;季末后 45 天内才申报。上游 global-stock-data §10.4",
+      "cache_max_age_sec": 86400
     },
     {
       "id": "openfigi_map",
@@ -5682,7 +5847,8 @@
         "exchange": "US"
       },
       "sample": "AAPL",
-      "notes": "多个代码逗号分隔;id_type=CUSIP / ISIN / SEDOL / TICKER / FIGI;exchange 缺省 US,空串 = 全球每个上市地;免 key 每分钟 25 次。上游 global-stock-data §8.5"
+      "notes": "多个代码逗号分隔;id_type=CUSIP / ISIN / SEDOL / TICKER / FIGI;exchange 缺省 US,空串 = 全球每个上市地;免 key 每分钟 25 次。上游 global-stock-data §8.5",
+      "cache_max_age_sec": 86400
     },
     {
       "id": "tw_stock",
@@ -5703,7 +5869,8 @@
       "mapper": "tw_stock_map",
       "endpoint_label": "openapi.twse.com.tw / tpex.org.tw",
       "sample": "2330",
-      "notes": "只有最新一日,自动分上市 / 上柜;新台币。上游 global-stock-data Layer 14"
+      "notes": "只有最新一日,自动分上市 / 上柜;新台币。上游 global-stock-data Layer 14",
+      "cache_max_age_sec": 300
     },
     {
       "id": "eia_energy_prices",
@@ -5761,7 +5928,9 @@
       "id": "tdx_screener",
       "title": "通达信 MCP 条件选股(涨停 / 炸板 / 跌停三池)",
       "layer": "8 打板",
-      "market": ["CN"],
+      "market": [
+        "CN"
+      ],
       "source": "tdx-mcp",
       "compliance": "cn-public",
       "stages": {},
@@ -5781,13 +5950,16 @@
         "pageNo": 1,
         "pageSize": 100
       },
-      "notes": "通达信官方托管 MCP(Streamable HTTP):POST https://mcp.tdx.com.cn:3001/mcp(可用 TDX_MCP_URL 覆盖),请求头 tdx-api-key(key 由环境变量 TDX_API_KEY 提供,兼容回退 TDX_MCP_API_KEY;格式 TDX-...,不落仓库/日志/文档)。真实服务端 tools/list 只有 tdx_wenda_quotes(参数 question/range/page/size,size 上限 100);本端点内部调用 tdx_wenda_quotes,把 message(涨停/炸板/跌停)+ date(YYYY-MM-DD,缺省北京时间今天)拼成 question(如 '2026-12-28 涨停股票'),rang/pageNo/pageSize 映射为 range/page/size;meta.total 大于已取行数时自动翻页(最多 20 页),失败/限流如实抛出。"
+      "notes": "通达信官方托管 MCP(Streamable HTTP):POST https://mcp.tdx.com.cn:3001/mcp(可用 TDX_MCP_URL 覆盖),请求头 tdx-api-key(key 由环境变量 TDX_API_KEY 提供,兼容回退 TDX_MCP_API_KEY;格式 TDX-...,不落仓库/日志/文档)。真实服务端 tools/list 只有 tdx_wenda_quotes(参数 question/range/page/size,size 上限 100);本端点内部调用 tdx_wenda_quotes,把 message(涨停/炸板/跌停)+ date(YYYY-MM-DD,缺省北京时间今天)拼成 question(如 '2026-12-28 涨停股票'),rang/pageNo/pageSize 映射为 range/page/size;meta.total 大于已取行数时自动翻页(最多 20 页),失败/限流如实抛出。",
+      "cache_max_age_sec": 300
     },
     {
       "id": "tdx_mcp_call",
       "title": "通达信 MCP 只读工具通用调用",
       "layer": "8 打板",
-      "market": ["CN"],
+      "market": [
+        "CN"
+      ],
       "source": "tdx-mcp",
       "compliance": "cn-public",
       "stages": {},
@@ -5809,7 +5981,8 @@
           "size": 100
         }
       },
-      "notes": "通用只读工具调用(真实白名单仅 tdx_wenda_quotes;写操作与线上不存在的工具如 tdx_add_favorite / tdx_screener 一律拒绝)。默认 arguments 用 question/range/page/size;同 tdx_screener 的端点/认证头/key 来源。"
+      "notes": "通用只读工具调用(真实白名单仅 tdx_wenda_quotes;写操作与线上不存在的工具如 tdx_add_favorite / tdx_screener 一律拒绝)。默认 arguments 用 question/range/page/size;同 tdx_screener 的端点/认证头/key 来源。",
+      "cache_max_age_sec": 300
     }
   ]
 }

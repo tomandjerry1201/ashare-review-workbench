@@ -12,18 +12,174 @@ import argparse
 import importlib
 import json
 import os
+import signal
 import sys
+import threading
+import time
 import traceback
-from typing import Any
+from typing import Any, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from common import atomic_write_json, finish, lib_versions, norm_ticker, now_iso, record_error, redact_text, result_skeleton  # noqa: E402
+from common import (  # noqa: E402
+    atomic_write_json,
+    cleanup_active_tmp_files,
+    finish,
+    lib_versions,
+    norm_ticker,
+    now_iso,
+    record_error,
+    redact_text,
+    result_skeleton,
+)
 from sources._http import DataNotAvailable, assert_us_ticker, capture, norm_hk  # noqa: E402
 from core.stdio_utf8 import force_utf8_stdio
 
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
 REGISTRY_PATH = os.path.join(REPO_ROOT, "datasources", "registry.json")
+DEFAULT_DEADLINE_SEC = 300.0
+DEADLINE_ENV = "VRA_FETCH_DEADLINE_SEC"
+
+
+class _FetchInterrupted(BaseException):
+    """SIGTERM / SIGINT / 全局 deadline 中断(BaseException,避免被源里的 except Exception 吞掉)。"""
+
+
+_INTERRUPTED: Optional[_FetchInterrupted] = None
+_ACTIVE_DEADLINE: Optional[float] = None
+_DEADLINE_TIMER: Optional[threading.Timer] = None
+_OLD_HANDLERS: dict = {}
+_OLD_ALARM_HANDLER: Any = None
+
+
+def _reset_interrupt_state() -> None:
+    global _INTERRUPTED, _ACTIVE_DEADLINE, _DEADLINE_TIMER, _OLD_HANDLERS, _OLD_ALARM_HANDLER
+    _INTERRUPTED = None
+    _ACTIVE_DEADLINE = None
+    _DEADLINE_TIMER = None
+    _OLD_HANDLERS = {}
+    _OLD_ALARM_HANDLER = None
+
+
+def _raise_if_interrupted() -> None:
+    if _INTERRUPTED is not None:
+        raise _INTERRUPTED
+
+
+def _on_terminate_signal(signum, _frame) -> None:
+    global _INTERRUPTED
+    if _INTERRUPTED is not None:
+        # 清理/收尾期间再次收到信号:立即退出,避免卡死
+        os._exit(128 + int(signum))
+    try:
+        name = signal.Signals(signum).name
+    except Exception:  # noqa: BLE001
+        name = str(signum)
+    _INTERRUPTED = _FetchInterrupted(f"取数被信号中断({name})")
+    raise _INTERRUPTED
+
+
+def _on_deadline_signal(signum, _frame) -> None:
+    global _INTERRUPTED
+    if _INTERRUPTED is not None:
+        return
+    _INTERRUPTED = _FetchInterrupted(f"取数超过全局 deadline({_ACTIVE_DEADLINE:g}s)已中止")
+    raise _INTERRUPTED
+
+
+def _interrupt_main_deadline() -> None:
+    global _INTERRUPTED
+    if _INTERRUPTED is None:
+        _INTERRUPTED = _FetchInterrupted(f"取数超过全局 deadline({_ACTIVE_DEADLINE:g}s)已中止")
+    try:
+        import _thread
+        _thread.interrupt_main()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _install_signal_handlers() -> dict:
+    old: dict = {}
+    for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)):
+        if sig is None:
+            continue
+        try:
+            old[sig] = signal.getsignal(sig)
+            signal.signal(sig, _on_terminate_signal)
+        except (ValueError, OSError):
+            pass
+    return old
+
+
+def _restore_signal_handlers(old: dict) -> None:
+    for sig, handler in old.items():
+        try:
+            signal.signal(sig, handler)
+        except (ValueError, OSError):
+            pass
+
+
+def _resolve_deadline_sec(cli_deadline: Optional[float], explicit_timeout: Optional[float]) -> float:
+    if cli_deadline is not None:
+        val = float(cli_deadline)
+        if val > 0:
+            return val
+    raw = os.environ.get(DEADLINE_ENV, "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    if explicit_timeout is not None:
+        val = float(explicit_timeout)
+        if val > 0:
+            return val
+    return DEFAULT_DEADLINE_SEC
+
+
+def _arm_deadline(deadline_sec: float) -> None:
+    global _ACTIVE_DEADLINE, _DEADLINE_TIMER, _OLD_ALARM_HANDLER
+    _ACTIVE_DEADLINE = float(deadline_sec)
+    if hasattr(signal, "setitimer") and hasattr(signal, "ITIMER_REAL") and hasattr(signal, "SIGALRM"):
+        try:
+            _OLD_ALARM_HANDLER = signal.getsignal(signal.SIGALRM)
+            signal.signal(signal.SIGALRM, _on_deadline_signal)
+            signal.setitimer(signal.ITIMER_REAL, max(0.001, float(deadline_sec)))
+            return
+        except (ValueError, OSError):
+            pass
+    # Windows / 无 setitimer 环境:后台计时线程中断主线程
+    try:
+        t = threading.Timer(max(0.001, float(deadline_sec)), _interrupt_main_deadline)
+        t.daemon = True
+        t.start()
+        _DEADLINE_TIMER = t
+    except Exception:  # noqa: BLE001
+        _DEADLINE_TIMER = None
+
+
+def _clear_deadline() -> None:
+    global _ACTIVE_DEADLINE, _DEADLINE_TIMER, _OLD_ALARM_HANDLER
+    if hasattr(signal, "setitimer") and hasattr(signal, "ITIMER_REAL"):
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        except (ValueError, OSError):
+            pass
+    if _DEADLINE_TIMER is not None:
+        try:
+            _DEADLINE_TIMER.cancel()
+        except Exception:  # noqa: BLE001
+            pass
+        _DEADLINE_TIMER = None
+    if _OLD_ALARM_HANDLER is not None and hasattr(signal, "SIGALRM"):
+        try:
+            signal.signal(signal.SIGALRM, _OLD_ALARM_HANDLER)
+        except (ValueError, OSError):
+            pass
+        _OLD_ALARM_HANDLER = None
+    _ACTIVE_DEADLINE = None
 
 
 def load_registry(path: str = REGISTRY_PATH) -> dict:
@@ -69,46 +225,30 @@ def resolve_symbol(ep: dict, symbol: str) -> tuple[str, str]:
     raise ValueError(f"未知 symbol_kind {kind}")
 
 
-def main() -> None:
-    # 🔴 **必须在打任何 JSON 之前**：中文 Windows 的管道默认 GBK，
-    #    含 \xa0 会当场崩、其余中文会变成 Node 按 UTF-8 读不懂的字节（上游 issue #27）。
-    force_utf8_stdio()
-    p = argparse.ArgumentParser(description="通用取数器(registry 驱动)")
-    p.add_argument("--endpoint", required=True)
-    p.add_argument("--symbol", default="MARKET")
-    p.add_argument("--args", default="{}", help="传给源函数的额外参数 JSON")
-    p.add_argument("--out-dir", default=None)
-    p.add_argument("--timeout", type=int, default=15)
-    p.add_argument("--registry", default=REGISTRY_PATH)
-    a = p.parse_args()
-
+def _run(a: argparse.Namespace) -> dict:
     reg = load_registry(a.registry)
     ep = reg["_by_id"].get(a.endpoint)
     if not ep:
         res = result_skeleton(a.endpoint, str(a.symbol), "")
         record_error(res, "registry", a.endpoint, KeyError(f"注册表无端点 {a.endpoint}"))
-        finish(res, a.out_dir)
-        return
+        return res
     try:
         symbol, market = resolve_symbol(ep, a.symbol)
     except ValueError as e:
         res = result_skeleton(ep["id"], str(a.symbol), "")
         record_error(res, "input", "symbol", e)
-        finish(res, a.out_dir)
-        return
+        return res
     res = result_skeleton(ep["id"], symbol, market)
     res["extra"]["endpoint"] = {"layer": ep.get("layer"), "source": ep.get("source"), "compliance": ep.get("compliance"), "title": ep.get("title")}
     if not ep.get("enabled", True):
         record_error(res, ep.get("source", "?"), ep["id"], RuntimeError(f"端点默认禁用({ep.get('disabled_reason', '见 registry')})"))
-        finish(res, a.out_dir)
-        return
+        return res
     auth_names = _auth_env_names(ep)
     if auth_names and not any(os.environ.get(n) for n in auth_names):
         label = " / ".join(auth_names)
         where = ";桌面版可在「接入 AI」页填 SEC 联系方式(英文姓名和邮箱)" if "VRA_SEC_CONTACT" in auth_names else ""
         record_error(res, ep.get("source", "?"), ep["id"], RuntimeError(f"端点需要环境变量 {label}(未设置{where})"))
-        finish(res, a.out_dir)
-        return
+        return res
     try:
         cli_args = json.loads(a.args or "{}")
         if not isinstance(cli_args, dict):
@@ -118,8 +258,7 @@ def main() -> None:
         extra_args.update(cli_args)
     except ValueError as e:
         record_error(res, "input", "args", e)
-        finish(res, a.out_dir)
-        return
+        return res
 
     mod_name, fn_name = ep["module"], ep["function"]
     mm_name = ep.get("mapper_module", "mappers")
@@ -131,9 +270,9 @@ def main() -> None:
         mapper = getattr(mappers, ep["mapper"])
     except Exception as e:  # noqa: BLE001
         record_error(res, "loader", f"{mod_name}.{fn_name}", e)
-        finish(res, a.out_dir)
-        return
+        return res
 
+    _raise_if_interrupted()
     ctx: dict[str, Any] = {"script": ep["id"], "symbol": symbol, "market": market, "source": ep.get("source", mod_name),
                            "endpoint": ep.get("endpoint_label", fn_name), "as_of": None, "timeout": a.timeout, "ep": ep, "args": extra_args}
     try:
@@ -150,9 +289,11 @@ def main() -> None:
                 # 只读、且只读编排器自己的确定性产物;端点必须在注册表显式声明 pass_out_dir。
                 call_args["out_dir"] = a.out_dir
             result = fn(**call_args)
+            _raise_if_interrupted()
             ctx["raw_ref"] = cap.last_raw_ref
             ctx["raws"] = cap.raws
             mapped = mapper(result, ctx)  # mapper 也在 capture 内:extracted() / record_raw() 仍能落盘
+            _raise_if_interrupted()
         res["extra"]["raw_binding"] = "single" if len(cap.raws) <= 1 else "per_row_or_last"  # 多请求端点:行级证据带各自 raw,其余默认最后一次响应
         res["market"] = mapped.get("market") or res["market"]   # 一个端点管几个市场时由 mapper 定,和证据一致
         res["evidence"].extend(mapped.get("evidence", []))
@@ -171,14 +312,65 @@ def main() -> None:
     except DataNotAvailable as e:
         record_error(res, ctx["source"], ctx["endpoint"], e)
         res["extra"]["degraded"] = "该日 / 该标的无数据(非错误)"
+    except _FetchInterrupted:
+        raise
     except Exception as e:  # noqa: BLE001
         record_error(res, ctx["source"], ctx["endpoint"], e)
         res["extra"]["traceback_tail"] = redact_text(traceback.format_exc()[-600:])
     res["extra"]["raw_files"] = [r.get("raw_ref") for r in ctx.get("raws", []) if r.get("raw_ref")]
     res["extra"]["provenance"] = lib_versions(*ep.get("libs", []))
     res["fetched_at"] = now_iso()
-    finish(res, a.out_dir)
+    return res
 
+
+def main() -> None:
+    # 🔴 **必须在打任何 JSON 之前**：中文 Windows 的管道默认 GBK，
+    #    含 \xa0 会当场崩、其余中文会变成 Node 按 UTF-8 读不懂的字节（上游 issue #27）。
+    force_utf8_stdio()
+    p = argparse.ArgumentParser(description="通用取数器(registry 驱动)")
+    p.add_argument("--endpoint", required=True)
+    p.add_argument("--symbol", default="MARKET")
+    p.add_argument("--args", default="{}", help="传给源函数的额外参数 JSON")
+    p.add_argument("--out-dir", default=None)
+    p.add_argument("--timeout", type=float, default=None,
+                   help="单次请求超时秒数(默认 15);显式传入时也用作全局 deadline")
+    p.add_argument("--deadline", type=float, default=None,
+                   help=f"全局墙钟 deadline(秒);也可用环境变量 {DEADLINE_ENV}(默认 {DEFAULT_DEADLINE_SEC:g})")
+    p.add_argument("--registry", default=REGISTRY_PATH)
+    a = p.parse_args()
+    explicit_timeout = a.timeout
+    a.timeout = 15 if a.timeout is None else max(1, int(round(a.timeout)))
+    deadline_sec = _resolve_deadline_sec(a.deadline, explicit_timeout)
+
+    _reset_interrupt_state()
+    old_handlers = _install_signal_handlers()
+    _arm_deadline(deadline_sec)
+    res: Optional[dict] = None
+    try:
+        res = _run(a)
+        _raise_if_interrupted()
+        finish(res, a.out_dir)
+    except _FetchInterrupted as exc:
+        if res is None:
+            res = result_skeleton(a.endpoint, str(a.symbol), "")
+        record_error(res, res.get("primary_source") or "fetch", a.endpoint, RuntimeError(str(exc)))
+        res["status"] = "failed"
+        res["fetched_at"] = now_iso()
+        finish(res, a.out_dir)
+    except KeyboardInterrupt:
+        interrupted = _INTERRUPTED
+        if interrupted is None:
+            raise
+        if res is None:
+            res = result_skeleton(a.endpoint, str(a.symbol), "")
+        record_error(res, res.get("primary_source") or "fetch", a.endpoint, RuntimeError(str(interrupted)))
+        res["status"] = "failed"
+        res["fetched_at"] = now_iso()
+        finish(res, a.out_dir)
+    finally:
+        _clear_deadline()
+        cleanup_active_tmp_files()
+        _restore_signal_handlers(old_handlers)
 
 if __name__ == "__main__":
     main()

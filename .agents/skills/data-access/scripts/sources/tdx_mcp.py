@@ -46,6 +46,22 @@ class TdxMcpError(RuntimeError):
     """通达信 MCP 协议 / 工具调用错误(消息已脱敏,不含 key)。"""
 
 
+class _SessionExpired(TdxMcpError):
+    """服务端会话已失效(通常是 HTTP 404 / session not found),可重置会话后有限重试一次。"""
+
+
+_SESSION_EXPIRED_RE = re.compile(
+    r"(?:session[^a-z0-9]{0,8}(?:not\s*found|expired|invalid|terminated|closed|unknown)"
+    r"|unknown\s+session|invalid\s+session|session\s+id[^a-z0-9]{0,8}(?:expired|invalid|unknown)"
+    r"|(?:会话|session)[^。\n]{0,12}(?:过期|失效|不存在|无效|已结束|已关闭))",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_session_expired(text: str) -> bool:
+    return bool(_SESSION_EXPIRED_RE.search(str(text or "")))
+
+
 # ---------------- 响应解析 ----------------
 def _response_text(resp: Any) -> str:
     """优先按 UTF-8 解码响应体。
@@ -325,7 +341,10 @@ class TdxMcpClient:
         self._session_id: Optional[str] = None
         self._protocol_version: Optional[str] = None
         self._next_id = 0
-        self._init_lock = threading.Lock()
+        # 同一客户端的 call_tool / initialize / session_id 读写全部串行(可重入锁,
+        # initialize 会经 _post_rpc 重入);避免多线程共享 requests.Session 状态竞态。
+        self._rpc_lock = threading.RLock()
+        self._init_lock = self._rpc_lock
         self._init_result: dict = {}
 
     def __repr__(self) -> str:  # 不暴露 key
@@ -333,8 +352,9 @@ class TdxMcpClient:
 
     # ---------------- 协议层 ----------------
     def _new_id(self) -> int:
-        self._next_id += 1
-        return self._next_id
+        with self._rpc_lock:
+            self._next_id += 1
+            return self._next_id
 
     def _headers(self) -> dict:
         h = {
@@ -348,37 +368,58 @@ class TdxMcpClient:
             h["MCP-Protocol-Version"] = self._protocol_version
         return h
 
+    def _reset_session_locked(self) -> None:
+        """重置会话状态(调用方须持有 _rpc_lock)。"""
+        self._initialized = False
+        self._session_id = None
+        self._protocol_version = None
+        self._init_result = {}
+
     def _post_rpc(self, payload: dict, *, timeout: Optional[int] = None, allow_empty: bool = False) -> Optional[dict]:
-        r = self._session.post(self.url, json_body=payload, headers=self._headers(),
-                               timeout=timeout if timeout is not None else self.timeout)
-        sid = get_header(getattr(r, "headers", {}), "Mcp-Session-Id")
-        if sid:
-            self._session_id = str(sid)
-        status = int(getattr(r, "status_code", 0) or 0)
-        if status in (401, 403):
-            raise TdxMcpError(f"通达信 MCP 认证失败或被拒绝(HTTP {status})")
-        if status == 404:
-            raise TdxMcpError("通达信 MCP 端点不存在(HTTP 404)")
-        if status >= 400:
-            body = redact_text(_response_text(r))[:300]
-            raise TdxMcpError(f"通达信 MCP HTTP {status}: {body}")
-        text = _response_text(r)
-        if allow_empty and not text.strip():
-            return None
-        msg = _decode_rpc_response(r, payload.get("id"))
-        if msg is None:
-            if allow_empty:
+        with self._rpc_lock:
+            had_session = bool(self._session_id)
+            r = self._session.post(self.url, json_body=payload, headers=self._headers(),
+                                   timeout=timeout if timeout is not None else self.timeout)
+            sid = get_header(getattr(r, "headers", {}), "Mcp-Session-Id")
+            if sid:
+                self._session_id = str(sid)
+            status = int(getattr(r, "status_code", 0) or 0)
+            if status in (401, 403):
+                raise TdxMcpError(f"通达信 MCP 认证失败或被拒绝(HTTP {status})")
+            if status == 404:
+                if had_session:
+                    raise _SessionExpired("通达信 MCP 会话已失效(HTTP 404)")
+                raise TdxMcpError("通达信 MCP 端点不存在(HTTP 404)")
+            if status >= 400:
+                body = redact_text(_response_text(r))[:300]
+                if had_session and _looks_like_session_expired(body):
+                    raise _SessionExpired("通达信 MCP 会话已失效(HTTP %d)" % status)
+                raise TdxMcpError(f"通达信 MCP HTTP {status}: {body}")
+            text = _response_text(r)
+            if allow_empty and not text.strip():
                 return None
-            raise TdxMcpError("通达信 MCP 返回无法解析的响应")
-        return msg
+            msg = _decode_rpc_response(r, payload.get("id"))
+            if msg is None:
+                if allow_empty:
+                    return None
+                raise TdxMcpError("通达信 MCP 返回无法解析的响应")
+            return msg
 
     def _handle_rpc_error(self, msg: Optional[dict]) -> None:
         if msg and "error" in msg:
-            raise TdxMcpError(_rpc_error_message(msg.get("error")))
+            err = msg.get("error")
+            text = ""
+            if isinstance(err, dict):
+                text = str(err.get("message") or "")
+            else:
+                text = str(err or "")
+            if self._session_id and _looks_like_session_expired(text):
+                raise _SessionExpired("通达信 MCP 会话已失效: " + redact_text(text)[:200])
+            raise TdxMcpError(_rpc_error_message(err))
 
     def initialize(self) -> dict:
         """执行一次 initialize + notifications/initialized;可重复调用。"""
-        with self._init_lock:
+        with self._rpc_lock:
             if self._initialized:
                 return self._init_result
             req_id = self._new_id()
@@ -411,13 +452,22 @@ class TdxMcpClient:
 
     def list_tools(self, timeout: Optional[int] = None) -> list:
         """tools/list 辅助方法(排查 / 测试)。"""
-        self._ensure_initialized()
-        payload = {"jsonrpc": "2.0", "id": self._new_id(), "method": "tools/list", "params": {}}
-        msg = self._post_rpc(payload, timeout=timeout)
-        self._handle_rpc_error(msg)
-        result = (msg or {}).get("result") or {}
-        tools = result.get("tools") if isinstance(result, dict) else None
-        return tools if isinstance(tools, list) else []
+        with self._rpc_lock:
+            for attempt in range(2):
+                try:
+                    self._ensure_initialized()
+                    payload = {"jsonrpc": "2.0", "id": self._new_id(), "method": "tools/list", "params": {}}
+                    msg = self._post_rpc(payload, timeout=timeout)
+                    self._handle_rpc_error(msg)
+                    result = (msg or {}).get("result") or {}
+                    tools = result.get("tools") if isinstance(result, dict) else None
+                    return tools if isinstance(tools, list) else []
+                except _SessionExpired:
+                    if attempt == 0:
+                        self._reset_session_locked()
+                        continue
+                    raise
+            raise TdxMcpError("通达信 MCP tools/list 重试后仍未返回结果")
 
     def call_tool(self, tool: str, arguments: Optional[dict] = None, timeout: Optional[int] = None) -> dict:
         """调用一个工具并抽取 {tool, arguments, rows, text, structured}。"""
@@ -427,22 +477,32 @@ class TdxMcpClient:
         args = {} if arguments is None else arguments
         if not isinstance(args, dict):
             raise ValueError("arguments 必须是 JSON 对象")
-        self._ensure_initialized()
-        payload = {
-            "jsonrpc": "2.0",
-            "id": self._new_id(),
-            "method": "tools/call",
-            "params": {"name": t, "arguments": dict(args)},
-        }
-        msg = self._post_rpc(payload, timeout=timeout)
-        self._handle_rpc_error(msg)
-        result = (msg or {}).get("result")
-        if not isinstance(result, dict):
-            raise TdxMcpError(f"通达信 MCP 工具 {t} 响应缺少 result")
-        if result.get("isError"):
-            err_text = _content_text(result) or "工具返回错误(无正文)"
-            raise TdxMcpError(f"通达信 MCP 工具 {t} 返回错误: {redact_text(err_text)[:300]}")
-        return extract_tool_result(result, tool=t, arguments=dict(args))
+        with self._rpc_lock:
+            for attempt in range(2):
+                try:
+                    self._ensure_initialized()
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": self._new_id(),
+                        "method": "tools/call",
+                        "params": {"name": t, "arguments": dict(args)},
+                    }
+                    msg = self._post_rpc(payload, timeout=timeout)
+                    self._handle_rpc_error(msg)
+                    result = (msg or {}).get("result")
+                    if not isinstance(result, dict):
+                        raise TdxMcpError(f"通达信 MCP 工具 {t} 响应缺少 result")
+                    if result.get("isError"):
+                        err_text = _content_text(result) or "工具返回错误(无正文)"
+                        raise TdxMcpError(f"通达信 MCP 工具 {t} 返回错误: {redact_text(err_text)[:300]}")
+                    return extract_tool_result(result, tool=t, arguments=dict(args))
+                except _SessionExpired:
+                    # 服务端会话过期:重置后重新 initialize 并重试一次;第二次仍失效应如实抛出,不循环扣费
+                    if attempt == 0:
+                        self._reset_session_locked()
+                        continue
+                    raise
+            raise TdxMcpError(f"通达信 MCP 工具 {t} 重试后仍未返回结果")
 
 
 # ---------------- 源函数(供 fetch_endpoint / registry 调用) ----------------

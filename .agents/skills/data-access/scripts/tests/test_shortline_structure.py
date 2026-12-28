@@ -90,7 +90,7 @@ class TestStructure:
 
 class TestMapper:
     def test_evidence_and_empty_pool_is_not_partial(self, day):
-        """跌停池为空是正常的一天:不能标 partial —— partial 不进缓存,东财过了保留期这天就永远没了。"""
+        """跌停池为空是正常的一天:不能标 partial —— partial 只按短窗口缓存,东财过了保留期这天就永远没了。"""
         m = M.shortline_structure_map(T.build_structure("2026-10-09"), _mctx("cn_shortline_structure"))
         assert m.get("status") is None and not m["missing"]
         got = {(e["field"], e.get("record_key")): e["value"] for e in m["evidence"]}
@@ -121,11 +121,15 @@ class TestMapper:
         monkeypatch.setattr(S, "is_settled", lambda d: False)
         m = M.shortline_structure_map(T.build_structure("2026-10-09"), _mctx("cn_shortline_structure"))
         assert m["status"] == "partial" and "不缓存" in m["degraded"]
+        assert m["extra"]["settled"] is False
 
 
 def test_registry_entry():
     reg = json.load(open(REGISTRY, encoding="utf-8"))
     e = {x["id"]: x for x in reg["endpoints"]}["cn_shortline_structure"]
     assert e["symbol_kind"] == "none" and e["computed"] is True and set(e["args"]) == {"date"}
-    assert "cache_max_age_sec" not in e
+    age = e.get("cache_max_age_sec")
+    assert isinstance(age, int) and not isinstance(age, bool) and age == 86400
+    note = e.get("notes") or ""
+    assert "settled=false" in note and "不可变快照" in note
     assert (e["module"], e["function"], e["mapper_module"], e["mapper"]) == ("shortline_structure", "build_structure", "mappers_shortline", "shortline_structure_map")

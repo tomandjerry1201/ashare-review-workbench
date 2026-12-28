@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
+import logging
 import os
 import random
 import sys
@@ -22,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from common import UA, em_get as _em_get, save_raw  # noqa: E402
+from common import LOG, UA, LockTimeout, em_get as _em_get, lock_file, save_raw, state_dir, unlock_file  # noqa: E402
 
 
 @dataclass
@@ -187,19 +189,119 @@ HTTP_MAX_BACKOFF = 8.0
 _HTTP_SLEEP = time.sleep
 _HTTP_RNG = random
 
+# 可选跨进程 host 限流:按 host 哈希各用一个持久目录锁文件(flock + 预留下次起始时间戳)。
+# 默认开启;VRA_HTTP_CROSS_PROCESS_THROTTLE=0 关闭;VRA_HTTP_THROTTLE_DIR 覆盖目录;
+# VRA_HTTP_THROTTLE_LOCK_TIMEOUT_SEC 控制等锁上限(超时 fail-open,只保留进程内限频,不拖死请求)。
+HTTP_CROSS_PROCESS_ENV = "VRA_HTTP_CROSS_PROCESS_THROTTLE"
+HTTP_THROTTLE_DIR_ENV = "VRA_HTTP_THROTTLE_DIR"
+HTTP_THROTTLE_LOCK_TIMEOUT_ENV = "VRA_HTTP_THROTTLE_LOCK_TIMEOUT_SEC"
+HTTP_THROTTLE_LOCK_TIMEOUT_DEFAULT = 5.0
+
 
 def _http_sleep(seconds: float) -> None:
     if seconds and seconds > 0:
         _HTTP_SLEEP(seconds)
 
 
-class _HostThrottle:
-    """按 host 串行 + 最小间隔 + 随机抖动;锁覆盖整个请求,避免同 host 并发。"""
+def cross_process_throttle_enabled() -> bool:
+    raw = os.environ.get(HTTP_CROSS_PROCESS_ENV, "1").strip().lower()
+    return raw not in ("0", "false", "no", "off", "disable", "disabled", "")
 
-    def __init__(self, min_interval: float = DEFAULT_HTTP_MIN_INTERVAL, sleep: Any = None, rng: Any = None):
+
+def http_throttle_lock_timeout_sec() -> float:
+    raw = os.environ.get(HTTP_THROTTLE_LOCK_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return HTTP_THROTTLE_LOCK_TIMEOUT_DEFAULT
+    try:
+        val = float(raw)
+    except ValueError:
+        return HTTP_THROTTLE_LOCK_TIMEOUT_DEFAULT
+    if val != val or val <= 0:
+        return HTTP_THROTTLE_LOCK_TIMEOUT_DEFAULT
+    return min(max(val, 0.05), 60.0)
+
+
+def _http_throttle_dir() -> str:
+    raw = os.environ.get(HTTP_THROTTLE_DIR_ENV, "").strip()
+    if raw:
+        return os.path.abspath(os.path.expanduser(raw))
+    return os.path.join(state_dir(), "http-throttle")
+
+
+def _cross_process_host_delay(host: str, min_interval: float, rng: Any) -> float:
+    """在跨进程 host 锁内预留下一次请求的起始时间,返回还需等待的秒数。
+
+    锁只覆盖读写时间戳的极短窗口,绝不在网络请求期间持有,避免进程互相拖死。
+    失败 / 等锁超时 fail-open 返回 0(进程内限频仍生效),不把取数拖垮。
+    """
+    if min_interval <= 0:
+        return 0.0
+    path = os.path.join(_http_throttle_dir(), "host-" + hashlib.sha256(host.encode("utf-8")).hexdigest()[:16] + ".lock")
+    lf = None
+    try:
+        parent = os.path.dirname(path) or "."
+        os.makedirs(parent, exist_ok=True, mode=0o700)
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+        except OSError as exc:
+            LOG.debug("跨进程 host 限流无法打开锁文件,跳过: %s", type(exc).__name__)
+            return 0.0
+        try:
+            if sys.platform != "win32":
+                try:
+                    os.fchmod(fd, 0o600)
+                except OSError:
+                    pass
+            lf = os.fdopen(fd, "a+", encoding="utf-8")
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        lock_file(lf, http_throttle_lock_timeout_sec(), label=f"{host} 跨进程限流锁")
+        lf.seek(0)
+        try:
+            last = float(lf.read().strip() or 0)
+        except ValueError:
+            last = 0.0
+        now = time.time()
+        jitter = rng.uniform(0, min_interval * 0.25) if min_interval > 0 else 0.0
+        start_at = max(now, last + min_interval + jitter)
+        delay = max(0.0, start_at - now)
+        lf.seek(0)
+        lf.truncate()
+        lf.write(str(start_at))
+        lf.flush()
+        return delay
+    except LockTimeout:
+        LOG.warning("跨进程 host 限流等锁超时,本次仅按进程内限频执行(host=%s)", host)
+        return 0.0
+    except Exception as exc:  # noqa: BLE001 — 限流辅助失败不拖垮取数
+        LOG.debug("跨进程 host 限流跳过(host=%s): %s", host, type(exc).__name__)
+        return 0.0
+    finally:
+        if lf is not None:
+            try:
+                unlock_file(lf)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                lf.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class _HostThrottle:
+    """按 host 串行 + 最小间隔 + 随机抖动;锁覆盖整个请求,避免同 host 并发。
+    可选跨进程 host 限流(默认开启;注入自定义 sleep/rng 的测试实例默认关闭)。"""
+
+    def __init__(self, min_interval: float = DEFAULT_HTTP_MIN_INTERVAL, sleep: Any = None, rng: Any = None,
+                 cross_process: Optional[bool] = None):
         self.min_interval = max(0.0, float(min_interval))
         self._sleep = sleep or _http_sleep
         self._rng = rng or _HTTP_RNG
+        self._cross_process = (sleep is None and rng is None) if cross_process is None else bool(cross_process)
         self._locks: dict[str, threading.Lock] = {}
         self._last: dict[str, float] = {}
         self._guard = threading.Lock()
@@ -220,6 +322,13 @@ class _HostThrottle:
         if gap > 0:
             jitter = self._rng.uniform(0, self.min_interval * 0.25) if self.min_interval > 0 else 0.0
             self._sleep(gap + jitter)
+
+    def cross_process_wait(self, host: str) -> None:
+        if not self._cross_process or self.min_interval <= 0 or not cross_process_throttle_enabled():
+            return
+        delay = _cross_process_host_delay(host, self.min_interval, self._rng)
+        if delay > 0:
+            self._sleep(delay)
 
     def mark(self, host: str) -> None:
         self._last[host] = time.monotonic()
@@ -250,6 +359,9 @@ def _http_request(method: str, url: str, *, direct: bool = False, headers: Optio
         try:
             with lock:
                 _HTTP_THROTTLE.wait(host)
+                cp_wait = getattr(_HTTP_THROTTLE, "cross_process_wait", None)
+                if callable(cp_wait):
+                    cp_wait(host)
                 try:
                     r = call(url, **req_kw)
                 finally:
@@ -586,7 +698,8 @@ class PoliteSession:
 
     def __init__(self, *, headers: Optional[dict] = None, timeout: int = 30, min_interval: float = 0.5,
                  max_retries: int = 3, backoff: float = 1.0, max_backoff: float = 8.0,
-                 transport: Any = None, sleep: Any = None, rng: Any = None, direct: bool = False):
+                 transport: Any = None, sleep: Any = None, rng: Any = None, direct: bool = False,
+                 cross_process: Optional[bool] = None):
         self.headers = _merge_headers(DEFAULT_POLITE_HEADERS, headers)
         self.direct = bool(direct)
         self._injected_transport = transport is not None
@@ -599,6 +712,8 @@ class PoliteSession:
         self._transport = transport
         self._sleep = sleep or time.sleep
         self._rng = rng or __import__("random")
+        # 默认对生产实例启用跨进程限流;注入自定义 sleep/rng 的测试实例默认关闭以保持既有断言稳定
+        self._cross_process = (sleep is None and rng is None) if cross_process is None else bool(cross_process)
         self._host_locks: dict[str, threading.Lock] = {}
         self._host_last: dict[str, float] = {}
         self._locks_guard = threading.Lock()
@@ -636,6 +751,13 @@ class PoliteSession:
         if gap > 0:
             jitter = self._rng.uniform(0, self.min_interval * 0.25) if self.min_interval > 0 else 0.0
             self._sleep(gap + jitter)
+
+    def _wait_cross_process(self, host: str) -> None:
+        if not self._cross_process or self.min_interval <= 0 or not cross_process_throttle_enabled():
+            return
+        delay = _cross_process_host_delay(host, self.min_interval, self._rng)
+        if delay > 0:
+            self._sleep(delay)
 
     def _backoff_delay(self, attempt: int, retry_after: Optional[float] = None) -> float:
         if retry_after is not None:
@@ -688,6 +810,7 @@ class PoliteSession:
             try:
                 with lock:
                     self._wait_slot(host)
+                    self._wait_cross_process(host)
                     try:
                         resp = transport.request(method.upper(), url, **req_kwargs)
                     finally:
