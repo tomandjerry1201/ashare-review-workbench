@@ -330,6 +330,7 @@ _WINDOWS_HOME_USER_RE = re.compile(r"([A-Za-z]:\\{1,2}(?i:Users)\\{1,2})([^/\\\"
 _PRIVATE_IP_RE = re.compile(r"\b(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|127(?:\.\d{1,3}){3})\b")
 _USERINFO_RE = re.compile(r"\b([a-z][a-z0-9+.-]*://)[^/@\s:]+:[^/@\s]*@", re.I)
 _KEY_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b")
+_TDX_KEY_RE = re.compile(r"\bTDX[:-][A-Za-z0-9_-]{6,}\b")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
@@ -340,6 +341,19 @@ def _sec_contact_variants() -> list:
         return []
     forms = {raw, " ".join(raw.split()), repr(raw)[1:-1]}
     return sorted((f for f in forms if len(f) >= 6), key=len, reverse=True)
+
+
+def _tdx_key_variants() -> list:
+    """环境变量 TDX_API_KEY / TDX_MCP_API_KEY 的几种写法(原样、去空白、并空白、repr 转义),长度 >=8 才遮;长的先遮。"""
+    vals = set()
+    for name in ("TDX_API_KEY", "TDX_MCP_API_KEY"):
+        raw = os.environ.get(name, "")
+        if not raw:
+            continue
+        for form in {raw, raw.strip(), " ".join(raw.split()), repr(raw)[1:-1]}:
+            if len(form) >= 8:
+                vals.add(form)
+    return sorted(vals, key=len, reverse=True)
 
 
 def redact_text(text: str) -> str:
@@ -358,7 +372,10 @@ def redact_text(text: str) -> str:
     out = text
     for v in _sec_contact_variants():
         out = out.replace(v, "[REDACTED_CONTACT]")
+    for v in _tdx_key_variants():
+        out = out.replace(v, "[REDACTED_KEY]")
     out = _USERINFO_RE.sub(r"\1[REDACTED_USERINFO]@", out)
+    out = _TDX_KEY_RE.sub("[REDACTED_KEY]", out)
     out = _KEY_RE.sub("[REDACTED_KEY]", out)
     out = _EMAIL_RE.sub("[REDACTED_EMAIL]", out)
     out = _HOME_USER_RE.sub(r"\1[USER]", out)

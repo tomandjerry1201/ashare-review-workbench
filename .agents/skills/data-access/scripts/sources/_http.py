@@ -12,10 +12,12 @@ from __future__ import annotations
 import contextvars
 import json
 import os
+import random
 import sys
 import threading
 import time
 import urllib.request
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -101,41 +103,195 @@ def _guess_ext(content_type: str, url: str, content: bytes = b"") -> str:
 
 
 # ---------------- 普通 HTTP(requests) ----------------
+#: 所有 http_get / http_post 共享的默认请求头:同一来源使用稳定指纹(UA / Accept / Accept-Language),
+#: 与会话 Cookie 一起复用;调用方可按大小写不敏感方式覆盖。不伪造验证码 / 不轮换 UA。
+DEFAULT_HTTP_HEADERS = {
+    "User-Agent": UA,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+#: 携带这些请求头(或 URL 查询参数)的请求视为携带凭据:强制直连,不受 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 影响。
+_CREDENTIAL_HEADER_NAMES = frozenset({
+    "authorization", "proxy-authorization", "x-api-key", "api-key", "x-auth-token",
+    "tdx-api-key", "x-access-token", "x-goog-api-key", "x-finnhub-token",
+})
+_CREDENTIAL_QUERY_KEYS = frozenset({
+    "api_key", "apikey", "access_token", "authorization", "sign", "signature", "secret",
+})
+_RETRYABLE_HTTP_STATUS = frozenset({429, 500, 502, 503, 504})
+
+
+def _has_credential_headers(headers: Optional[dict]) -> bool:
+    for k in (headers or {}):
+        if str(k).lower() in _CREDENTIAL_HEADER_NAMES:
+            return True
+    return False
+
+
+def _has_credential_url(url: str) -> bool:
+    try:
+        from urllib.parse import parse_qsl
+        for k, _ in parse_qsl(urlsplit(str(url)).query, keep_blank_values=False):
+            if k.lower() in _CREDENTIAL_QUERY_KEYS:
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def _is_credential_request(url: str, headers: Optional[dict]) -> bool:
+    return _has_credential_headers(headers) or _has_credential_url(url)
+
+
 _sessions: dict[str, Any] = {}
 _lock = threading.Lock()
 
 
-def _session(trust_env: bool = True):
+def _session(trust_env: bool = True, *, direct: bool = False):
+    """按 (是否直连) 复用 requests.Session(会话 Cookie 复用)。
+
+    direct=True 时强制 trust_env=False 并清空会话代理:即使环境设置 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 也不走代理。
+    """
     import requests
 
-    key = f"s{int(trust_env)}"
+    if direct:
+        trust_env = False
+    key = f"s{int(bool(trust_env))}"
     with _lock:
         if key not in _sessions:
             s = requests.Session()
-            s.trust_env = trust_env
-            s.headers.update({"User-Agent": UA})
+            s.trust_env = bool(trust_env)
+            if not trust_env:
+                s.proxies.clear()
+                s.auth = None
+            s.headers.update(DEFAULT_HTTP_HEADERS)
             _sessions[key] = s
+        else:
+            # 兼容先前用 _session(False) 创建的会话:同样确保无代理、默认头一致
+            s = _sessions[key]
+            s.trust_env = bool(trust_env)
+            if not trust_env:
+                s.proxies.clear()
+                s.auth = None
+            for k, v in DEFAULT_HTTP_HEADERS.items():
+                if k not in s.headers:
+                    s.headers[k] = v
         return _sessions[key]
 
 
+# ---------------- 通用请求限流(按 host 串行) + 重试 ----------------
+DEFAULT_HTTP_MIN_INTERVAL = 0.5   # 同一 host 两次请求最小间隔(秒)
+HTTP_MAX_RETRIES = 2
+HTTP_BACKOFF = 1.0
+HTTP_MAX_BACKOFF = 8.0
+_HTTP_SLEEP = time.sleep
+_HTTP_RNG = random
+
+
+def _http_sleep(seconds: float) -> None:
+    if seconds and seconds > 0:
+        _HTTP_SLEEP(seconds)
+
+
+class _HostThrottle:
+    """按 host 串行 + 最小间隔 + 随机抖动;锁覆盖整个请求,避免同 host 并发。"""
+
+    def __init__(self, min_interval: float = DEFAULT_HTTP_MIN_INTERVAL, sleep: Any = None, rng: Any = None):
+        self.min_interval = max(0.0, float(min_interval))
+        self._sleep = sleep or _http_sleep
+        self._rng = rng or _HTTP_RNG
+        self._locks: dict[str, threading.Lock] = {}
+        self._last: dict[str, float] = {}
+        self._guard = threading.Lock()
+
+    def lock_for(self, host: str) -> threading.Lock:
+        with self._guard:
+            lock = self._locks.get(host)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks[host] = lock
+            return lock
+
+    def wait(self, host: str) -> None:
+        last = self._last.get(host)
+        if last is None:
+            return
+        gap = self.min_interval - (time.monotonic() - last)
+        if gap > 0:
+            jitter = self._rng.uniform(0, self.min_interval * 0.25) if self.min_interval > 0 else 0.0
+            self._sleep(gap + jitter)
+
+    def mark(self, host: str) -> None:
+        self._last[host] = time.monotonic()
+
+
+_HTTP_THROTTLE = _HostThrottle(DEFAULT_HTTP_MIN_INTERVAL)
+
+
+def _http_backoff_delay(attempt: int, retry_after: Optional[float] = None) -> float:
+    if retry_after is not None:
+        return min(max(0.0, float(retry_after)), HTTP_MAX_BACKOFF)
+    base = HTTP_BACKOFF * (2 ** attempt)
+    jitter = _HTTP_RNG.uniform(0, base * 0.25) if base > 0 else 0.0
+    return min(HTTP_MAX_BACKOFF, base + jitter)
+
+
+def _http_request(method: str, url: str, *, direct: bool = False, headers: Optional[dict] = None,
+                  ext: Optional[str] = None, encoding: Optional[str] = None, **req_kw) -> Any:
+    """统一请求:凭据请求强制直连、按 host 串行限频、429/5xx/连接类错误退避重试(遵守 Retry-After)。"""
+    use_direct = bool(direct or _is_credential_request(url, headers))
+    # 位置参数(Positional)以兼容既有把 _session 打桩成 lambda *a 的测试;直连由 _session 的 direct 分支等价保证
+    session = _session(False if use_direct else True)
+    host = (urlsplit(url).netloc or url).lower()
+    attempts = max(0, int(HTTP_MAX_RETRIES))
+    call = session.get if method.upper() == "GET" else session.post
+    lock = _HTTP_THROTTLE.lock_for(host)
+    for attempt in range(attempts + 1):
+        try:
+            with lock:
+                _HTTP_THROTTLE.wait(host)
+                try:
+                    r = call(url, **req_kw)
+                finally:
+                    _HTTP_THROTTLE.mark(host)
+        except Exception as exc:  # noqa: BLE001
+            if attempt < attempts and _is_retryable_exception(exc):
+                _http_sleep(_http_backoff_delay(attempt))
+                continue
+            raise
+        if encoding:
+            r.encoding = encoding
+        cap = _current.get()
+        if cap is not None:
+            content = getattr(r, "content", b"") or b""
+            ct = get_header(getattr(r, "headers", {}), "Content-Type") or ""
+            final_url = getattr(r, "url", "") or url
+            r._vra_raw_ref = cap.record(content, ext or _guess_ext(ct, final_url, content), final_url)  # type: ignore[attr-defined]
+        else:
+            r._vra_raw_ref = None  # type: ignore[attr-defined]
+        status = int(getattr(r, "status_code", 0) or 0)
+        if status in _RETRYABLE_HTTP_STATUS and attempt < attempts:
+            ra = _retry_after_seconds(get_header(getattr(r, "headers", {}), "Retry-After"))
+            _http_sleep(_http_backoff_delay(attempt, ra))
+            continue
+        return r
+    raise RuntimeError(f"请求失败 {host} — 重试耗尽")
+
+
 def http_get(url: str, params: Optional[dict] = None, headers: Optional[dict] = None, timeout: int = 15,
-             encoding: Optional[str] = None, ext: Optional[str] = None, **kw):
-    """GET → requests.Response;响应原文自动落盘。encoding 指定解码(如 gbk)。"""
-    r = _session(True).get(url, params=params, headers=headers, timeout=timeout, **kw)
-    if encoding:
-        r.encoding = encoding
-    cap = _current.get()
-    r._vra_raw_ref = cap.record(r.content, ext or _guess_ext(r.headers.get("Content-Type", ""), r.url, r.content), r.url) if cap is not None else None  # type: ignore[attr-defined]
-    return r
+             encoding: Optional[str] = None, ext: Optional[str] = None, direct: bool = False, **kw):
+    """GET → requests.Response;响应原文自动落盘。encoding 指定解码(如 gbk)。
+    direct=True(或带凭据请求头 / 查询参数)强制直连,不走环境代理;按 host 串行限频 + 退避重试。"""
+    return _http_request("GET", url, params=params, headers=headers, timeout=timeout, encoding=encoding, ext=ext,
+                         direct=direct, **kw)
 
 
 def http_post(url: str, data: Optional[dict] = None, json_body: Optional[Any] = None, params: Optional[dict] = None, headers: Optional[dict] = None,
-              timeout: int = 15, ext: Optional[str] = None, **kw):
-    """POST(表单 data 或 JSON body)→ requests.Response;响应原文自动落盘。"""
-    r = _session(True).post(url, data=data, json=json_body, params=params, headers=headers, timeout=timeout, **kw)
-    cap = _current.get()
-    r._vra_raw_ref = cap.record(r.content, ext or _guess_ext(r.headers.get("Content-Type", ""), r.url, r.content), r.url) if cap is not None else None  # type: ignore[attr-defined]
-    return r
+              timeout: int = 15, ext: Optional[str] = None, direct: bool = False, **kw):
+    """POST(表单 data 或 JSON body)→ requests.Response;响应原文自动落盘。
+    direct=True(或带凭据请求头 / 查询参数)强制直连,不走环境代理;按 host 串行限频 + 退避重试。"""
+    return _http_request("POST", url, data=data, json=json_body, params=params, headers=headers, timeout=timeout,
+                         encoding=None, ext=ext, direct=direct, **kw)
 
 
 def http_post_json(url: str, **kw) -> Any:
@@ -273,7 +429,9 @@ def official_get(url: str, params: Optional[dict] = None, headers: Optional[dict
     h.update(headers or {})
     _limiter_for(url).wait()
     try:
-        get = _session(True).get
+        # SEC 请求携带联系人/鉴权 UA;凭据请求一律直连,不受环境代理影响(位置参数以兼容既有测试桩)
+        use_direct = "sec.gov" in url or _is_credential_request(url, h)
+        get = _session(False if use_direct else True).get
         r = send_to_sec(get, url, params=params, headers=h, timeout=timeout) if "sec.gov" in url else get(url, params=params, headers=h, timeout=timeout)
         cap = _current.get()
         if cap is not None:
@@ -309,7 +467,9 @@ def yahoo_session():
     if _yahoo["session"] is not None and _yahoo["crumb"]:
         return _yahoo["session"], _yahoo["crumb"]
     s = requests.Session()
-    s.headers["User-Agent"] = UA
+    s.trust_env = False
+    s.proxies.clear()
+    s.headers.update(DEFAULT_HTTP_HEADERS)
     s.get("https://fc.yahoo.com", timeout=10)
     r = s.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=10)
     r.raise_for_status()
@@ -330,6 +490,248 @@ def yahoo_quote_summary(symbol: str, modules: list[str]) -> dict:
     data = yahoo_get(f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{symbol}", {"modules": ",".join(modules)})
     results = (data.get("quoteSummary") or {}).get("result") or [{}]
     return results[0] if results else {}
+
+
+
+
+# ---------------- 礼貌请求 helper(标准请求头 / 会话复用 / 按 host 串行限速 / 退避重试) ----------------
+class PoliteRequestError(RuntimeError):
+    """礼貌请求层:连接 / 超时重试耗尽或请求无法完成;错误消息不包含请求头 / 凭据。"""
+
+
+DEFAULT_POLITE_HEADERS = {
+    "User-Agent": UA,
+    "Accept": "application/json, text/event-stream, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+
+
+def get_header(headers: Any, name: str) -> Optional[str]:
+    """大小写不敏感地取响应/请求头;兼容普通 dict 与 requests 的 CaseInsensitiveDict。"""
+    if not headers:
+        return None
+    try:
+        v = headers.get(name)
+        if v is not None:
+            return v
+    except Exception:  # noqa: BLE001 — 某些映射对象没有 .get
+        pass
+    try:
+        lname = name.lower()
+        for k, v in dict(headers).items():
+            if str(k).lower() == lname:
+                return v
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _merge_headers(base: dict, extra: Optional[dict]) -> dict:
+    """合并请求头;调用方传入的头按大小写不敏感覆盖标准头(如 Accept / tdx-api-key)。"""
+    out = dict(base)
+    index = {str(k).lower(): k for k in out}
+    for k, v in (extra or {}).items():
+        old = index.get(str(k).lower())
+        if old is not None and old != k:
+            out.pop(old, None)
+        out[k] = v
+        index[str(k).lower()] = k
+    return out
+
+
+def _retry_after_seconds(value: Any) -> Optional[float]:
+    """Retry-After 支持秒数或 HTTP-date;解析失败返回 None。"""
+    if value is None or str(value).strip() == "":
+        return None
+    s = str(value).strip()
+    try:
+        return max(0.0, float(s))
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
+
+        dt = parsedate_to_datetime(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _is_retryable_exception(exc: Exception) -> bool:
+    """只对连接 / 超时 / 传输中断类错误重试;参数错误等不重试。"""
+    try:
+        import requests
+
+        if isinstance(exc, (requests.exceptions.ConnectionError, requests.exceptions.Timeout,
+                            requests.exceptions.ChunkedEncodingError, requests.exceptions.ContentDecodingError)):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return isinstance(exc, (ConnectionError, TimeoutError, OSError))
+
+
+class PoliteSession:
+    """带标准请求头、会话复用、按 host 串行限速 + 随机抖动、退避重试的请求包装。
+
+    - 仅重试 429 / 500 / 502 / 503 / 504 与连接类错误;401 / 403 / 404 不重试。
+    - 尊重 Retry-After(秒数或 HTTP-date),等待时间不超过 max_backoff。
+    - 不记录 / 不打印请求头;错误消息只带 host 与异常类型。
+    - 响应仍通过当前 capture 上下文落盘 raw,并设置 response._vra_raw_ref。
+    """
+
+    RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
+
+    def __init__(self, *, headers: Optional[dict] = None, timeout: int = 30, min_interval: float = 0.5,
+                 max_retries: int = 3, backoff: float = 1.0, max_backoff: float = 8.0,
+                 transport: Any = None, sleep: Any = None, rng: Any = None, direct: bool = False):
+        self.headers = _merge_headers(DEFAULT_POLITE_HEADERS, headers)
+        self.direct = bool(direct)
+        self._injected_transport = transport is not None
+        self._transport_direct = False
+        self.timeout = timeout
+        self.min_interval = max(0.0, float(min_interval))
+        self.max_retries = max(0, int(max_retries))
+        self.backoff = max(0.0, float(backoff))
+        self.max_backoff = max(0.0, float(max_backoff))
+        self._transport = transport
+        self._sleep = sleep or time.sleep
+        self._rng = rng or __import__("random")
+        self._host_locks: dict[str, threading.Lock] = {}
+        self._host_last: dict[str, float] = {}
+        self._locks_guard = threading.Lock()
+
+    def _get_transport(self, required_direct: bool = False):
+        if self._injected_transport:
+            return self._transport
+        if self._transport is not None and (self._transport_direct or not required_direct):
+            return self._transport
+        import requests
+
+        s = requests.Session()
+        use_direct = bool(self.direct or required_direct)
+        s.trust_env = not use_direct
+        if use_direct:
+            s.proxies.clear()
+            s.auth = None
+        self._transport = s
+        self._transport_direct = use_direct
+        return self._transport
+
+    def _host_lock(self, host: str) -> threading.Lock:
+        with self._locks_guard:
+            lock = self._host_locks.get(host)
+            if lock is None:
+                lock = threading.Lock()
+                self._host_locks[host] = lock
+            return lock
+
+    def _wait_slot(self, host: str) -> None:
+        last = self._host_last.get(host)
+        if last is None:
+            return
+        gap = self.min_interval - (time.monotonic() - last)
+        if gap > 0:
+            jitter = self._rng.uniform(0, self.min_interval * 0.25) if self.min_interval > 0 else 0.0
+            self._sleep(gap + jitter)
+
+    def _backoff_delay(self, attempt: int, retry_after: Optional[float] = None) -> float:
+        if retry_after is not None:
+            return min(max(0.0, float(retry_after)), self.max_backoff)
+        base = self.backoff * (2 ** attempt)
+        jitter = self._rng.uniform(0, base * 0.25) if base > 0 else 0.0
+        return min(self.max_backoff, base + jitter)
+
+    def _record_response(self, resp: Any, url: str) -> Optional[str]:
+        cap = _current.get()
+        ref = None
+        if cap is not None and resp is not None:
+            content = getattr(resp, "content", b"") or b""
+            if isinstance(content, str):
+                content = content.encode("utf-8", "replace")
+            headers = getattr(resp, "headers", {}) or {}
+            ct = get_header(headers, "Content-Type") or ""
+            final_url = getattr(resp, "url", "") or url
+            ext = "sse" if "event-stream" in str(ct).lower() else _guess_ext(str(ct), str(final_url), content)
+            try:
+                ref = cap.record(content, ext, str(final_url))
+            except Exception:  # noqa: BLE001 — 落盘失败不拖垮业务响应
+                ref = None
+        if resp is not None:
+            try:
+                setattr(resp, "_vra_raw_ref", ref)
+            except Exception:  # noqa: BLE001
+                pass
+        return ref
+
+    def request(self, method: str, url: str, *, json_body: Optional[Any] = None, data: Optional[Any] = None,
+                params: Optional[dict] = None, headers: Optional[dict] = None, timeout: Optional[int] = None,
+                max_retries: Optional[int] = None, allow_redirects: bool = True):
+        attempts = self.max_retries if max_retries is None else max(0, int(max_retries))
+        merged = _merge_headers(self.headers, headers)
+        # 凭据请求(tdx-api-key / Authorization 等)必须直连
+        required_direct = self.direct or _is_credential_request(url, merged)
+        transport = self._get_transport(required_direct)
+        host = urlsplit(url).netloc or url
+        lock = self._host_lock(host)
+        for attempt in range(attempts + 1):
+            req_kwargs: dict[str, Any] = {"headers": dict(merged), "timeout": self.timeout if timeout is None else timeout,
+                                          "allow_redirects": allow_redirects}
+            if params is not None:
+                req_kwargs["params"] = params
+            if json_body is not None:
+                req_kwargs["json"] = json_body
+            if data is not None:
+                req_kwargs["data"] = data
+            try:
+                with lock:
+                    self._wait_slot(host)
+                    try:
+                        resp = transport.request(method.upper(), url, **req_kwargs)
+                    finally:
+                        self._host_last[host] = time.monotonic()
+            except Exception as exc:  # noqa: BLE001
+                if _is_retryable_exception(exc) and attempt < attempts:
+                    self._sleep(self._backoff_delay(attempt))
+                    continue
+                raise PoliteRequestError(f"请求失败 {host} — {type(exc).__name__}") from exc
+            self._record_response(resp, url)
+            status = int(getattr(resp, "status_code", 0) or 0)
+            if status in _RETRYABLE_HTTP_STATUS and attempt < attempts:
+                ra = _retry_after_seconds(get_header(getattr(resp, "headers", {}), "Retry-After"))
+                self._sleep(self._backoff_delay(attempt, ra))
+                continue
+            return resp
+        raise PoliteRequestError(f"请求失败 {host} — 重试耗尽")
+
+    def post(self, url: str, **kw):
+        return self.request("POST", url, **kw)
+
+    def get(self, url: str, **kw):
+        return self.request("GET", url, **kw)
+
+
+_default_polite_lock = threading.Lock()
+_default_polite: Optional[PoliteSession] = None
+
+
+def polite_session(**kw) -> PoliteSession:
+    """模块级共享 PoliteSession(连接复用);首次调用时按参数创建。"""
+    global _default_polite
+    with _default_polite_lock:
+        if _default_polite is None:
+            _default_polite = PoliteSession(**kw)
+        return _default_polite
+
+
+def polite_post(url: str, *, json_body: Optional[Any] = None, data: Optional[Any] = None, params: Optional[dict] = None,
+                headers: Optional[dict] = None, timeout: int = 30, max_retries: Optional[int] = None,
+                session: Optional[PoliteSession] = None, **kw):
+    """礼貌 POST 便捷入口;可传 session 复用自定义 PoliteSession,默认用模块级共享会话。"""
+    s = session or polite_session(**kw)
+    return s.post(url, json_body=json_body, data=data, params=params, headers=headers, timeout=timeout, max_retries=max_retries)
 
 
 # ---------------- 市场代码工具(移植 + 扩展 US / HK) ----------------

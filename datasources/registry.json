@@ -5756,6 +5756,60 @@
         "end": null
       },
       "notes": "name=suez / panama / hormuz / bab_el_mandeb / malacca / cape_of_good_hope 等 28 条;约晚一周更新。上游 global-stock-data §15.2"
+    },
+    {
+      "id": "tdx_screener",
+      "title": "通达信 MCP 条件选股(涨停 / 炸板 / 跌停三池)",
+      "layer": "8 打板",
+      "market": ["CN"],
+      "source": "tdx-mcp",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "tdx_mcp",
+      "function": "tdx_screener",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_tdx_mcp",
+      "mapper": "tdx_screener_map",
+      "endpoint_label": "mcp.tdx.com.cn:3001/mcp tdx_screener",
+      "auth_env": "TDX_API_KEY",
+      "auth_env_fallback": "TDX_MCP_API_KEY",
+      "args": {
+        "message": "涨停",
+        "date": null,
+        "rang": "AG",
+        "pageNo": 1,
+        "pageSize": 100
+      },
+      "notes": "通达信官方托管 MCP(Streamable HTTP):POST https://mcp.tdx.com.cn:3001/mcp(可用 TDX_MCP_URL 覆盖),请求头 tdx-api-key(key 由环境变量 TDX_API_KEY 提供,兼容回退 TDX_MCP_API_KEY;格式 TDX-...,不落仓库/日志/文档)。真实服务端 tools/list 只有 tdx_wenda_quotes(参数 question/range/page/size,size 上限 100);本端点内部调用 tdx_wenda_quotes,把 message(涨停/炸板/跌停)+ date(YYYY-MM-DD,缺省北京时间今天)拼成 question(如 '2026-12-28 涨停股票'),rang/pageNo/pageSize 映射为 range/page/size;meta.total 大于已取行数时自动翻页(最多 20 页),失败/限流如实抛出。"
+    },
+    {
+      "id": "tdx_mcp_call",
+      "title": "通达信 MCP 只读工具通用调用",
+      "layer": "8 打板",
+      "market": ["CN"],
+      "source": "tdx-mcp",
+      "compliance": "cn-public",
+      "stages": {},
+      "enabled": true,
+      "module": "tdx_mcp",
+      "function": "tdx_mcp_call",
+      "symbol_kind": "none",
+      "mapper_module": "mappers_tdx_mcp",
+      "mapper": "tdx_mcp_call_map",
+      "endpoint_label": "mcp.tdx.com.cn:3001/mcp tools/call",
+      "auth_env": "TDX_API_KEY",
+      "auth_env_fallback": "TDX_MCP_API_KEY",
+      "args": {
+        "tool": "tdx_wenda_quotes",
+        "arguments": {
+          "question": "2026-12-28 涨停股票",
+          "range": "AG",
+          "page": 1,
+          "size": 100
+        }
+      },
+      "notes": "通用只读工具调用(真实白名单仅 tdx_wenda_quotes;写操作与线上不存在的工具如 tdx_add_favorite / tdx_screener 一律拒绝)。默认 arguments 用 question/range/page/size;同 tdx_screener 的端点/认证头/key 来源。"
     }
   ]
 }

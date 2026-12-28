@@ -33,6 +33,18 @@ def load_registry(path: str = REGISTRY_PATH) -> dict:
     return reg
 
 
+def _auth_env_names(ep: dict) -> list[str]:
+    """端点声明的鉴权环境变量:支持 auth_env 为字符串/列表,以及 auth_env_fallback 回退(任一已设置即通过)。"""
+    names: list[str] = []
+    for key in ("auth_env", "auth_env_fallback"):
+        v = ep.get(key)
+        if isinstance(v, str) and v:
+            names.append(v)
+        elif isinstance(v, (list, tuple)):
+            names.extend(str(x) for x in v if x)
+    return list(dict.fromkeys(names))
+
+
 def resolve_symbol(ep: dict, symbol: str) -> tuple[str, str]:
     """按端点的 symbol_kind 归一化:cn6 → (6 位, SH|SZ|BJ);us → (TICKER, US);hk → (5 位, HK);none → ("MARKET", 市场);raw → (原样, 市场)。"""
     kind = ep.get("symbol_kind", "cn6")
@@ -90,10 +102,11 @@ def main() -> None:
         record_error(res, ep.get("source", "?"), ep["id"], RuntimeError(f"端点默认禁用({ep.get('disabled_reason', '见 registry')})"))
         finish(res, a.out_dir)
         return
-    need = ep.get("auth_env")
-    if need and not os.environ.get(need):
-        where = ";桌面版可在「接入 AI」页填 SEC 联系方式(英文姓名和邮箱)" if need == "VRA_SEC_CONTACT" else ""
-        record_error(res, ep.get("source", "?"), ep["id"], RuntimeError(f"端点需要环境变量 {need}(未设置{where})"))
+    auth_names = _auth_env_names(ep)
+    if auth_names and not any(os.environ.get(n) for n in auth_names):
+        label = " / ".join(auth_names)
+        where = ";桌面版可在「接入 AI」页填 SEC 联系方式(英文姓名和邮箱)" if "VRA_SEC_CONTACT" in auth_names else ""
+        record_error(res, ep.get("source", "?"), ep["id"], RuntimeError(f"端点需要环境变量 {label}(未设置{where})"))
         finish(res, a.out_dir)
         return
     try:

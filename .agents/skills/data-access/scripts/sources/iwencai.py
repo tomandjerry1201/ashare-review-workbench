@@ -22,7 +22,8 @@ def _headers() -> dict:
 
 
 def _post(path: str, payload: dict, key: str) -> list:
-    r = http_post(f"{_base()}{path}", json_body=payload, headers=_headers(), timeout=30)
+    # Authorization: Bearer(IWENCAI_API_KEY)必须直连,不受 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 影响
+    r = http_post(f"{_base()}{path}", json_body=payload, headers=_headers(), timeout=30, direct=True)
     if r.status_code != 200:
         raise RuntimeError(f"iwencai HTTP {r.status_code}: {r.text[:200]}")
     data = r.json()
