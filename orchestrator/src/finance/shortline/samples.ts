@@ -21,6 +21,8 @@ import { localClock } from "../../notify.ts";
 import { fetchEndpoint, ServiceError, type ServiceContext } from "../../service.ts";
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
 import { consistencyFor, dailySeries, median, noteOf, retentionFloor, roundTo, validDate, type DayRow } from "./history.ts";
+import { preloadHistoryDays, readHistorySettled } from "../history_derived.ts";
+import { useLocalHistoryDay, viewHistoryEligibility } from "../history_batch.ts";
 
 export const SAMPLE_DAYS_DEFAULT = 30;
 export const SAMPLE_DAYS_MIN = 10;
@@ -257,8 +259,21 @@ export async function shortlineSamples(ctx: ServiceContext, query: Record<string
   const window = series.slice(-days).map((s) => s.date);
   const entryOf = new Map(series.slice(1).map((s, i) => [s.date, series[i]!] as const));
 
+  const hist = await viewHistoryEligibility(ctx.dataRoot, now, signal);
+  const localDates = new Set(
+    window.filter((d) => useLocalHistoryDay(d, date, hist.today, refresh, hist.covers)),
+  );
+  if (localDates.size) {
+    await preloadHistoryDays(ctx.dataRoot, [...localDates], { needSettled: true, query: { signal } });
+  }
   const oldest = retentionFloor(now);
   const fetched = await pool(window, CONCURRENCY, async (d) => {
+    if (localDates.has(d)) {
+      const s = await readHistorySettled(ctx.dataRoot, d, { signal });
+      if (s.available && s.rows.length) {
+        return { d, rows: s.rows.map((r) => ({ ...r, ret: r.ret as number })), settled: true, note: "" };
+      }
+    }
     try {
       const r = await fetchEndpoint(ctx, { endpoint: "cn_shortline_settled", args: { date: d }, consistency: consistencyFor(d, oldest, refresh && d === date), signal });
       const env = r.envelope as { status?: string; extra?: { settled?: unknown } };

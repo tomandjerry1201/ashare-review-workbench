@@ -21,6 +21,7 @@ import { klineBars } from "../abnormal.ts";
 import { calendarFromEnvelope } from "../session.ts";
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
 import { DAYS_MAX, consistencyFor, dailySeries, noteOf, retentionFloor, roundTo, validDate, type DayRow } from "./history.ts";
+import { preloadHistoryDays, readHistoryFactsLocal, useLocalHistoryDay, viewHistoryEligibility } from "../history_batch.ts";
 import { DIRECTIONS, DIRECTION_LABELS, VERIFY_METRICS, type Direction, type VerifyMetric } from "./verify_metrics.ts";
 
 export const LEDGER_KIND = "verification";
@@ -294,9 +295,20 @@ export async function shortlineVerify(ctx: ServiceContext, query: Record<string,
     need.add(s.date);
     if (i + 1 < series.length) need.add(series[i + 1]!.date);
   });
+  const hist = await viewHistoryEligibility(ctx.dataRoot, now, signal);
+  const localFacts = new Set(
+    [...need].filter((d) => useLocalHistoryDay(d, date, hist.today, refresh, hist.covers)),
+  );
+  if (localFacts.size) {
+    await preloadHistoryDays(ctx.dataRoot, [...localFacts], { needStructure: true, query: { signal } });
+  }
   const oldest = retentionFloor(now);
   const factsNotes: string[] = [];
   const factsList = await pool([...need].sort(), CONCURRENCY, async (d) => {
+    if (localFacts.has(d)) {
+      const local = await readHistoryFactsLocal(ctx.dataRoot, d, { signal });
+      if (local) return [d, local] as const;
+    }
     try {
       const r = await fetchEndpoint(ctx, { endpoint: "cn_shortline_facts", args: { date: d }, consistency: consistencyFor(d, oldest, refresh && d === date), signal });
       if ((r.envelope as { status?: string })?.status === "failed") { factsNotes.push(`${d}:${failedNote(r.envelope) || "没取到"}`); return [d, undefined] as const; }

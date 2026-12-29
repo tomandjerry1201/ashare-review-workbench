@@ -1,6 +1,8 @@
 /**
  * 情绪复盘的其余分页(近 5 天 / 情绪历史 / 明日验证 / 涨停样本 / 结构变化)各取一个后端视图。
  * 换日期、换窗口时作废旧请求;页面右上角「刷新」让当前分页带 refresh=1 重取一次。
+ * 同一标签页短期内存缓存(默认 90 秒,按 id|day|days):切回刚看过的分页/日期不再重新请求;
+ * 手动刷新(refreshNonce 变化)与保存后的 reload() 一律绕过并刷新缓存,错误结果不写入缓存。
  */
 import { useEffect, useRef, useState } from "react";
 import { backend, type ShortlineViewId } from "@/lib/backend";
@@ -11,6 +13,61 @@ export type ViewState<T> =
   | { state: "loading" }
   | { state: "done"; data: T; stale?: string; stale_reason?: string; cached?: boolean; fetched_at?: string | null }
   | { state: "failed"; why: string };
+
+/** 视图短期内存缓存 TTL:覆盖标签页来回切换,又不至于长时间展示过时读数 */
+export const VIEW_CACHE_TTL_MS = 90_000;
+const VIEW_CACHE_MAX = 24;
+
+interface ViewCacheEntry {
+  at: number;
+  data: unknown;
+}
+
+const viewCache = new Map<string, ViewCacheEntry>();
+
+export function viewCacheKey(id: ShortlineViewId, day: string, days?: number): string {
+  return `shortline:view:${id}|${day}|${days ?? ""}`;
+}
+
+/** 命中且未过期时返回缓存数据并刷新 LRU 次序;过期条目顺手清掉 */
+export function readViewCache<T>(key: string, now = Date.now()): T | undefined {
+  const entry = viewCache.get(key);
+  if (!entry) return undefined;
+  if (now - entry.at > VIEW_CACHE_TTL_MS) {
+    viewCache.delete(key);
+    return undefined;
+  }
+  viewCache.delete(key);
+  viewCache.set(key, entry);
+  return entry.data as T;
+}
+
+function pruneViewCache(now: number): void {
+  const cutoff = now - VIEW_CACHE_TTL_MS;
+  for (const [k, v] of viewCache) {
+    if (v.at <= cutoff) viewCache.delete(k);
+  }
+  while (viewCache.size > VIEW_CACHE_MAX) {
+    const oldest = viewCache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    viewCache.delete(oldest);
+  }
+}
+
+export function writeViewCache(key: string, data: unknown, now = Date.now()): void {
+  viewCache.delete(key);
+  viewCache.set(key, { at: now, data });
+  pruneViewCache(now);
+}
+
+export function deleteViewCache(key: string): void {
+  viewCache.delete(key);
+}
+
+/** 清空全部视图缓存(测试/环境切换用) */
+export function clearViewCache(): void {
+  viewCache.clear();
+}
 
 /** 视图返回里带的缓存/旧快照元数据原样带回，不丢在状态之外 */
 function viewMeta(data: unknown): { stale?: string; stale_reason?: string; cached?: boolean; fetched_at?: string | null } {
@@ -45,14 +102,31 @@ export function useShortlineView<T>(id: ShortlineViewId, day: string | null, day
     // 保存后重读:先留着旧内容(编辑框和「已保存」提示不闪掉),新的回来再换
     const quiet = seenReloads.current !== reloads;
     seenReloads.current = reloads;
+    const key = viewCacheKey(id, day, days);
+    // 手动刷新 / 保存后重读必须绕过并刷新缓存;普通切换 tab / 日期才用短期缓存
+    if (!refresh && !quiet) {
+      const hit = readViewCache<T>(key);
+      if (hit !== undefined) {
+        setSt({ state: "done", data: hit, ...viewMeta(hit) });
+        onBusy?.(false);
+        return () => { onBusy?.(false); };
+      }
+    } else {
+      deleteViewCache(key);
+    }
     const ctl = new AbortController();
     if (!quiet) setSt({ state: "loading" });
     onBusy?.(true);
     backend.shortlineView<T>(id, { date: day, days, refresh }, ctl.signal)
-      .then((data) => { if (!ctl.signal.aborted) setSt({ state: "done", data, ...viewMeta(data) }); })
+      .then((data) => {
+        if (ctl.signal.aborted) return;
+        writeViewCache(key, data);
+        setSt({ state: "done", data, ...viewMeta(data) });
+      })
       .catch((e: unknown) => {
         if (ctl.signal.aborted) return;
         const why = cleanReason(e instanceof Error ? e.message : String(e));
+        // 错误不写缓存;已有内容时静默重读保留旧内容
         setSt((prev) => failedView(prev, why, quiet));
       })
       .finally(() => { if (!ctl.signal.aborted) onBusy?.(false); });

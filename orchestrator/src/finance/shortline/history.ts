@@ -13,7 +13,8 @@
 import { localClock } from "../../notify.ts";
 import { fetchEndpoint, ServiceError, type ServiceContext } from "../../service.ts";
 import { historyCoverage, historyTradingWindow } from "../history_store.ts";
-import { readHistoryDaily, type HistoryDailyResult } from "../history_derived.ts";
+import { isDuckDbHistoryEnabled } from "../history_duckdb.ts";
+import { preloadHistoryDays, readHistoryDaily, type HistoryDailyResult } from "../history_derived.ts";
 import { klineBars } from "../abnormal.ts";
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
 
@@ -262,22 +263,42 @@ export async function tradeWindow(ctx: ServiceContext, date: string, days: numbe
 /**
  * 那天和它之前 days−1 个交易日的六项读数(升序;取不到的日子也列出来,值是 null)。情绪历史和明日验证共用。
  * `refresh` 只重取那一天。
- * 超过东财保留期的历史日期优先读本地历史库(archive-derived,不请求东财、不写快照);
- * 保留期内继续走现有东财路径,仅在实时取不到且历史库覆盖该日时兜底读历史库。
+ * 启用 DuckDB 历史库时:已收盘且历史库覆盖的日期一律优先本地(archive-derived,不请求东财、不写快照);
+ * 仅本地无数据 / 未覆盖 / 今日 / 显式刷新目标日走实时。未启用 DuckDB 时保持旧规则:
+ * 超过东财保留期的历史日期优先旧派生库,保留期内走东财路径并在失败时兜底旧派生库。
  */
 export async function dailySeries(ctx: ServiceContext, date: string, days: number, refresh: boolean, signal: AbortSignal, now: Date): Promise<{ series: DayRow[]; gaps: string[] }> {
   const oldest = retentionFloor(now);
+  const today = localClock(now, SCHEDULE_TZ).day;
+  const duckOn = isDuckDbHistoryEnabled();
+  const cov = duckOn ? await historyCoverage(ctx.dataRoot) : null;
+  const covers = (d: string): boolean =>
+    Boolean(cov?.available && cov.min_date && cov.max_date && d >= cov.min_date && d <= cov.max_date);
   const gaps: string[] = [];
   const { window, gap } = await tradeWindow(ctx, date, days, signal);
   if (gap) gaps.push(gap);
 
+  const localTargets = duckOn
+    ? window.filter((d) => d < today && covers(d) && !(refresh && d === date))
+    : [];
+  if (localTargets.length) {
+    await preloadHistoryDays(ctx.dataRoot, localTargets, { needSettled: false, query: { signal } });
+  }
+
   const historyUncovered = new Set<string>();
   const series = await pool(window, CONCURRENCY, async (d): Promise<DayRow> => {
-    const preferHistory = d < oldest;
+    const preferHistory = duckOn
+      ? d < today && covers(d) && !(refresh && d === date)
+      : d < oldest;
     let historyHint = "";
     if (preferHistory) {
       const h = await readHistoryDaily(ctx.dataRoot, d);
       if (h.available && h.envelope) return dayRowFromHistory(d, h, false);
+      historyHint = historyUncoveredHint(h);
+      if (historyHint) historyUncovered.add(d);
+    } else if (duckOn && d < oldest && !(refresh && d === date)) {
+      // 超过东财保留期且本地未覆盖:仍读一次本地拿缺口说明,不发网络请求
+      const h = await readHistoryDaily(ctx.dataRoot, d);
       historyHint = historyUncoveredHint(h);
       if (historyHint) historyUncovered.add(d);
     }
@@ -289,7 +310,7 @@ export async function dailySeries(ctx: ServiceContext, date: string, days: numbe
     };
     const withHint = (note: string) => [note, historyHint].filter(Boolean).join("; ");
     try {
-      const r = await fetchEndpoint(ctx, { endpoint: "cn_shortline_daily", args: { date: d }, consistency: consistencyFor(d, oldest, refresh && d === date), signal });
+      const r = await fetchEndpoint(ctx, { endpoint: "cn_shortline_daily", args: { date: d }, consistency: consistencyFor(d, oldest, refresh && d === date), signal, now });
       // ⚠️ 端点自己的说明(degraded / settled)在 extra 里,信封顶层没有
       const env = r.envelope as { status?: string; extra?: { degraded?: unknown; settled?: unknown } };
       const settled = typeof env?.extra?.settled === "boolean" ? env.extra.settled : null;

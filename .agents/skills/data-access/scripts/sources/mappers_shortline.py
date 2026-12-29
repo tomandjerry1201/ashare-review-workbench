@@ -21,11 +21,22 @@ from sources.shortline_boards import render_board_ladder, render_theme_rotation 
 from sources.shortline_emotion import render_cycle, render_daily, render_metrics, render_settled  # noqa: E402
 from sources.shortline_facts import render_facts  # noqa: E402
 from sources.shortline_live import render_live  # noqa: E402
+from sources import shortline as S  # noqa: E402
 from sources.shortline_structure import POOLS, render_structure  # noqa: E402
 from sources.shortline_themes import render_firstboard, render_themes  # noqa: E402
 from sources.shortline_watch import render_bigcaps, render_ladder, render_turnover_top  # noqa: E402
 
 _UNSETTLED = "这一天还没收盘：数字收盘前还会变，本次结果不缓存"
+
+
+_LOCAL_NOTE = "本地历史库回填(DuckDB zt_pool/zb_pool/dt_pool + daily；池子默认排除 ST；缺失不补 0；非东财实时原始返回)"
+
+
+def _local_active() -> bool:
+    try:
+        return S.local_context() is not None
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class _Acc:
@@ -40,6 +51,8 @@ class _Acc:
     def num(self, field: str, value: Any, unit: str, *, period: Optional[str] = None, key: Optional[str] = None, note: Optional[str] = None) -> None:
         if value is None or isinstance(value, bool):
             return
+        if note and _local_active():
+            note = note + "；本地历史库回填"
         p = period or self.day
         # 区间期间(a..b)的 as_of 取区间末日
         self.evs.append(ev(self.ctx, field, value, unit, p, as_of=p.split("..")[-1], record_key=key, note=note))
@@ -64,6 +77,8 @@ class _Acc:
             r = empty(empty_reason + ("：" + "；".join(m["reason"] for m in self.missing) if self.missing else ""))
             r["missing"] = self.missing
             return r
+        if _local_active():
+            extra = {**extra, "history_source": "local_duckdb", "history_note": _LOCAL_NOTE}
         if not settled:
             self.degraded.insert(0, _UNSETTLED)
         partial = bool(self.missing or self.degraded)
@@ -72,12 +87,15 @@ class _Acc:
 
 
 def _src_note(d: dict) -> str:
+    if _local_active() and d.get("source") == "settled":
+        return "定稿记录（本地历史库回填：前日涨停池 + 当日日线复权环比现算；池子默认排除 ST）"
     return "定稿记录（东财昨日涨停池当日表现）" if d.get("source") == "settled" else "腾讯实时行情兜底（已核对行情时间属于这一天）"
 
 
 def _computation(fn: str, params: dict, note: str = "池子取东财涨停 / 炸板 / 跌停 / 昨日涨停池") -> dict:
+    extra = "；本地历史库回填(DuckDB)" if _local_active() else ""
     return {"kind": "computed_endpoint", "library": f"sources.{fn}", "params": params,
-            "note": f"取数层确定性计算(非 calc DAG);移植自 Vibe AStock v2.0.0,{note}"}
+            "note": f"取数层确定性计算(非 calc DAG);移植自 Vibe AStock v2.0.0,{note}{extra}"}
 
 
 # ---------------------------------------------------------------- 当天四项

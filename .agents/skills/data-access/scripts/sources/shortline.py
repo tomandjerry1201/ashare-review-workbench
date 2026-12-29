@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -21,10 +22,51 @@ from typing import Any, Callable, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import TZ_SH  # noqa: E402
-from sources import astock_ported as P  # noqa: E402
 from sources import eastmoney as em  # noqa: E402
 from sources._http import DataNotAvailable  # noqa: E402
 from sources.tencent import tencent_quotes  # noqa: E402
+
+LOCAL_CONTEXT_ENV = "ASTOCK_SHORTLINE_LOCAL_CONTEXT"
+_LOCAL_CONTEXT_CACHE: dict[str, dict] = {}
+
+
+def local_context() -> Optional[dict]:
+    """本地历史库上下文(由编排层按 DuckDB 历史数据生成,经环境变量传入);未设置返回 None。"""
+    path = os.environ.get(LOCAL_CONTEXT_ENV, "").strip()
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        cache_key = f"{path}:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        raise RuntimeError("本地历史上下文不可读") from None
+    if cache_key in _LOCAL_CONTEXT_CACHE:
+        return _LOCAL_CONTEXT_CACHE[cache_key]
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:  # noqa: BLE001  不把本机路径带进错误信息
+        raise RuntimeError("本地历史上下文不可读") from None
+    if not isinstance(data, dict) or data.get("version") != 1 or data.get("source") != "astock-history-duckdb":
+        raise RuntimeError("本地历史上下文格式不受支持")
+    _LOCAL_CONTEXT_CACHE[cache_key] = data
+    return data
+
+
+def _P():
+    """延迟导入 astock_ported(会拉起 pandas ~0.8s);本地历史上下文模式路径不需要它。"""
+    mod = globals().get("P")
+    if mod is None:
+        from sources import astock_ported as mod
+        globals()["P"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "P":
+        return _P()
+    raise AttributeError(name)
+
 
 ST_10PCT_FROM = "2026-07-06"
 CHINEXT_20PCT_FROM = "2020-08-24"
@@ -63,9 +105,16 @@ _MONTHS: dict[tuple[int, int], list[str]] = {}
 
 
 def _open_days_month(year: int, month: int) -> list[str]:
+    ctx = local_context()
+    if ctx is not None:
+        dates = ctx.get("trade_dates")
+        if not isinstance(dates, list):
+            raise RuntimeError("本地历史上下文缺少交易日历")
+        prefix = f"{year:04d}-{month:02d}-"
+        return sorted(str(d) for d in dates if isinstance(d, str) and d.startswith(prefix))
     key = (year, month)
     if key not in _MONTHS:
-        frame = P.trading_calendar(year, month)
+        frame = _P().trading_calendar(year, month)
         _MONTHS[key] = sorted(str(d) for d, is_open in zip(frame["date"], frame["is_open"]) if bool(is_open))
     return _MONTHS[key]
 
@@ -73,6 +122,12 @@ def _open_days_month(year: int, month: int) -> list[str]:
 def open_days_between(start: str, end: str) -> list[str]:
     """[start, end] 内的交易日(升序)。深交所还没发布的月份会抛错,不猜。"""
     start, end = iso(start), iso(end)
+    ctx = local_context()
+    if ctx is not None:
+        dates = ctx.get("trade_dates")
+        if not isinstance(dates, list):
+            raise RuntimeError("本地历史上下文缺少交易日历")
+        return [str(d) for d in dates if isinstance(d, str) and start <= d <= end]
     y, m = int(start[:4]), int(start[5:7])
     out: list[str] = []
     while (y, m) <= (int(end[:4]), int(end[5:7])):
@@ -296,6 +351,59 @@ def _dt_row(p: dict) -> Optional[dict]:
     return r
 
 
+def _local_base(raw: dict) -> Optional[dict]:
+    code = str(raw.get("code") or "").strip().zfill(6)
+    if not code.strip("0"):
+        return None
+    name = str(raw.get("name") or "")
+    return {"code": code, "name": name, "board": board_of(code, name), "ret": _num(raw.get("ret")),
+            "close": _num(raw.get("close")), "turnover": _num(raw.get("turnover")), "sector": str(raw.get("sector") or "")}
+
+
+def _local_stat(raw: dict) -> Optional[str]:
+    v = raw.get("zt_stat")
+    return str(v).strip() or None if v not in (None, "") else None
+
+
+def _local_zt_row(raw: dict) -> Optional[dict]:
+    r = _local_base(raw)
+    if r is None:
+        return None
+    r.update({"amount": _num(raw.get("amount")), "float_cap": _num(raw.get("float_cap")), "seal_fund": _num(raw.get("seal_fund")),
+              "first_seal": hhmmss(raw.get("first_seal")), "last_seal": hhmmss(raw.get("last_seal")),
+              "broken_times": _int(raw.get("broken_times")) or 0, "boards": _int(raw.get("boards")) or 1,
+              "zt_stat": _local_stat(raw)})
+    return r
+
+
+def _local_zb_row(raw: dict) -> Optional[dict]:
+    r = _local_base(raw)
+    if r is None:
+        return None
+    r.update({"limit_price": _num(raw.get("limit_price")), "first_seal": hhmmss(raw.get("first_seal")),
+              "broken_times": _int(raw.get("broken_times")) or 0, "amplitude": _num(raw.get("amplitude")),
+              "zt_stat": _local_stat(raw)})
+    return r
+
+
+def _local_dt_row(raw: dict) -> Optional[dict]:
+    r = _local_base(raw)
+    if r is None:
+        return None
+    r.update({"seal_fund": _num(raw.get("seal_fund")), "last_seal": hhmmss(raw.get("last_seal")),
+              "consec_dt": _int(raw.get("consec_dt")) or 1, "open_times": _int(raw.get("open_times")) or 0})
+    return r
+
+
+def _local_settled_row(raw: dict) -> Optional[dict]:
+    r = _local_base(raw)
+    if r is None:
+        return None
+    r.update({"prev_boards": _int(raw.get("prev_boards")) or 1, "seal_time": hhmmss(raw.get("seal_time")),
+              "limit_price": _num(raw.get("limit_price")), "zt_stat": _local_stat(raw)})
+    return r
+
+
 _API = {"zt": ("getTopicZTPool", "fbt:asc", _zt_row), "zb": ("getTopicZBPool", "fbt:asc", _zb_row), "dt": ("getTopicDTPool", "fund:asc", _dt_row)}
 # 这些列缺了就整池不用(当取数失败):缺开板次数会被算成「一次没炸过」,缺连板数会被算成首板(10-11 实测这几列都在)
 _REQUIRED = {"zt": ("zbc", "lbc"), "zb": ("zbc",), "dt": (), "yzt": ("ylbc",)}
@@ -332,13 +440,33 @@ def pool(kind: str, day: str) -> list[dict]:
     d = compact(day)
     key = (kind, d)
     if key not in _POOL:
-        api, sort, row = _API[kind]
-        raw = em._em_zt_api(api, sort, d)
-        if raw:
-            _FIELDS[key] = _keys(raw)
-        _check_required(kind, raw)
-        rows = [r for r in (row(p) for p in raw) if r is not None]
-        _POOL[key] = rows
+        ctx = local_context()
+        if ctx is not None:
+            days = ctx.get("pool_days") or {}
+            day_data = days.get(iso(d)) if isinstance(days, dict) else None
+            if not isinstance(day_data, dict):
+                raise DataNotAvailable(f"本地历史上下文未包含 {iso(d)} 的 {kind} 池")
+            raw = day_data.get(kind)
+            if raw is None:
+                raise DataNotAvailable(f"本地历史库未覆盖 {iso(d)} 的 {kind} 池")
+            if not isinstance(raw, list):
+                raise DataNotAvailable(f"本地历史上下文 {iso(d)} 的 {kind} 池格式异常")
+            conv = {"zt": _local_zt_row, "zb": _local_zb_row, "dt": _local_dt_row}.get(kind)
+            if conv is None:
+                raise DataNotAvailable(f"本地历史上下文不支持 {kind} 池")
+            rows = [r for r in (conv(p) for p in raw if isinstance(p, dict)) if r is not None]
+            fields = (ctx.get("pool_fields") or {}).get(kind)
+            if rows and isinstance(fields, list) and fields:
+                _FIELDS[key] = [str(x) for x in fields]
+            _POOL[key] = rows
+        else:
+            api, sort, row = _API[kind]
+            raw = em._em_zt_api(api, sort, d)
+            if raw:
+                _FIELDS[key] = _keys(raw)
+            _check_required(kind, raw)
+            rows = [r for r in (row(p) for p in raw) if r is not None]
+            _POOL[key] = rows
     return _POOL[key]
 
 
@@ -375,30 +503,54 @@ def settled_pool(day: str) -> Optional[list[dict]]:
     """
     d = compact(day)
     if d not in _SETTLED:
-        try:
-            raw = em._em_zt_api("getYesterdayZTPool", "zs:desc", d)
-        except Exception:  # noqa: BLE001
-            return None
-        if raw:
-            _FIELDS[("yzt", d)] = _keys(raw)
-        try:
-            _check_required("yzt", raw)
-        except RuntimeError:
-            return None
-        rows: list[dict] = []
-        noret: list[dict] = []
-        for p in raw:
-            r = _base(p)
-            if r is None:
-                continue
-            r.update({"prev_boards": _int(p.get("ylbc")) or 1, "seal_time": hhmmss(p.get("yfbt")),
-                      "limit_price": _price(p.get("ztp")), "zt_stat": _stat(p)})
-            (rows if r["ret"] is not None else noret).append(r)
-        if not rows:
-            return None
-        _SETTLED[d], _SETTLED_NORET[d] = rows, noret
+        ctx = local_context()
+        if ctx is not None:
+            settled = ctx.get("settled") or {}
+            info = settled.get(iso(d)) if isinstance(settled, dict) else None
+            if not isinstance(info, dict):
+                return None
+            raw_rows = info.get("rows")
+            if not isinstance(raw_rows, list):
+                return None
+            rows: list[dict] = []
+            noret: list[dict] = []
+            for p in raw_rows:
+                if not isinstance(p, dict):
+                    continue
+                r = _local_settled_row(p)
+                if r is None:
+                    continue
+                (rows if r.get("ret") is not None else noret).append(r)
+            fields = info.get("fields")
+            if rows and isinstance(fields, list) and fields:
+                _FIELDS[("yzt", d)] = [str(x) for x in fields]
+            if not rows:
+                return None
+            _SETTLED[d], _SETTLED_NORET[d] = rows, noret
+        else:
+            try:
+                raw = em._em_zt_api("getYesterdayZTPool", "zs:desc", d)
+            except Exception:  # noqa: BLE001
+                return None
+            if raw:
+                _FIELDS[("yzt", d)] = _keys(raw)
+            try:
+                _check_required("yzt", raw)
+            except RuntimeError:
+                return None
+            rows = []
+            noret = []
+            for p in raw:
+                r = _base(p)
+                if r is None:
+                    continue
+                r.update({"prev_boards": _int(p.get("ylbc")) or 1, "seal_time": hhmmss(p.get("yfbt")),
+                          "limit_price": _price(p.get("ztp")), "zt_stat": _stat(p)})
+                (rows if r["ret"] is not None else noret).append(r)
+            if not rows:
+                return None
+            _SETTLED[d], _SETTLED_NORET[d] = rows, noret
     return _SETTLED[d]
-
 
 def settled_cov(day: str, n: int, scope: Optional[Callable[[dict], bool]] = None) -> dict:
     """定稿记录算出的指标的样本说明:`n` 只有涨跌幅;同一范围里缺涨跌幅的也算进名单。
@@ -418,6 +570,8 @@ def live_quotes_are_close_of(day: str) -> tuple[bool, str]:
 
     ⚠️ 只回答「实时行情这条路通不通」。为 False 不等于那一天算不出来 —— 已收盘的场次走定稿记录照样能算。
     """
+    if local_context() is not None:
+        return False, "本地历史库回填：已收盘历史日期不使用实时行情兜底（不联网）"
     d, today = iso(day), today_sh()
     if d == today and not is_settled(d):
         return False, f"{d} 这一场还没收盘，实时行情不是它的收盘价 —— 要等收盘才有定稿数据"
@@ -433,6 +587,8 @@ def batch_pct(codes: list, day: str, *, opening: bool = False) -> dict[str, floa
 
     每条行情都核对成交时间属于 `day`(停牌股、节假日停在旧日期的行情直接丢掉);单批失败只丢该批。
     """
+    if local_context() is not None:
+        return {}
     d = compact(day)
     out: dict[str, float] = {}
     uniq = list(dict.fromkeys(str(c).zfill(6) for c in codes if c))

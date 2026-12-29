@@ -18,6 +18,8 @@ import { localClock } from "../../notify.ts";
 import { fetchEndpoint, ledgerList, ServiceError, type ServiceContext } from "../../service.ts";
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
 import { consistencyFor, median, noteOf, retentionFloor, roundTo, tradeWindow, validDate } from "./history.ts";
+import { preloadHistoryDays } from "../history_derived.ts";
+import { readHistoryStructureEnvelope, useLocalHistoryDay, viewHistoryEligibility } from "../history_batch.ts";
 
 export const RECENT = 10;
 export const PRIOR = 20;
@@ -203,8 +205,19 @@ export async function shortlineStructure(ctx: ServiceContext, query: Record<stri
 
   const { window, gap } = await tradeWindow(ctx, date, RECENT + PRIOR, signal);
   if (gap) gaps.push(gap);
+  const hist = await viewHistoryEligibility(ctx.dataRoot, now, signal);
+  const localDates = new Set(
+    window.filter((d) => useLocalHistoryDay(d, date, hist.today, refresh, hist.covers)),
+  );
+  if (localDates.size) {
+    await preloadHistoryDays(ctx.dataRoot, [...localDates], { needStructure: true, query: { signal } });
+  }
   const oldest = retentionFloor(now);
   const fetched = await pool(window, CONCURRENCY, async (d) => {
+    if (localDates.has(d)) {
+      const local = await readHistoryStructureEnvelope(ctx.dataRoot, d, { signal });
+      if (local) return { d, day: structureOf(d, local.envelope), settled: local.settled, note: "" };
+    }
     try {
       const r = await fetchEndpoint(ctx, { endpoint: "cn_shortline_structure", args: { date: d }, consistency: consistencyFor(d, oldest, refresh && d === date), signal });
       const env = r.envelope as { status?: string; extra?: { settled?: unknown } };

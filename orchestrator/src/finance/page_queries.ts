@@ -12,8 +12,12 @@
  *    判定不在前端做(用户机器的时区与时钟都不可信),由 `session.ts` 解析后注入。
  */
 import type { PageContextDef, PageQueryDef } from "../plugin.ts";
-import { calendarFromEnvelope, liveSession, realtimeMatchesReviewDay, resolveSession, type CalendarFacts, type SessionPhase } from "./session.ts";
-import { readHistoryTradingDays } from "./history_store.ts";
+import { calendarFromEnvelope, liveSession, realtimeMatchesReviewDay, resolveSession, type CalendarFacts } from "./session.ts";
+import {
+  rememberPageCalendarFacts,
+  resolveLocalPageCalendar,
+  type CalendarSnapshot,
+} from "./page_calendar.ts";
 import { SHORTLINE_PAGE_QUERIES } from "./shortline/pages.ts";
 
 /** 主要指数 + 宽基 ETF(端点自带默认代码表,这里不重复写死) */
@@ -40,125 +44,98 @@ interface ContextFallbackMarker {
   dataRoot?: string;
   now?: string;
   error?: string;
-  cached?: { envelope?: unknown; fetched_at?: string } | null;
+  cached?: CalendarSnapshot | null;
 }
 
-const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+const CALENDAR_ENDPOINT = "fetch_trade_calendar";
+const CALENDAR_SYMBOL = "300308";
 
-/** 当前北京时间(UTC+8 无夏令时)的日期与分钟数;时间非法返回 null */
-function beijingClock(iso: string): { date: string; minutes: number } | null {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return null;
-  const d = new Date(ms + BEIJING_OFFSET_MS);
-  return { date: d.toISOString().slice(0, 10), minutes: d.getUTCHours() * 60 + d.getUTCMinutes() };
-}
-
-function phaseAt(clock: { minutes: number }, isTodayTrading: boolean): SessionPhase {
-  if (!isTodayTrading) return "non_trading_day";
-  if (clock.minutes < 9 * 60 + 30) return "pre_open";
-  if (clock.minutes < 15 * 60) return "trading";
-  return "post_close";
-}
-
-/**
- * 交易日历线上取不到时的安全回退:
- *  ① 最近成功保存的日历快照**必须就是今天取的**,且日期事实自洽 —— 时段按当前北京时间重算,
- *     绝不沿用快照里的旧 session_phase,也不把昨天的缓存日期当今天;
- *  ② 本地历史派生库的 trading_days:只有能证明今天是否交易日时才用(覆盖到今天含未来日历才敢断言休市)。
- * 证明不了就返回 null ⇒ 页面如实标 context 错误,吃上下文的块标缺口,非上下文块照常返回。
- */
-async function localCalendarFallback(cached: ContextFallbackMarker["cached"], dataRoot: string, nowIso: string): Promise<CalendarFacts | null> {
-  const clock = beijingClock(nowIso);
-  if (!clock) return null;
-  if (cached?.envelope && typeof cached.fetched_at === "string") {
-    const fetchedClock = beijingClock(cached.fetched_at);
-    if (fetchedClock?.date === clock.date) {
-      const facts = calendarFromEnvelope(cached.envelope as never);
-      if (facts) {
-        const consistent = facts.is_today_trading_day
-          ? facts.last_trading_day === clock.date
-          : facts.last_trading_day <= clock.date;
-        if (consistent) {
-          return { ...facts, session_phase: phaseAt(clock, facts.is_today_trading_day) };
-        }
-      }
-    }
-  }
-  if (!dataRoot) return null;
-  try {
-    const recent = await readHistoryTradingDays(dataRoot, clock.date, 5);
-    if (!recent.length) return null;
-    const last = recent[recent.length - 1]!;
-    const prev = recent[recent.length - 2];
-    if (last === clock.date) {
-      if (!prev) return null;
-      return {
-        last_trading_day: clock.date,
-        previous_trading_day: prev,
-        is_today_trading_day: true,
-        session_phase: phaseAt(clock, true),
-      };
-    }
-    // 最近交易日早于今天:只有本地日历明确覆盖到今天及之后,才能断言今天不是交易日
-    const future = await readHistoryTradingDays(dataRoot, "9999-12-31", 5);
-    const latest = future[future.length - 1];
-    if (!latest || latest < clock.date || !prev) return null;
-    return {
-      last_trading_day: last,
-      previous_trading_day: prev,
-      is_today_trading_day: false,
-      session_phase: "non_trading_day",
-    };
-  } catch {
-    return null;
-  }
+function buildContextResult(
+  facts: CalendarFacts,
+  mode: string | undefined,
+  fallbackNote = "",
+): { values: Record<string, unknown>; inject: Record<string, unknown> } {
+  const base = resolveSession(facts);
+  const s = mode === "live" ? liveSession(base) : { ...base, live: false };
+  /**
+   * 同一个"看哪一天",**产出两种写法**,由各块用 `injectAs` 显式挑:
+   *   `date`         → `YYYY-MM-DD`(全市场龙虎榜要这个)
+   *   `date_compact` → `YYYYMMDD` (涨停情绪 / 涨停梯队要这个)
+   *
+   * 🔴 写法挑错**不会报错**:上游返回空集,端点如实报「四池皆空」「池为空」
+   *    「无龙虎榜数据(非交易日或盘后未更新)」—— 三句都读起来像真实行情,
+   *    不像格式不对。实测涨停 77 家因此被显示成 **0 家**,而页面上看不出异常。
+   * ⚠️ 哪个端点要哪种,只能真跑一次比证据条数;签名核不出取值写法。
+   * ⚠️ 声明了 `injectAs` 就**只注入列出的键** —— 否则多出来的那个会被参数白名单拒掉。
+   */
+  const compact = s.review_date ? s.review_date.replace(/-/g, "") : s.review_date;
+  return {
+    values: {
+      ...s,
+      ...(fallbackNote ? { review_reason: `${s.review_reason}${fallbackNote}` } : {}),
+      // 此刻能不能切到"看今天"(只有交易时段能)
+      live_available: base.intraday,
+      realtime_matches_review_day: realtimeMatchesReviewDay(s),
+    },
+    inject: { date: s.review_date, date_compact: compact },
+  };
 }
 
 export const FINANCE_PAGE_CONTEXT: PageContextDef = {
-  endpoint: "fetch_trade_calendar",
+  endpoint: CALENDAR_ENDPOINT,
   // 日历端点要一个主体,但只用来定位市场;给一个稳定的大盘股即可
-  symbol: "300308",
+  symbol: CALENDAR_SYMBOL,
   unavailable: "拿不到交易日历,无法确定该看哪一天 —— 下面的数据可能不是你以为的那一天",
   // live = 盘中看今天(进行中、收盘前还会变);不选 = 看已经收完盘的那一天
   modes: ["live"],
-  resolve: async (envelope, mode) => {
+  /**
+   * 在线探针前的本地快速预检:本地历史库或当天日历事实缓存能确定今天时,
+   * 直接返回同一个上下文结果(避免每次页面打开都走 1.4s 的在线日历)。
+   * 返回 null 时 Core 照常走在线探针与本地安全回退(含当天快照)。
+   */
+  localResolve: async ({ dataRoot, mode, now }) => {
+    const root = dataRoot ?? "";
+    const nowIso = now ?? new Date().toISOString();
+    const local = await resolveLocalPageCalendar({ dataRoot: root, nowIso });
+    if (!local) return null;
+    return buildContextResult(local.facts, mode);
+  },
+  resolve: async (envelope, mode, context) => {
     const marker = (envelope as { __contextFallback?: ContextFallbackMarker } | null | undefined)?.__contextFallback;
     let facts: CalendarFacts | null;
     let fallbackNote = "";
     if (marker) {
-      facts = await localCalendarFallback(marker.cached ?? null, marker.dataRoot ?? "", marker.now ?? new Date().toISOString());
-      if (!facts) return null;
+      // 线上取不到时的本地安全回退:本地历史库/当天缓存/当天快照任一能证明今天才用,
+      // 时段按当前北京时间重算;证明不了就返回 null(页面如实标 context 错误)。
+      const local = await resolveLocalPageCalendar({
+        dataRoot: marker.dataRoot ?? "",
+        nowIso: marker.now ?? new Date().toISOString(),
+        cachedSnapshot: marker.cached ?? null,
+      });
+      if (!local) return null;
+      facts = local.facts;
       fallbackNote = "；交易日历线上取数失败/超时,已按本地交易日历(或当日日历缓存)与北京时间保守推算";
     } else {
       facts = calendarFromEnvelope(envelope as never);
       if (!facts) return null;
+      // 在线取得成功后只把**日期事实**写入当天缓存(时段每次重算);日期与今天不自洽的不缓存。
+      const nowIso = context?.now ?? new Date().toISOString();
+      if (context?.dataRoot) rememberPageCalendarFacts(context.dataRoot, nowIso, facts, "online");
     }
-    const base = resolveSession(facts);
-    const s = mode === "live" ? liveSession(base) : { ...base, live: false };
-    /**
-     * 同一个"看哪一天",**产出两种写法**,由各块用 `injectAs` 显式挑:
-     *   `date`         → `YYYY-MM-DD`(全市场龙虎榜要这个)
-     *   `date_compact` → `YYYYMMDD` (涨停情绪 / 涨停梯队要这个)
-     *
-     * 🔴 写法挑错**不会报错**:上游返回空集,端点如实报「四池皆空」「池为空」
-     *    「无龙虎榜数据(非交易日或盘后未更新)」—— 三句都读起来像真实行情,
-     *    不像格式不对。实测涨停 77 家因此被显示成 **0 家**,而页面上看不出异常。
-     * ⚠️ 哪个端点要哪种,只能真跑一次比证据条数;签名核不出取值写法。
-     * ⚠️ 声明了 `injectAs` 就**只注入列出的键** —— 否则多出来的那个会被参数白名单拒掉。
-     */
-    const compact = s.review_date ? s.review_date.replace(/-/g, "") : s.review_date;
-    return {
-      values: {
-        ...s,
-        ...(fallbackNote ? { review_reason: `${s.review_reason}${fallbackNote}` } : {}),
-        // 此刻能不能切到"看今天"(只有交易时段能)
-        live_available: base.intraday,
-        realtime_matches_review_day: realtimeMatchesReviewDay(s),
-      },
-      inject: { date: s.review_date, date_compact: compact },
-    };
+    return buildContextResult(facts, mode, fallbackNote);
   },
 };
+
+/**
+ * 短线查询的前端 `panelOf()` 只消费 `extra.result` / `extra.settled` 与错误原因,
+ * 允许调用方按 `slim:true` 请求精简响应;`review` 等需要完整证据的查询不在此列。
+ */
+const SHORTLINE_SLIM_NAMES = new Set([
+  "shortline", "shortline_facts", "shortline_themes", "shortline_cycle", "shortline_ladder", "shortline_rotation",
+]);
+const SHORTLINE_SLIM_PAGE_QUERIES: Record<string, PageQueryDef> = Object.fromEntries(
+  Object.entries(SHORTLINE_PAGE_QUERIES).map(([name, def]) => [name, SHORTLINE_SLIM_NAMES.has(name) ? { ...def, slim: true } : def]),
+);
 
 export const FINANCE_PAGE_QUERIES: Record<string, PageQueryDef> = {
   today: {
@@ -248,5 +225,5 @@ export const FINANCE_PAGE_QUERIES: Record<string, PageQueryDef> = {
   },
 
   // 短线(情绪复盘等)单独一个文件,VR 合并上游时不打架;放在最后,不改原有各页的顺序
-  ...SHORTLINE_PAGE_QUERIES,
+  ...SHORTLINE_SLIM_PAGE_QUERIES,
 };

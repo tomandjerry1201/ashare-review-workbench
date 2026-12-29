@@ -31,6 +31,7 @@ import {
   loadIndustryMap,
   type DuckPoolRow,
 } from "./history_derived.ts";
+import { isShortlineLocalEndpoint, runShortlineLocalEndpoint } from "./shortline_history.ts";
 import {
   HistoryDbError,
   duckHasTable,
@@ -59,7 +60,7 @@ const POOL_ENDPOINTS = new Set(["em_zt_pool", "em_zb_pool", "em_dt_pool", "em_yz
 
 /** 该端点是否由历史适配层分流(供服务层判断快照来源作用域;是否真正走 DuckDB 还看环境开关)。 */
 export function isHistoryEndpoint(endpoint: string): boolean {
-  return endpoint === ENDPOINT || POOL_ENDPOINTS.has(endpoint);
+  return endpoint === ENDPOINT || POOL_ENDPOINTS.has(endpoint) || isShortlineLocalEndpoint(endpoint);
 }
 const DEFAULT_ENDPOINT_META = {
   layer: "3 信号",
@@ -68,7 +69,7 @@ const DEFAULT_ENDPOINT_META = {
   title: "全市场龙虎榜",
 } as const;
 
-type DataRootArg = string | (Pick<ServiceContext, "dataRoot"> & Partial<Pick<ServiceContext, "repoRoot">>);
+type DataRootArg = string | (Pick<ServiceContext, "dataRoot"> & Partial<Pick<ServiceContext, "repoRoot" | "python">>);
 
 export interface ArchiveDragonTigerOptions {
   /** 对应端点参数 limit,默认 100(与 mapper 一致) */
@@ -697,6 +698,9 @@ export async function historyEndpointResult(
   signal?: AbortSignal,
 ): Promise<FetchResult | null> {
   if (!args || typeof args !== "object" || Array.isArray(args)) return null;
+  if (isShortlineLocalEndpoint(endpoint)) {
+    return (await runShortlineLocalEndpoint(ctxOrDataRoot as Parameters<typeof runShortlineLocalEndpoint>[0], endpoint, args, now, signal)) as FetchResult | null;
+  }
   const { dataRoot, repoRoot } = resolveRoot(ctxOrDataRoot);
   if (endpoint === ENDPOINT) {
     const rawDate = args.trade_date;

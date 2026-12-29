@@ -5,7 +5,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { PageTabs, type PageTab } from "@/components/ui/PageTabs";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { cn } from "@/lib/utils";
-import { LOADING, badDayReason, loadBlocks, loadEmotion, type DayHead, type Panel } from "@/shortline/api";
+import { LOADING, badDayReason, loadBlocks, loadEmotion, type BlockQuery, type DayHead, type Panel } from "@/shortline/api";
 import { TodayTab, type TodayPanels } from "@/shortline/TodayTab";
 import { WeeklyTab } from "@/shortline/WeeklyTab";
 import { HistoryTab } from "@/shortline/HistoryTab";
@@ -42,6 +42,11 @@ function BadDay({ why, onReset }: { why: string; onReset: (() => void) | null })
 
 const ALL_LOADING: TodayPanels = { emotion: LOADING, facts: LOADING, themes: LOADING, firstboard: LOADING, cycle: LOADING, ladder: LOADING };
 
+/** 刷新按钮是否禁用:只受表头请求或当前分页自己的请求阻塞;今日情绪各块仍在加载不算 */
+export function refreshBlocked(headBusy: boolean, tab: string, tabBusy: boolean): boolean {
+  return headBusy || (tab === "today" ? false : tabBusy);
+}
+
 /**
  * 情绪复盘:短线情绪的温度、钱亏在哪、钱在哪些题材。
  * 看哪一天由地址里的 `?date=` 说了算;不给就用后端算的业务日(盘中看上一个交易日,收盘后看当天)。
@@ -59,7 +64,8 @@ export function Shortline() {
   const [defaultDay, setDefaultDay] = useState<string | null>(null);
   const [panels, setPanels] = useState<TodayPanels>(ALL_LOADING);
   const [headBusy, setHeadBusy] = useState(false);
-  const [blocksBusy, setBlocksBusy] = useState(false);
+  // 今日情绪的四组块各自完成各自更新;刷新按钮只受表头 / 当前分页请求阻塞,不再被最慢的一块拖住
+  const [pendingBlocks, setPendingBlocks] = useState(0);
   const [tabBusy, setTabBusy] = useState(false);
   // 其余分页的「刷新」:只让当前分页带 refresh=1 重取
   const [refreshNonce, setRefreshNonce] = useState(0);
@@ -75,7 +81,7 @@ export function Shortline() {
     ++blockSeq.current;
     blocksFor.current = null;
     setHeadBusy(true);
-    setBlocksBusy(false);
+    setPendingBlocks(0);
     setPanels(ALL_LOADING);
     const r = await loadEmotion({ date, refresh });
     if (my !== headSeq.current) return;
@@ -101,22 +107,32 @@ export function Shortline() {
     if (blocked || !day) {
       const none = { state: "done", status: "missing", result: null, why: blocked ?? "没拿到复盘日", settled: null, cached: false, fetched_at: null } as const;
       setPanels((p) => ({ ...p, facts: none, themes: none, firstboard: none, cycle: none, ladder: none }));
+      setPendingBlocks(0);
       return;
     }
     const my = ++blockSeq.current;
-    setBlocksBusy(true);
+    let remaining = 4;
+    setPendingBlocks(remaining);
     const put = (got: Record<string, Panel<unknown>>) => {
       if (my === blockSeq.current) setPanels((p) => ({ ...p, ...got } as TodayPanels));
     };
+    const settle = () => {
+      remaining = Math.max(0, remaining - 1);
+      if (my === blockSeq.current) setPendingBlocks(remaining);
+    };
+    const run = (q: BlockQuery, ids: string[]) =>
+      loadBlocks(q, ids, day, refresh).then(put).finally(settle);
     void Promise.all([
-      loadBlocks("shortline_facts", ["facts"], day, refresh).then(put),
-      loadBlocks("shortline_themes", ["themes", "firstboard"], day, refresh).then(put),
-      loadBlocks("shortline_cycle", ["cycle"], day, refresh).then(put),
-      loadBlocks("shortline_ladder", ["ladder"], day, refresh).then(put),
-    ]).then(() => { if (my === blockSeq.current) setBlocksBusy(false); });
+      run("shortline_facts", ["facts"]),
+      run("shortline_themes", ["themes", "firstboard"]),
+      run("shortline_cycle", ["cycle"]),
+      run("shortline_ladder", ["ladder"]),
+    ]);
   }, [tab, head, headBusy, blocked, day]);
 
-  const busy = headBusy || (tab === "today" ? blocksBusy : tabBusy);
+  // 刷新按钮只被表头请求(或当前分页自己的请求)阻塞;今日情绪各块完成由各自面板更新
+  const busy = refreshBlocked(headBusy, tab, tabBusy);
+  const contentBusy = headBusy || (tab === "today" ? pendingBlocks > 0 : tabBusy);
   const refresh = () => {
     if (tab === "today") { refreshBlocks.current = true; void loadHead(true); }
     else setRefreshNonce((n) => n + 1);
@@ -173,17 +189,19 @@ export function Shortline() {
 
       <PageTabs label="情绪复盘的分页" value={tab} onChange={pickTab} options={TABS} />
 
-      {bad ? <BadDay why={bad} onReset={date ? () => setDate(null) : null} />
-        : noDay ? <p role="status" className="glass p-6 text-sm text-muted-foreground">没拿到复盘日({noDay}),先不取数。选一个日期再看,或点右上角刷新重试。</p>
-        : tab === "today" ? <TodayTab day={day} panels={panels} />
-        : !viewProps ? <p role="status" className="glass p-6 text-sm text-muted-foreground">正在确定复盘日…</p>
-        : tab === "review" ? <ReviewTab key={day} {...viewProps} />
-        : tab === "weekreview" ? <WeeklyReviewTab key={day} {...viewProps} />
-        : tab === "weekly" ? <WeeklyTab key={day} {...viewProps} />
-        : tab === "history" ? <HistoryTab key={day} {...viewProps} />
-        : tab === "verify" ? <VerifyTab key={day} {...viewProps} />
-        : tab === "samples" ? <SamplesTab key={day} {...viewProps} />
-        : <StructureTab key={day} {...viewProps} />}
+      <div aria-busy={contentBusy}>
+        {bad ? <BadDay why={bad} onReset={date ? () => setDate(null) : null} />
+          : noDay ? <p role="status" className="glass p-6 text-sm text-muted-foreground">没拿到复盘日({noDay}),先不取数。选一个日期再看,或点右上角刷新重试。</p>
+          : tab === "today" ? <TodayTab day={day} panels={panels} />
+          : !viewProps ? <p role="status" className="glass p-6 text-sm text-muted-foreground">正在确定复盘日…</p>
+          : tab === "review" ? <ReviewTab key={day} {...viewProps} />
+          : tab === "weekreview" ? <WeeklyReviewTab key={day} {...viewProps} />
+          : tab === "weekly" ? <WeeklyTab key={day} {...viewProps} />
+          : tab === "history" ? <HistoryTab key={day} {...viewProps} />
+          : tab === "verify" ? <VerifyTab key={day} {...viewProps} />
+          : tab === "samples" ? <SamplesTab key={day} {...viewProps} />
+          : <StructureTab key={day} {...viewProps} />}
+      </div>
 
       <Disclaimer />
     </div>

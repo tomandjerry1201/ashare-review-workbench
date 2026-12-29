@@ -11,7 +11,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
+import { DuckDBInstance, type DuckDBConnection, type DuckDBValue } from "@duckdb/node-api";
 import { logSlowDuckQuery, recordDuckDbOpen, recordDuckDbQuery, slowQueryThresholdMs } from "../observability.ts";
 import { registerShutdownHook } from "../shutdown.ts";
 
@@ -25,7 +25,7 @@ const DEFAULT_MEMORY_LIMIT = "256MB";
 const DEFAULT_THREADS = 2;
 const MAINTENANCE_DEFAULT_TTL_MS = 2 * 60 * 60 * 1000;
 
-export type DuckParam = string | number | null;
+export type DuckParam = DuckDBValue;
 export type DuckRow = Record<string, unknown>;
 
 export type HistoryDbErrorCode = "locked" | "maintenance" | "unavailable" | "timeout" | "aborted" | "query";

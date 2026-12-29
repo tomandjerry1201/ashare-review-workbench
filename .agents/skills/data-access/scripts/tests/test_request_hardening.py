@@ -249,3 +249,21 @@ def test_polite_session_headers_stay_consistent_across_calls():
     h = seen[0][1]
     assert h["User-Agent"] == common.UA and h["Accept-Language"] == "zh-CN,zh;q=0.9,en;q=0.8"
     assert h["Accept"] == "application/json, text/event-stream, */*"
+
+
+def test_http_get_retries_override_does_not_change_default(monkeypatch):
+    """可选 retries:默认仍按 HTTP_MAX_RETRIES;传 0 表示本次不重试,传 1 最多重试 1 次。"""
+    def run(retries_kw, replies):
+        fake = FakeSession(list(replies))
+        monkeypatch.setattr(_http, "_session", lambda *a, **k: fake)
+        monkeypatch.setattr(_http, "_HTTP_THROTTLE", _http._HostThrottle(0, sleep=lambda s: None, rng=ZeroRng()))
+        monkeypatch.setattr(_http, "_HTTP_SLEEP", lambda s: None)
+        monkeypatch.setattr(_http, "HTTP_MAX_RETRIES", 2)
+        kw = {} if retries_kw is None else {"retries": retries_kw}
+        r = _http.http_get("https://example.invalid/x", **kw)
+        return r.status_code, len(fake.calls)
+
+    assert run(0, [FakeResp(503, b"busy"), FakeResp(200, b"{}")]) == (503, 1)
+    assert run(1, [FakeResp(503, b"busy"), FakeResp(503, b"busy"), FakeResp(200, b"{}")]) == (503, 2)
+    assert run(None, [FakeResp(503), FakeResp(503), FakeResp(200, b"{}")]) == (200, 3), "默认行为不变"
+    assert run(None, [FakeResp(503), FakeResp(503), FakeResp(503)]) == (503, 3)

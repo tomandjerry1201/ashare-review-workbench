@@ -77,6 +77,8 @@ def tags_of(reason: Any) -> list[str]:
 # ---------------------------------------------------------------- 涨停原因
 def _iwencai_reasons(d8: str) -> tuple[dict[str, str], str]:
     """问财按日期问「YYYY-MM-DD涨停的股票 涨停原因」。列名形如 涨停原因[YYYYMMDD]:没带日期或日期不对都当失败。"""
+    if S.local_context() is not None:
+        raise RuntimeError("本地历史库回填模式不访问问财")
     from sources.iwencai import iwencai_query
 
     query = f"{d8[:4]}-{d8[4:6]}-{d8[6:]}涨停的股票 涨停原因"
@@ -119,6 +121,8 @@ def _iwencai_reasons(d8: str) -> tuple[dict[str, str], str]:
 
 def _ths_reasons(d8: str) -> tuple[dict[str, str], str]:
     """同花顺涨停揭秘:翻页拿全,逐行核对首次封板时间属于这一天(请求参数不算日期证据)。不含北交所。"""
+    if S.local_context() is not None:
+        raise RuntimeError("本地历史库回填模式不访问同花顺")
     day = datetime.strptime(d8, "%Y%m%d").date()
     reasons: dict[str, str] = {}
     seen: set[str] = set()
@@ -172,6 +176,23 @@ def limit_reasons(date: str) -> tuple[dict[str, str], str]:
     d8 = S.compact(date)
     if d8 in _REASONS:
         return _REASONS[d8]
+    ctx = S.local_context()
+    if ctx is not None:
+        reasons_map = ctx.get("reasons") or {}
+        day_reasons = reasons_map.get(S.iso(d8)) if isinstance(reasons_map, dict) else None
+        if not isinstance(day_reasons, dict):
+            return {}, f"本地历史上下文未包含 {S.iso(d8)} 的涨停原因"
+        reasons: dict[str, str] = {}
+        for code, raw in day_reasons.items():
+            c = str(code or "").strip()[:6]
+            cleaned = clean_reason(raw)
+            if re.fullmatch(r"\d{6}", c) and cleaned:
+                reasons[c] = cleaned
+        note = (f"来源：本地历史库 zt_pool.涨停原因 {S.iso(d8)}（历史回填，非实时问财/同花顺）；"
+                f"原因覆盖 {len(reasons)} 只；源站归因非公司确认。")
+        if reasons:
+            _REASONS[d8] = (reasons, note)
+        return reasons, note
     errs: list[str] = []
     if os.environ.get("IWENCAI_API_KEY"):
         try:

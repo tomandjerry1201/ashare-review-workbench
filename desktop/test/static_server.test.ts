@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 import { createUiServer } from "../static-server.ts";
 import { saveUserAuth, sessionCookiePair } from "../../orchestrator/src/user_auth.ts";
@@ -282,4 +283,75 @@ test("生产静态服务的登录限速：受信代理取 XFF 最右真实 IP、
     assert.equal(await loginPost(origin2, "wrong", `198.51.100.${i + 1}`), 401, `直连第 ${i + 1} 次失败`);
   }
   assert.equal(await loginPost(origin2, "direct-pass-123", "198.51.100.250"), 429, "直连伪造 XFF 不能绕过 socket 地址限速");
+});
+
+test("生产静态服务代理:普通 JSON 按 Accept-Encoding gzip;SSE 不压缩不缓冲;已压缩响应不二次压缩", async (t) => {
+  const distDir = makeDist();
+  const big = JSON.stringify({ ok: true, data: "页".repeat(3000), rows: [1, 2, 3] });
+  const bigBuf = Buffer.from(big, "utf8");
+  const preGz = zlib.gzipSync(Buffer.from(JSON.stringify({ pre: true, data: "x".repeat(2000) }), "utf8"));
+  let upstreamEndedAt = 0;
+  const api = http.createServer((req, res) => {
+    if (req.url === "/sse") {
+      res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store" });
+      res.write("data: one\n\n");
+      setTimeout(() => { upstreamEndedAt = Date.now(); res.end("data: two\n\n"); }, 80);
+      return;
+    }
+    if (req.url === "/precompressed") {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Encoding": "gzip", "Content-Length": preGz.length, "Vary": "Accept-Encoding" });
+      res.end(preGz);
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Length": bigBuf.length, "Cache-Control": "no-store" });
+    res.end(bigBuf);
+  });
+  const apiPort = await listen(api);
+  const ui = createUiServer({
+    repoRoot: REPO,
+    distDir,
+    env: { VRA_BASE_PATH: "/a/", VRA_API_TOKEN: "synthetic-static-gzip-token", VRA_UI_PORT: "5999", VRA_API_PORT: String(apiPort) },
+    uiPort: 5999,
+    apiPort,
+  });
+  const uiPort = await listen(ui);
+  t.after(async () => {
+    await close(ui);
+    await close(api);
+    fs.rmSync(distDir, { recursive: true, force: true });
+  });
+  const request = (pathname: string, headers: Record<string, string> = {}) => new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer; firstAt: number; endAt: number }>((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port: uiPort, path: pathname, method: "GET", headers }, (res) => {
+      const chunks: Buffer[] = [];
+      let firstAt = 0;
+      res.on("data", (c: Buffer) => { if (!firstAt) firstAt = Date.now(); chunks.push(c); });
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks), firstAt, endAt: Date.now() }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+
+  const gz = await request("/a/api/big", { "Accept-Encoding": "gzip, deflate" });
+  assert.equal(gz.status, 200);
+  assert.equal(gz.headers["content-encoding"], "gzip");
+  assert.match(String(gz.headers["vary"] ?? ""), /Accept-Encoding/i);
+  assert.equal(Number(gz.headers["content-length"]), gz.body.length);
+  assert.ok(gz.body.length < bigBuf.length / 2, "中文 JSON 压缩比明显");
+  assert.deepEqual(JSON.parse(zlib.gunzipSync(gz.body).toString("utf8")), JSON.parse(big), "解压后内容一致");
+
+  const plain = await request("/a/api/big");
+  assert.equal(plain.headers["content-encoding"], undefined, "缺 Accept-Encoding 不压缩");
+  assert.equal(Number(plain.headers["content-length"]), bigBuf.length);
+  assert.equal(plain.body.toString("utf8"), big);
+
+  const pre = await request("/a/api/precompressed", { "Accept-Encoding": "gzip" });
+  assert.equal(pre.headers["content-encoding"], "gzip");
+  assert.deepEqual(JSON.parse(zlib.gunzipSync(pre.body).toString("utf8")).pre, true, "已压缩响应原样透传,不二次压缩");
+
+  const sse = await request("/a/api/sse", { "Accept-Encoding": "gzip" });
+  assert.match(String(sse.headers["content-type"] ?? ""), /text\/event-stream/);
+  assert.equal(sse.headers["content-encoding"], undefined, "SSE 不压缩");
+  assert.equal(sse.headers["content-length"], undefined, "SSE 不写死 Content-Length");
+  assert.equal(sse.body.toString("utf8"), "data: one\n\ndata: two\n\n");
+  assert.ok(sse.firstAt < upstreamEndedAt, "SSE 首块在上游结束前送达,代理没有整段缓冲");
 });

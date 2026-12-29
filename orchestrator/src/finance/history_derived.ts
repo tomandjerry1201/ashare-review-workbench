@@ -9,6 +9,7 @@
  * 不抛致命错误,不把缺失填成 0。
  * ⛔ 历史行情数据只用于本地复盘与交易日志环境;不进入模型提示词 / MCP 未授权出口。
  */
+import { listValue } from "@duckdb/node-api";
 import { parsePool, type ZtStock } from "./review_tiers.ts";
 import {
   HISTORY_ARCHIVE_SOURCE,
@@ -28,6 +29,7 @@ import {
 } from "./history_store.ts";
 import {
   HistoryDbError,
+  duckDbGeneration,
   duckHasTable,
   duckQuery,
   duckQueryOne,
@@ -151,7 +153,16 @@ export async function readHistoryDaily(
     source: HISTORY_ARCHIVE_SOURCE,
   };
   if (!iso) return { ...base, reason: "日期要写成 YYYY-MM-DD 或 YYYYMMDD" };
-  if (isDuckDbHistoryEnabled()) return readHistoryDailyDuck(iso, base, opts);
+  if (isDuckDbHistoryEnabled()) {
+    const useMemo = !opts.signal?.aborted;
+    if (useMemo) {
+      const hit = memoLookup(dailyResultCache, iso);
+      if (hit) return cloneValue(hit);
+    }
+    const res = await readHistoryDailyDuck(iso, base, opts);
+    if (useMemo && (res.available || !res.error_code)) memoStore(dailyResultCache, iso, cloneValue(res));
+    return res;
+  }
   const opened = openHistoryDerivedDb(dataRoot);
   if (!opened.ok) return { ...base, reason: `历史派生库不可用: ${opened.reason}` };
   const db = opened.db;
@@ -356,9 +367,157 @@ export interface DailySnapshot {
   prices: Map<string, { close: number | null; adjFactor: number | null }>;
 }
 
+/**
+ * 进程内结果缓存:历史数据在同一个 DuckDB 代次内不可变,跨端点 / 跨请求复用。
+ * 代次变化(重开连接 / 库文件 mtime 或 size 变化)时整表清空,避免读到旧数据。
+ */
+let dailySnapCache: { gen: string; map: Map<string, DailySnapshot> } = { gen: "", map: new Map() };
+let poolRawCache: { gen: string; map: Map<string, { exists: boolean; covered: boolean; minDate: string | null; maxDate: string | null; allRows: DuckPoolRow[] }> } = {
+  gen: "",
+  map: new Map(),
+};
+let poolRangeCache: { gen: string; map: Map<string, { minDate: string | null; maxDate: string | null }> } = { gen: "", map: new Map() };
+let industryCache: { gen: string; map: Map<string, Map<string, string>> } = { gen: "", map: new Map() };
+
+// 按日期/代码的轻量行情快照缓存(避免每次读全市场 5000 行)
+interface CodeSnapEntry {
+  loaded: Set<string>;
+  prices: Map<string, { close: number | null; adjFactor: number | null }>;
+  stMap: Map<string, boolean | null>;
+}
+let codeSnapCache: { gen: string; map: Map<string, CodeSnapEntry> } = { gen: "", map: new Map() };
+
+interface CalendarInfo {
+  dates: string[];
+  set: Set<string>;
+  minDate: string | null;
+  maxDate: string | null;
+  builtAt: string | null;
+}
+let calendarState: { gen: string; loaded: boolean; info: CalendarInfo | null } = { gen: "", loaded: false, info: null };
+
+// 预计算表(app_daily_readings / app_settled_pool)行缓存;表不存在或结构不兼容时自动回退现算
+interface PreDailyRow {
+  date: string;
+  prev_date: string | null;
+  limit_up: number | null;
+  highest_board: number | null;
+  broken_rate: number | null;
+  money_effect_median: number | null;
+  loss_deep5_count: number | null;
+  money_effect_sample: number | null;
+  promotion_base: number | null;
+  promotion_promoted: number | null;
+  promotion_1to2: number | null;
+  zt_source: string | null;
+  zb_source: string | null;
+  source_date: string | null;
+  computed_at: string | null;
+  status: string | null;
+  note: string | null;
+}
+interface PreSettledRow {
+  date: string;
+  prev_date: string | null;
+  code: string;
+  name: string;
+  ret: number | null;
+  prev_boards: number | null;
+  seal_time: string | null;
+  sector: string | null;
+  limit_up: unknown;
+}
+let preDailyCache: { gen: string; map: Map<string, PreDailyRow | null> } = { gen: "", map: new Map() };
+let preSettledCache: { gen: string; map: Map<string, PreSettledRow[]> } = { gen: "", map: new Map() };
+let preDailyDisabled: { gen: string; disabled: boolean } = { gen: "", disabled: false };
+let preSettledDisabled: { gen: string; disabled: boolean } = { gen: "", disabled: false };
+
+// 结果 memo(仅 DuckDB 路径;旧 SQLite 路径保持不变)
+let computedDayCache: { gen: string; map: Map<string, DuckDayComputed> } = { gen: "", map: new Map() };
+let dailyResultCache: { gen: string; map: Map<string, HistoryDailyResult> } = { gen: "", map: new Map() };
+let settledResultCache: { gen: string; map: Map<string, HistorySettledResult> } = { gen: "", map: new Map() };
+let poolsResultCache: { gen: string; map: Map<string, HistoryPoolsResult> } = { gen: "", map: new Map() };
+let poolDocResultCache: { gen: string; map: Map<string, HistoryPoolDoc> } = { gen: "", map: new Map() };
+let rawPoolDocCache: { gen: string; map: Map<string, RawPoolLoad> } = { gen: "", map: new Map() };
+
+function cacheGen(): string {
+  return duckDbGeneration();
+}
+
+function cloneValue<T>(v: T): T {
+  try {
+    return structuredClone(v);
+  } catch {
+    return v;
+  }
+}
+
+function memoLookup<T>(cache: { gen: string; map: Map<string, T> }, key: string): T | undefined {
+  const gen = cacheGen();
+  if (cache.gen !== gen) {
+    cache.gen = gen;
+    cache.map = new Map();
+  }
+  return cache.map.get(key);
+}
+
+function memoStore<T>(cache: { gen: string; map: Map<string, T> }, key: string, value: T): void {
+  const gen = cacheGen();
+  if (cache.gen !== gen) {
+    cache.gen = gen;
+    cache.map = new Map();
+  }
+  cache.map.set(key, value);
+}
+
+/** 清空历史派生层全部进程内缓存(测试/环境切换用)。 */
+export function clearHistoryDerivedCaches(): void {
+  dailySnapCache = { gen: "", map: new Map() };
+  poolRawCache = { gen: "", map: new Map() };
+  poolRangeCache = { gen: "", map: new Map() };
+  industryCache = { gen: "", map: new Map() };
+  codeSnapCache = { gen: "", map: new Map() };
+  calendarState = { gen: "", loaded: false, info: null };
+  preDailyCache = { gen: "", map: new Map() };
+  preSettledCache = { gen: "", map: new Map() };
+  preDailyDisabled = { gen: "", disabled: false };
+  preSettledDisabled = { gen: "", disabled: false };
+  computedDayCache = { gen: "", map: new Map() };
+  dailyResultCache = { gen: "", map: new Map() };
+  settledResultCache = { gen: "", map: new Map() };
+  poolsResultCache = { gen: "", map: new Map() };
+  poolDocResultCache = { gen: "", map: new Map() };
+  rawPoolDocCache = { gen: "", map: new Map() };
+}
+
+function cacheLookup<T>(cache: { gen: string; map: Map<string, T> }, key: string): T | undefined {
+  const gen = cacheGen();
+  if (cache.gen !== gen) {
+    cache.gen = gen;
+    cache.map = new Map();
+  }
+  return cache.map.get(key);
+}
+
+function cacheStore<T>(cache: { gen: string; map: Map<string, T> }, key: string, value: T): void {
+  // 首次查询会打开连接并推进 openGeneration:按查询后的代次写入缓存,避免首轮立刻失效
+  const gen = cacheGen();
+  if (cache.gen !== gen) {
+    cache.gen = gen;
+    cache.map = new Map();
+  }
+  cache.map.set(key, value);
+}
+
 export async function loadDailySnapshot(iso: string, opts: DuckQueryOptions = {}): Promise<DailySnapshot> {
+  if (opts.signal?.aborted) throw new HistoryDbError("aborted", "历史数据库查询已取消");
+  const cached = cacheLookup(dailySnapCache, iso);
+  if (cached) return cached;
   const snap: DailySnapshot = { available: false, stMap: new Map(), prices: new Map() };
-  if (!(await duckHasTable("daily", opts))) return snap;
+  if (!(await duckHasTable("daily", opts))) {
+    cacheStore(dailySnapCache, iso, snap);
+    return snap;
+  }
   const rows = await duckQuery(
     "SELECT code, is_st, close, adj_factor FROM daily WHERE trade_date = CAST(? AS DATE)",
     [iso],
@@ -371,10 +530,112 @@ export async function loadDailySnapshot(iso: string, opts: DuckQueryOptions = {}
     snap.stMap.set(code, dbBoolValue(r.is_st));
     snap.prices.set(code, { close: finiteNumber(r.close), adjFactor: finiteNumber(r.adj_factor) });
   }
+  cacheStore(dailySnapCache, iso, snap);
   return snap;
 }
 
-function poolRowIsSt(
+// ---------------------------------------------------------------- 交易日历 / 轻量行情快照
+/** 交易日历 + build_info.built_at 一次性加载并按代次缓存。缺失/为空返回 null。 */
+async function loadCalendarInfo(opts: DuckQueryOptions = {}): Promise<CalendarInfo | null> {
+  const gen0 = cacheGen();
+  if (calendarState.gen !== gen0) calendarState = { gen: gen0, loaded: false, info: null };
+  if (calendarState.loaded) return calendarState.info;
+  if (!(await duckHasTable("trading_calendar", opts))) {
+    calendarState = { gen: cacheGen(), loaded: true, info: null };
+    return null;
+  }
+  const rows = await duckQuery(
+    "SELECT strftime(trade_date, '%Y-%m-%d') AS d FROM trading_calendar ORDER BY trade_date",
+    [],
+    opts,
+  );
+  const dates = rows
+    .map((r) => normalizeHistoryDate(textOrNull(r.d)))
+    .filter((x): x is string => x !== null);
+  if (!dates.length) {
+    calendarState = { gen: cacheGen(), loaded: true, info: null };
+    return null;
+  }
+  let builtAt: string | null = null;
+  if (await duckHasTable("build_info", opts)) {
+    try {
+      const b = await duckQueryOne("SELECT value FROM build_info WHERE key = 'built_at' LIMIT 1", [], opts);
+      builtAt = textOrNull(b?.value);
+    } catch {
+      builtAt = null;
+    }
+  }
+  const info: CalendarInfo = {
+    dates,
+    set: new Set(dates),
+    minDate: dates[0]!,
+    maxDate: dates[dates.length - 1]!,
+    builtAt,
+  };
+  calendarState = { gen: cacheGen(), loaded: true, info };
+  return info;
+}
+
+function calendarPrevDate(info: CalendarInfo, iso: string): string | null {
+  const idx = info.dates.indexOf(iso);
+  if (idx <= 0) return null;
+  return info.dates[idx - 1] ?? null;
+}
+
+function ensureCodeSnap(iso: string): CodeSnapEntry {
+  const gen = cacheGen();
+  if (codeSnapCache.gen !== gen) codeSnapCache = { gen, map: new Map() };
+  let entry = codeSnapCache.map.get(iso);
+  if (!entry) {
+    entry = { loaded: new Set(), prices: new Map(), stMap: new Map() };
+    codeSnapCache.map.set(iso, entry);
+  }
+  return entry;
+}
+
+function snapshotOfCodes(entry: CodeSnapEntry): DailySnapshot {
+  return {
+    available: entry.stMap.size > 0,
+    stMap: entry.stMap,
+    prices: entry.prices,
+  };
+}
+
+/** 按日期 + 指定代码读取 daily 的 close/adj_factor/is_st(不拉全市场);同日期增量缓存。 */
+async function loadCodeSnapshot(iso: string, codes: string[], opts: DuckQueryOptions = {}): Promise<DailySnapshot> {
+  const uniq = [...new Set(codes.map((c) => asCode6(c)).filter(Boolean))];
+  const entry = ensureCodeSnap(iso);
+  const missing = uniq.filter((c) => !entry.loaded.has(c));
+  if (!missing.length) return snapshotOfCodes(entry);
+  if (!(await duckHasTable("daily", opts))) {
+    for (const c of missing) entry.loaded.add(c);
+    return snapshotOfCodes(entry);
+  }
+  const rows: DuckRow[] = [];
+  for (let i = 0; i < missing.length; i += 400) {
+    const chunk = missing.slice(i, i + 400);
+    const ph = chunk.map(() => "?").join(",");
+    const part = await duckQuery(
+      `SELECT code, is_st, close, adj_factor FROM daily
+        WHERE trade_date = CAST(? AS DATE) AND code IN (${ph})`,
+      [iso, ...chunk],
+      opts,
+    );
+    rows.push(...part);
+  }
+  // 首次查询可能刚刚打开连接并推进代次:按查询后的代次取缓存条目
+  const entryNow = ensureCodeSnap(iso);
+  for (const r of rows) {
+    const code = asCode6(r.code);
+    if (!code) continue;
+    entryNow.stMap.set(code, dbBoolValue(r.is_st));
+    entryNow.prices.set(code, { close: finiteNumber(r.close), adjFactor: finiteNumber(r.adj_factor) });
+  }
+  for (const c of missing) entryNow.loaded.add(c);
+  return snapshotOfCodes(entryNow);
+}
+
+export function poolRowIsSt(
   code: string,
   name: string,
   reason: string,
@@ -400,6 +661,9 @@ export async function loadIndustryMap(
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const uniq = [...new Set(codes.filter(Boolean))];
+  const cacheKey = `${dateIso}|${[...uniq].sort().join(",")}`;
+  const cached = cacheLookup(industryCache, cacheKey);
+  if (cached) return new Map(cached);
   if (!uniq.length || !(await duckHasTable("stock_industry", opts))) return out;
   try {
     const placeholders = uniq.map(() => "?").join(",");
@@ -423,7 +687,8 @@ export async function loadIndustryMap(
   } catch {
     /* 行业表结构异常时按未分类处理,不影响池子读取 */
   }
-  return out;
+  cacheStore(industryCache, cacheKey, out);
+  return new Map(out);
 }
 
 export interface DuckPoolRow {
@@ -455,12 +720,150 @@ export interface DuckPoolData {
   excludedSt: number;
 }
 
-export async function loadDuckPool(
-  table: "zt_pool" | "zb_pool" | "dt_pool" | "yzt_pool",
-  iso: string,
-  snap: DailySnapshot,
+export type DuckPoolTable = "zt_pool" | "zb_pool" | "dt_pool" | "yzt_pool";
+
+/** 池表覆盖日期范围(MIN/MAX(date));按代次缓存,避免每个请求重复 MIN/MAX 查询。 */
+export async function loadDuckPoolCoverage(
+  table: DuckPoolTable,
   opts: DuckQueryOptions = {},
-): Promise<DuckPoolData> {
+): Promise<{ minDate: string | null; maxDate: string | null }> {
+  const cached = cacheLookup(poolRangeCache, table);
+  if (cached) return cached;
+  if (!(await duckHasTable(table, opts))) {
+    const empty = { minDate: null, maxDate: null };
+    cacheStore(poolRangeCache, table, empty);
+    return empty;
+  }
+  const range = await duckQueryOne(`SELECT MIN(date) AS mi, MAX(date) AS ma FROM ${table}`, [], opts);
+  const value = {
+    minDate: normalizeHistoryDate(textOrNull(range?.mi)),
+    maxDate: normalizeHistoryDate(textOrNull(range?.ma)),
+  };
+  cacheStore(poolRangeCache, table, value);
+  return value;
+}
+
+/** 把池表原始行映射成统一行形状(单位 / 字段名与旧 SQLite / 东财口径一致)。 */
+export function mapDuckPoolRow(table: DuckPoolTable, r: DuckRow): DuckPoolRow {
+  const common = {
+    code: asCode6(r["代码"]),
+    name: String(r["名称"] ?? ""),
+    broken: intOrNull(r["涨停打开次数"]),
+    seal: textOrNull(r["首次涨停时间"]) ?? "",
+    lastSeal: textOrNull(r["最近涨停时间"]) ?? "",
+    price: finiteNumber(r["最新价"] ?? r["收盘价"]),
+    pct: finiteNumber(r["涨跌幅"] ?? r["当日涨跌幅"]),
+    sealFund: finiteNumber(r["封单金额"]),
+    amountWan: finiteNumber(r["涨停成交额_万"]),
+    ztStat: String(r["几天几板"] ?? "").trim(),
+    turnover: finiteNumber(r["换手率"]),
+    floatCap: finiteNumber(r["流通市值"]),
+  };
+  if (table === "zt_pool") {
+    return {
+      ...common,
+      boards: intOrNull(r["连续涨停天数"]),
+      reason: String(r["涨停原因"] ?? ""),
+      industry: "",
+      dtFlag: undefined,
+    };
+  }
+  if (table === "zb_pool") {
+    return {
+      ...common,
+      boards: null,
+      reason: "",
+      industry: "",
+      dtFlag: undefined,
+    };
+  }
+  if (table === "dt_pool") {
+    return {
+      ...common,
+      boards: intOrNull(r["连续跌停天数"]),
+      broken: intOrNull(r["跌停打开次数"]),
+      seal: textOrNull(r["首次跌停时间"]) ?? "",
+      lastSeal: textOrNull(r["最近跌停时间"]) ?? "",
+      reason: "",
+      industry: String(r["所属行业"] ?? "").trim(),
+      dtFlag: r["是否ST"],
+    };
+  }
+  return {
+    ...common,
+    boards: intOrNull(r["连续涨停天数"]),
+    reason: String(r["涨停原因"] ?? ""),
+    industry: "",
+    dtFlag: undefined,
+  };
+}
+
+function poolSelectBody(table: DuckPoolTable): string {
+  if (table === "zt_pool") {
+    return `SELECT 代码, 名称, 连续涨停天数, 首次涨停时间, 最近涨停时间, 涨停打开次数, 涨停原因,
+                   最新价, 当日涨跌幅, 封单金额, 涨停成交额_万, 几天几板
+            FROM zt_pool`;
+  }
+  if (table === "zb_pool") {
+    return `SELECT 代码, 名称, 首次涨停时间, 最近涨停时间, 涨停打开次数, 原因揭秘,
+                   最新价, 涨跌幅, 涨停成交额_万
+            FROM zb_pool`;
+  }
+  if (table === "dt_pool") {
+    return `SELECT 代码, 名称, 是否ST, 所属行业, 连续跌停天数, 首次跌停时间, 最近跌停时间, 跌停打开次数,
+                   收盘价, 涨跌幅, 封单金额, 成交额, 换手率, 流通市值
+            FROM dt_pool`;
+  }
+  return `SELECT 代码, 名称, 首次涨停时间, 涨停打开次数, 昨日连板数 AS 连续涨停天数, 昨日涨停原因 AS 涨停原因
+          FROM yzt_pool`;
+}
+
+function poolQueryFor(table: DuckPoolTable): string {
+  return `${poolSelectBody(table)} WHERE date = ? ORDER BY 代码`;
+}
+
+function poolRangeQueryFor(table: DuckPoolTable): string {
+  const body = poolSelectBody(table);
+  return `${body.replace(/^SELECT /, "SELECT date, ")} WHERE date BETWEEN ? AND ? ORDER BY date, 代码`;
+}
+
+interface RawPoolEntry {
+  exists: boolean;
+  covered: boolean;
+  minDate: string | null;
+  maxDate: string | null;
+  allRows: DuckPoolRow[];
+}
+
+/** 只加载池子原始行(不做 ST 过滤),按 (table, date, generation) 缓存。 */
+async function ensurePoolRaw(table: DuckPoolTable, iso: string, opts: DuckQueryOptions = {}): Promise<RawPoolEntry> {
+  if (!(await duckHasTable(table, opts))) {
+    return { exists: false, covered: false, minDate: null, maxDate: null, allRows: [] };
+  }
+  const cacheKey = `${table}|${iso}`;
+  const hit = cacheLookup(poolRawCache, cacheKey);
+  if (hit) return hit;
+  const { minDate, maxDate } = await loadDuckPoolCoverage(table, opts);
+  const covered = Boolean(minDate && maxDate && iso >= minDate && iso <= maxDate);
+  let entry: RawPoolEntry;
+  if (!covered) {
+    entry = { exists: true, covered: false, minDate, maxDate, allRows: [] };
+  } else {
+    const raw = compactHistoryDate(iso);
+    const rows = await duckQuery(poolQueryFor(table), [raw], opts);
+    entry = {
+      exists: true,
+      covered: true,
+      minDate,
+      maxDate,
+      allRows: rows.map((r) => mapDuckPoolRow(table, r)),
+    };
+  }
+  cacheStore(poolRawCache, cacheKey, entry);
+  return entry;
+}
+
+function filterRawPool(table: DuckPoolTable, raw: RawPoolEntry, snap: DailySnapshot): DuckPoolData {
   const empty: DuckPoolData = {
     exists: false,
     covered: false,
@@ -470,111 +873,44 @@ export async function loadDuckPool(
     rows: [],
     excludedSt: 0,
   };
-  if (!(await duckHasTable(table, opts))) return empty;
-  const range = await duckQueryOne(`SELECT MIN(date) AS mi, MAX(date) AS ma FROM ${table}`, [], opts);
-  const minDate = normalizeHistoryDate(textOrNull(range?.mi));
-  const maxDate = normalizeHistoryDate(textOrNull(range?.ma));
-  const covered = Boolean(minDate && maxDate && iso >= minDate && iso <= maxDate);
-  if (!covered) return { ...empty, exists: true, minDate, maxDate };
-  const raw = compactHistoryDate(iso);
-  let rows: DuckRow[];
-  if (table === "zt_pool") {
-    rows = await duckQuery(
-      `SELECT 代码, 名称, 连续涨停天数, 首次涨停时间, 最近涨停时间, 涨停打开次数, 涨停原因,
-              最新价, 当日涨跌幅, 封单金额, 涨停成交额_万, 几天几板
-         FROM zt_pool WHERE date = ? ORDER BY 代码`,
-      [raw],
-      opts,
-    );
-  } else if (table === "zb_pool") {
-    rows = await duckQuery(
-      `SELECT 代码, 名称, 首次涨停时间, 最近涨停时间, 涨停打开次数, 原因揭秘,
-              最新价, 涨跌幅, 涨停成交额_万
-         FROM zb_pool WHERE date = ? ORDER BY 代码`,
-      [raw],
-      opts,
-    );
-  } else if (table === "dt_pool") {
-    rows = await duckQuery(
-      `SELECT 代码, 名称, 是否ST, 所属行业, 连续跌停天数, 首次跌停时间, 最近跌停时间, 跌停打开次数,
-              收盘价, 涨跌幅, 封单金额, 成交额, 换手率, 流通市值
-         FROM dt_pool WHERE date = ? ORDER BY 代码`,
-      [raw],
-      opts,
-    );
-  } else {
-    rows = await duckQuery(
-      `SELECT 代码, 名称, 首次涨停时间, 涨停打开次数, 昨日连板数 AS 连续涨停天数, 昨日涨停原因 AS 涨停原因
-         FROM yzt_pool WHERE date = ? ORDER BY 代码`,
-      [raw],
-      opts,
-    );
+  if (!raw.exists) return empty;
+  if (!raw.covered) {
+    return { ...empty, exists: true, minDate: raw.minDate, maxDate: raw.maxDate };
   }
-  const allRows: DuckPoolRow[] = rows.map((r) => {
-    const common = {
-      code: asCode6(r["代码"]),
-      name: String(r["名称"] ?? ""),
-      broken: intOrNull(r["涨停打开次数"]),
-      seal: textOrNull(r["首次涨停时间"]) ?? "",
-      lastSeal: textOrNull(r["最近涨停时间"]) ?? "",
-      price: finiteNumber(r["最新价"] ?? r["收盘价"]),
-      pct: finiteNumber(r["涨跌幅"] ?? r["当日涨跌幅"]),
-      sealFund: finiteNumber(r["封单金额"]),
-      amountWan: finiteNumber(r["涨停成交额_万"]),
-      ztStat: String(r["几天几板"] ?? "").trim(),
-      turnover: finiteNumber(r["换手率"]),
-      floatCap: finiteNumber(r["流通市值"]),
-    };
-    if (table === "zt_pool") {
-      return {
-        ...common,
-        boards: intOrNull(r["连续涨停天数"]),
-        reason: String(r["涨停原因"] ?? ""),
-        industry: "",
-        dtFlag: undefined,
-      };
-    }
-    if (table === "zb_pool") {
-      return {
-        ...common,
-        boards: null,
-        reason: "",
-        industry: "",
-        dtFlag: undefined,
-      };
-    }
-    if (table === "dt_pool") {
-      return {
-        ...common,
-        boards: intOrNull(r["连续跌停天数"]),
-        broken: intOrNull(r["跌停打开次数"]),
-        seal: textOrNull(r["首次跌停时间"]) ?? "",
-        lastSeal: textOrNull(r["最近跌停时间"]) ?? "",
-        reason: "",
-        industry: String(r["所属行业"] ?? "").trim(),
-        dtFlag: r["是否ST"],
-      };
-    }
-    return {
-      ...common,
-      boards: intOrNull(r["连续涨停天数"]),
-      reason: String(r["涨停原因"] ?? ""),
-      industry: "",
-      dtFlag: undefined,
-    };
-  });
-  const filtered = allRows.filter(
+  const filtered = raw.allRows.filter(
     (r) => !poolRowIsSt(r.code, r.name, table === "dt_pool" ? "" : r.reason, snap, r.dtFlag),
   );
   return {
     exists: true,
     covered: true,
-    minDate,
-    maxDate,
-    allRows,
+    minDate: raw.minDate,
+    maxDate: raw.maxDate,
+    allRows: raw.allRows,
     rows: filtered,
-    excludedSt: allRows.length - filtered.length,
+    excludedSt: raw.allRows.length - filtered.length,
   };
+}
+
+export async function loadDuckPool(
+  table: DuckPoolTable,
+  iso: string,
+  snap: DailySnapshot,
+  opts: DuckQueryOptions = {},
+): Promise<DuckPoolData> {
+  const raw = await ensurePoolRaw(table, iso, opts);
+  return filterRawPool(table, raw, snap);
+}
+
+/** 按日期读取某张池(自动加载该日池内代码的 ST/行情,不需要调用方先传全市场快照)。 */
+export async function loadHistoryPoolForDate(
+  table: DuckPoolTable,
+  iso: string,
+  opts: DuckQueryOptions = {},
+): Promise<DuckPoolData> {
+  const raw = await ensurePoolRaw(table, iso, opts);
+  if (!raw.exists || !raw.covered) return filterRawPool(table, raw, { available: false, stMap: new Map(), prices: new Map() });
+  const snap = await loadCodeSnapshot(iso, raw.allRows.map((r) => r.code), opts);
+  return filterRawPool(table, raw, snap);
 }
 
 function duckErrText(prefix: string, e: unknown): string {
@@ -594,28 +930,34 @@ async function loadRawPoolDocDuck(dateIso: string, opts: DuckQueryOptions = {}):
     };
   }
   try {
-    const snap = await loadDailySnapshot(dateIso, opts);
-    const zt = await loadDuckPool("zt_pool", dateIso, snap, opts);
-    if (!zt.exists) {
+    const rawZt = await ensurePoolRaw("zt_pool", dateIso, opts);
+    if (!rawZt.exists) {
       const note = "历史数据库缺少表 zt_pool";
       return { ...base, note, reason: note, errorCode: "unavailable" };
     }
-    if (!zt.covered) {
-      const note = `历史涨停池未收录 ${dateIso}(非交易日或历史库三池覆盖 ${zt.minDate ?? "?"}~${zt.maxDate ?? "?"})`;
+    if (!rawZt.covered) {
+      const note = `历史涨停池未收录 ${dateIso}(非交易日或历史库三池覆盖 ${rawZt.minDate ?? "?"}~${rawZt.maxDate ?? "?"})`;
       return { ...base, note, reason: "该日无历史涨停池记录" };
     }
-    if (!zt.allRows.length) {
+    if (!rawZt.allRows.length) {
       return {
         ...base,
         note: `历史涨停池未收录 ${dateIso}(当日无涨停记录)`,
         reason: "该日无历史涨停池记录",
       };
     }
+    const rawZb = await ensurePoolRaw("zb_pool", dateIso, opts);
+    const poolCodes = [
+      ...rawZt.allRows.map((r) => r.code),
+      ...(rawZb.exists && rawZb.covered ? rawZb.allRows.map((r) => r.code) : []),
+    ];
+    const snap = await loadCodeSnapshot(dateIso, poolCodes, opts);
+    const zt = filterRawPool("zt_pool", rawZt, snap);
     if (!zt.rows.length) {
       const note = `历史涨停池 ${dateIso} 均为 ST(默认已排除 ${zt.excludedSt} 只)`;
       return { ...base, note, reason: "该日涨停池均为 ST(默认已排除)" };
     }
-    const zb = await loadDuckPool("zb_pool", dateIso, snap, opts);
+    const zb = filterRawPool("zb_pool", rawZb, snap);
     const industry = await loadIndustryMap(
       [...zt.rows.map((r) => r.code), ...zb.rows.map((r) => r.code)],
       dateIso,
@@ -699,18 +1041,191 @@ function medianNumeric(vals: number[]): number {
   return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
 }
 
-function normalizeSealHms(v: string): string {
+export function normalizeSealHms(v: string): string {
   const n = sealToHmmssInt(v);
   if (n === null) return "";
   const s = String(n).padStart(6, "0");
   return `${s.slice(0, 2)}:${s.slice(2, 4)}:${s.slice(4)}`;
 }
 
-function boardsNorm(v: number | null): number {
+export function boardsNorm(v: number | null): number {
   return v !== null && v >= 1 ? v : 1;
 }
 
-async function computeDuckDay(iso: string, opts: DuckQueryOptions = {}): Promise<DuckDayComputed> {
+export interface PrevMemberRet {
+  ret: number | null;
+  source: "qfq" | "raw" | null;
+  rawFallback: boolean;
+  missingQuote: boolean;
+}
+
+/** 前一日涨停股在当日的涨跌幅(口径与 computeDuckDay / readHistorySettled 一致:复权因子折算,缺复权回退不复权,缺行情 null)。 */
+export function prevMemberRet(
+  curClose: number | null,
+  curAdj: number | null,
+  prevClose: number | null,
+  prevAdj: number | null,
+): PrevMemberRet {
+  if (
+    curClose !== null && prevClose !== null && curClose > 0 && prevClose > 0 &&
+    curAdj !== null && prevAdj !== null && curAdj > 0 && prevAdj > 0
+  ) {
+    return { ret: ((curClose * curAdj) / (prevClose * prevAdj) - 1) * 100, source: "qfq", rawFallback: false, missingQuote: false };
+  }
+  if (curClose !== null && prevClose !== null && curClose > 0 && prevClose > 0) {
+    return { ret: (curClose / prevClose - 1) * 100, source: "raw", rawFallback: true, missingQuote: false };
+  }
+  return { ret: null, source: null, rawFallback: false, missingQuote: true };
+}
+
+export interface DuckDayInput {
+  iso: string;
+  prevDate: string | null;
+  sourceDate: string | null;
+  computedAt: string;
+  zt: { exists: boolean; covered: boolean; minDate: string | null; allRows: DuckPoolRow[]; rows: DuckPoolRow[]; excludedSt: number };
+  zb: { exists: boolean; covered: boolean; minDate: string | null; allRows: DuckPoolRow[]; rows: DuckPoolRow[]; excludedSt: number };
+  prevZt: { covered: boolean; minDate: string | null; rows: DuckPoolRow[] } | null;
+  snapPrices: Map<string, { close: number | null; adjFactor: number | null }>;
+  prevSnapPrices: Map<string, { close: number | null; adjFactor: number | null }>;
+  industry: Map<string, string>;
+}
+
+/** 纯计算:给定当日/前日池与行情,产出六项读数(运行时 computeDuckDay 与离线预计算脚本共用同一套口径)。 */
+export function computeDuckDayCore(input: DuckDayInput): DuckDayComputed {
+  const {
+    iso,
+    prevDate,
+    sourceDate,
+    computedAt,
+    zt,
+    zb,
+    prevZt,
+    snapPrices,
+    prevSnapPrices,
+    industry,
+  } = input;
+  const notes: string[] = [];
+
+  let limitUp: number | null = null;
+  let highestBoard: number | null = null;
+  let ztSource: string | null = null;
+  if (!zt.exists) {
+    notes.push("历史库缺少表 zt_pool");
+  } else if (!zt.covered) {
+    notes.push(`涨停池未覆盖 ${iso}(历史库三池自 ${zt.minDate ?? "?"} 起)`);
+  } else {
+    ztSource = "通达信";
+    limitUp = zt.rows.length;
+    highestBoard = zt.rows.length ? Math.max(...zt.rows.map((r) => boardsNorm(r.boards))) : null;
+    if (!zt.allRows.length) notes.push("当日涨停池为空");
+    else if (!zt.rows.length) notes.push(`当日涨停池均为 ST(默认已排除 ${zt.excludedSt} 只)`);
+    else if (zt.excludedSt > 0) notes.push(`已按默认口径排除 ST 涨停 ${zt.excludedSt} 只`);
+  }
+
+  let zbCount: number | null = null;
+  let zbSource: string | null = null;
+  if (!zb.exists) {
+    notes.push("历史库缺少表 zb_pool");
+  } else if (!zb.covered) {
+    notes.push("炸板池缺失");
+  } else {
+    zbSource = "zb_pool(通达信)";
+    zbCount = zb.rows.length;
+    if (zb.excludedSt > 0) notes.push(`已按默认口径排除 ST 炸板 ${zb.excludedSt} 只`);
+  }
+  const brokenRate =
+    zbCount !== null && limitUp !== null && zbCount + limitUp > 0
+      ? roundTo(zbCount / (zbCount + limitUp), 3)
+      : null;
+
+  let medianRet: number | null = null;
+  let deepLoss: number | null = null;
+  let sample: number | null = null;
+  let promotionBase: number | null = null;
+  let promotionPromoted: number | null = null;
+  let promotionRate: number | null = null;
+  const prevMembers: PrevMemberComputed[] = [];
+
+  if (!prevDate) {
+    notes.push("无前一交易日(历史库首日)");
+  } else if (!prevZt || !prevZt.covered) {
+    notes.push(`前一交易日 ${prevDate} 无涨停池数据(历史库三池自 ${prevZt?.minDate ?? "?"} 起)`);
+  } else {
+    const currentCodes = new Set(zt.covered ? zt.rows.map((r) => r.code) : []);
+    const vals: number[] = [];
+    let rawFallback = 0;
+    let missingQuote = 0;
+    const firstBoard: string[] = [];
+    for (const r of prevZt.rows) {
+      const b = boardsNorm(r.boards);
+      if (b === 1 && r.code) firstBoard.push(r.code);
+      const cur = snapPrices.get(r.code);
+      const prv = prevSnapPrices.get(r.code);
+      const calc = prevMemberRet(cur?.close ?? null, cur?.adjFactor ?? null, prv?.close ?? null, prv?.adjFactor ?? null);
+      if (calc.rawFallback) rawFallback += 1;
+      if (calc.missingQuote) missingQuote += 1;
+      const ret = calc.ret;
+      const retSource = calc.source;
+      if (ret !== null) vals.push(ret);
+      prevMembers.push({
+        code: r.code,
+        name: r.name,
+        boards: b,
+        sealTime: normalizeSealHms(r.seal),
+        sector: industry.get(r.code) ?? "",
+        retStored: ret === null ? null : roundTo(ret, 4),
+        retSource,
+      });
+    }
+    const expected = prevZt.rows.length;
+    if (vals.length) {
+      medianRet = roundTo(medianNumeric(vals), 2);
+      deepLoss = vals.filter((v) => v <= -5).length;
+      sample = vals.length;
+      if (missingQuote > 0) {
+        notes.push(`昨日涨停股有 ${missingQuote} 只缺当日行情,样本 ${sample}/${expected}`);
+      }
+      if (rawFallback > 0) {
+        notes.push(`qfq 缺失,收益回退不复权 K 线(${rawFallback} 只)`);
+      }
+    } else {
+      notes.push("昨日涨停股当日表现缺行情");
+    }
+    promotionBase = firstBoard.length;
+    promotionPromoted = firstBoard.filter((c) => currentCodes.has(c)).length;
+    if (promotionBase > 0) {
+      promotionRate = roundTo(promotionPromoted / promotionBase, 3);
+    } else {
+      notes.push("前一交易日没有首板(1进2 分母为 0)");
+    }
+  }
+
+  const six = [limitUp, highestBoard, brokenRate, medianRet, deepLoss, promotionRate];
+  const partial = six.some((v) => v === null);
+  return {
+    available: true,
+    prevDate,
+    sourceDate,
+    computedAt,
+    limitUp,
+    highestBoard,
+    brokenRate,
+    medianRet,
+    deepLoss,
+    sample,
+    promotionBase,
+    promotionPromoted,
+    promotionRate,
+    ztSource,
+    zbSource,
+    prevMembers,
+    notes,
+    partial,
+  };
+}
+
+export async function computeDuckDay(iso: string, opts: DuckQueryOptions = {}): Promise<DuckDayComputed> {
   const empty: DuckDayComputed = {
     available: false,
     prevDate: null,
@@ -734,191 +1249,67 @@ async function computeDuckDay(iso: string, opts: DuckQueryOptions = {}): Promise
   const dbPath = historyDuckDbPath();
   const inspected = inspectHistoryDuckDbFile(dbPath);
   if (!inspected.ok) return { ...empty, reason: `历史数据库不可用: ${inspected.reason}`, errorCode: "unavailable" };
+  const useMemo = !opts.signal?.aborted;
+  if (useMemo) {
+    const hit = memoLookup(computedDayCache, iso);
+    if (hit) return hit;
+  }
   try {
     const tables = await duckTables(opts);
     for (const t of ["daily", "trading_calendar"]) {
       if (!tables.has(t)) return { ...empty, reason: `历史数据库缺少表 ${t}`, errorCode: "unavailable" };
     }
-    const cal = await duckQueryOne(
-      `SELECT COUNT(*) AS n,
-              strftime(MIN(trade_date), '%Y-%m-%d') AS min_date,
-              strftime(MAX(trade_date), '%Y-%m-%d') AS max_date,
-              SUM(CASE WHEN trade_date = CAST(? AS DATE) THEN 1 ELSE 0 END) AS is_trading
-         FROM trading_calendar`,
-      [iso],
-      opts,
-    );
-    const minDate = textOrNull(cal?.min_date);
-    const maxDate = textOrNull(cal?.max_date);
-    if (!finiteNumber(cal?.n) || !minDate || !maxDate) {
+    const cal = await loadCalendarInfo(opts);
+    if (!cal) {
       return { ...empty, reason: `历史派生库未覆盖 ${iso}(历史交易日历为空)` };
     }
-    if (!finiteNumber(cal?.is_trading)) {
+    if (!cal.set.has(iso)) {
       return {
         ...empty,
-        reason: `历史派生库未覆盖 ${iso}(非交易日或不在历史库交易日历内，覆盖 ${minDate}~${maxDate})`,
+        reason: `历史派生库未覆盖 ${iso}(非交易日或不在历史库交易日历内，覆盖 ${cal.minDate}~${cal.maxDate})`,
       };
     }
-    let computedAt = new Date().toISOString();
-    if (tables.has("build_info")) {
-      try {
-        const b = await duckQueryOne("SELECT value FROM build_info WHERE key = 'built_at' LIMIT 1", [], opts);
-        const v = textOrNull(b?.value);
-        if (v) computedAt = v;
-      } catch {
-        /* 用当前时间 */
-      }
-    }
-    const prev = await duckQueryOne(
-      `SELECT strftime(trade_date, '%Y-%m-%d') AS d
-         FROM trading_calendar
-        WHERE trade_date < CAST(? AS DATE)
-        ORDER BY trade_date DESC LIMIT 1`,
-      [iso],
-      opts,
-    );
-    const prevDate = textOrNull(prev?.d);
-    const notes: string[] = [];
+    const computedAt = cal.builtAt ?? new Date().toISOString();
+    const prevDate = calendarPrevDate(cal, iso);
+    const sourceDate = cal.maxDate;
 
-    const snap = await loadDailySnapshot(iso, opts);
-    const zt = await loadDuckPool("zt_pool", iso, snap, opts);
-    const zb = await loadDuckPool("zb_pool", iso, snap, opts);
+    const ztRaw = await ensurePoolRaw("zt_pool", iso, opts);
+    const zbRaw = await ensurePoolRaw("zb_pool", iso, opts);
+    const prevZtRaw = prevDate ? await ensurePoolRaw("zt_pool", prevDate, opts) : null;
 
-    let limitUp: number | null = null;
-    let highestBoard: number | null = null;
-    let ztSource: string | null = null;
-    if (!zt.exists) {
-      notes.push("历史库缺少表 zt_pool");
-    } else if (!zt.covered) {
-      notes.push(`涨停池未覆盖 ${iso}(历史库三池自 ${zt.minDate ?? "?"} 起)`);
-    } else {
-      ztSource = "通达信";
-      limitUp = zt.rows.length;
-      highestBoard = zt.rows.length ? Math.max(...zt.rows.map((r) => boardsNorm(r.boards))) : null;
-      if (!zt.allRows.length) notes.push("当日涨停池为空");
-      else if (!zt.rows.length) notes.push(`当日涨停池均为 ST(默认已排除 ${zt.excludedSt} 只)`);
-      else if (zt.excludedSt > 0) notes.push(`已按默认口径排除 ST 涨停 ${zt.excludedSt} 只`);
-    }
+    const currentCodes = [
+      ...(ztRaw.exists && ztRaw.covered ? ztRaw.allRows.map((r) => r.code) : []),
+      ...(zbRaw.exists && zbRaw.covered ? zbRaw.allRows.map((r) => r.code) : []),
+      ...(prevZtRaw && prevZtRaw.exists && prevZtRaw.covered ? prevZtRaw.allRows.map((r) => r.code) : []),
+    ];
+    const snap = await loadCodeSnapshot(iso, currentCodes, opts);
+    const prevSnap = prevDate && prevZtRaw && prevZtRaw.exists && prevZtRaw.covered
+      ? await loadCodeSnapshot(prevDate, prevZtRaw.allRows.map((r) => r.code), opts)
+      : { available: false, stMap: new Map(), prices: new Map() };
 
-    let zbCount: number | null = null;
-    let zbSource: string | null = null;
-    if (!zb.exists) {
-      notes.push("历史库缺少表 zb_pool");
-    } else if (!zb.covered) {
-      notes.push("炸板池缺失");
-    } else {
-      zbSource = "zb_pool(通达信)";
-      zbCount = zb.rows.length;
-      if (zb.excludedSt > 0) notes.push(`已按默认口径排除 ST 炸板 ${zb.excludedSt} 只`);
-    }
-    const brokenRate =
-      zbCount !== null && limitUp !== null && zbCount + limitUp > 0
-        ? roundTo(zbCount / (zbCount + limitUp), 3)
-        : null;
+    const zt = filterRawPool("zt_pool", ztRaw, snap);
+    const zb = filterRawPool("zb_pool", zbRaw, snap);
+    const prevZt = prevDate && prevZtRaw
+      ? filterRawPool("zt_pool", prevZtRaw, prevSnap)
+      : null;
+    const industry = prevDate && prevZt && prevZt.covered
+      ? await loadIndustryMap(prevZt.rows.map((r) => r.code), prevDate, opts)
+      : new Map<string, string>();
 
-    let medianRet: number | null = null;
-    let deepLoss: number | null = null;
-    let sample: number | null = null;
-    let promotionBase: number | null = null;
-    let promotionPromoted: number | null = null;
-    let promotionRate: number | null = null;
-    const prevMembers: PrevMemberComputed[] = [];
-
-    if (!prevDate) {
-      notes.push("无前一交易日(历史库首日)");
-    } else {
-      const prevSnap = await loadDailySnapshot(prevDate, opts);
-      const prevZt = await loadDuckPool("zt_pool", prevDate, prevSnap, opts);
-      if (!prevZt.covered) {
-        notes.push(`前一交易日 ${prevDate} 无涨停池数据(历史库三池自 ${prevZt.minDate ?? "?"} 起)`);
-      } else {
-        const industry = await loadIndustryMap(prevZt.rows.map((r) => r.code), prevDate, opts);
-        const currentCodes = new Set(zt.covered ? zt.rows.map((r) => r.code) : []);
-        const vals: number[] = [];
-        let rawFallback = 0;
-        let missingQuote = 0;
-        const firstBoard: string[] = [];
-        for (const r of prevZt.rows) {
-          const b = boardsNorm(r.boards);
-          if (b === 1 && r.code) firstBoard.push(r.code);
-          const cur = snap.prices.get(r.code);
-          const prv = prevSnap.prices.get(r.code);
-          let ret: number | null = null;
-          let retSource: "qfq" | "raw" | null = null;
-          const curClose = cur?.close ?? null;
-          const prevClose = prv?.close ?? null;
-          const curAdj = cur?.adjFactor ?? null;
-          const prevAdj = prv?.adjFactor ?? null;
-          if (
-            curClose !== null && prevClose !== null && curClose > 0 && prevClose > 0 &&
-            curAdj !== null && prevAdj !== null && curAdj > 0 && prevAdj > 0
-          ) {
-            ret = ((curClose * curAdj) / (prevClose * prevAdj) - 1) * 100;
-            retSource = "qfq";
-          } else if (curClose !== null && prevClose !== null && curClose > 0 && prevClose > 0) {
-            ret = (curClose / prevClose - 1) * 100;
-            retSource = "raw";
-            rawFallback += 1;
-          } else {
-            missingQuote += 1;
-          }
-          if (ret !== null) vals.push(ret);
-          prevMembers.push({
-            code: r.code,
-            name: r.name,
-            boards: b,
-            sealTime: normalizeSealHms(r.seal),
-            sector: industry.get(r.code) ?? "",
-            retStored: ret === null ? null : roundTo(ret, 4),
-            retSource,
-          });
-        }
-        const expected = prevZt.rows.length;
-        if (vals.length) {
-          medianRet = roundTo(medianNumeric(vals), 2);
-          deepLoss = vals.filter((v) => v <= -5).length;
-          sample = vals.length;
-          if (missingQuote > 0) {
-            notes.push(`昨日涨停股有 ${missingQuote} 只缺当日行情,样本 ${sample}/${expected}`);
-          }
-          if (rawFallback > 0) {
-            notes.push(`qfq 缺失,收益回退不复权 K 线(${rawFallback} 只)`);
-          }
-        } else {
-          notes.push("昨日涨停股当日表现缺行情");
-        }
-        promotionBase = firstBoard.length;
-        promotionPromoted = firstBoard.filter((c) => currentCodes.has(c)).length;
-        if (promotionBase > 0) {
-          promotionRate = roundTo(promotionPromoted / promotionBase, 3);
-        } else {
-          notes.push("前一交易日没有首板(1进2 分母为 0)");
-        }
-      }
-    }
-
-    const six = [limitUp, highestBoard, brokenRate, medianRet, deepLoss, promotionRate];
-    const partial = six.some((v) => v === null);
-    return {
-      available: true,
+    const d = computeDuckDayCore({
+      iso,
       prevDate,
-      sourceDate: maxDate,
+      sourceDate,
       computedAt,
-      limitUp,
-      highestBoard,
-      brokenRate,
-      medianRet,
-      deepLoss,
-      sample,
-      promotionBase,
-      promotionPromoted,
-      promotionRate,
-      ztSource,
-      zbSource,
-      prevMembers,
-      notes,
-      partial,
-    };
+      zt: { exists: zt.exists, covered: zt.covered, minDate: zt.minDate, allRows: zt.allRows, rows: zt.rows, excludedSt: zt.excludedSt },
+      zb: { exists: zb.exists, covered: zb.covered, minDate: zb.minDate, allRows: zb.allRows, rows: zb.rows, excludedSt: zb.excludedSt },
+      prevZt: prevZt ? { covered: prevZt.covered, minDate: prevZt.minDate, rows: prevZt.rows } : null,
+      snapPrices: snap.prices,
+      prevSnapPrices: prevSnap.prices,
+      industry,
+    });
+    if (useMemo) memoStore(computedDayCache, iso, cloneValue(d));
+    return d;
   } catch (e) {
     return {
       ...empty,
@@ -928,13 +1319,227 @@ async function computeDuckDay(iso: string, opts: DuckQueryOptions = {}): Promise
   }
 }
 
-async function readHistoryDailyDuck(
-  iso: string,
-  base: HistoryDailyResult,
-  opts: DuckQueryOptions = {},
-): Promise<HistoryDailyResult> {
-  const d = await computeDuckDay(iso, opts);
-  if (!d.available) return { ...base, reason: d.reason, ...(d.errorCode ? { error_code: d.errorCode } : {}) };
+// ---------------------------------------------------------------- 预计算表(app_daily_readings / app_settled_pool)
+function normalizeDuckDateValue(v: unknown): string | null {
+  const s = textOrNull(v);
+  if (!s) return null;
+  return normalizeHistoryDate(s.slice(0, 10)) ?? normalizeHistoryDate(s);
+}
+
+function preDisabled(state: { gen: string; disabled: boolean }): boolean {
+  return state.gen === cacheGen() && state.disabled;
+}
+
+function markPreDisabled(state: { gen: string; disabled: boolean }): void {
+  state.gen = cacheGen();
+  state.disabled = true;
+}
+
+function ensurePreDailyCache(): { gen: string; map: Map<string, PreDailyRow | null> } {
+  const gen = cacheGen();
+  if (preDailyCache.gen !== gen) preDailyCache = { gen, map: new Map() };
+  return preDailyCache;
+}
+
+function ensurePreSettledCache(): { gen: string; map: Map<string, PreSettledRow[]> } {
+  const gen = cacheGen();
+  if (preSettledCache.gen !== gen) preSettledCache = { gen, map: new Map() };
+  return preSettledCache;
+}
+
+function toPreDailyRow(r: DuckRow): PreDailyRow | null {
+  const date = normalizeDuckDateValue(r.date);
+  if (!date) return null;
+  return {
+    date,
+    prev_date: normalizeDuckDateValue(r.prev_date),
+    limit_up: finiteNumber(r.limit_up),
+    highest_board: finiteNumber(r.highest_board),
+    broken_rate: finiteNumber(r.broken_rate),
+    money_effect_median: finiteNumber(r.money_effect_median),
+    loss_deep5_count: finiteNumber(r.loss_deep5_count),
+    money_effect_sample: finiteNumber(r.money_effect_sample),
+    promotion_base: finiteNumber(r.promotion_base),
+    promotion_promoted: finiteNumber(r.promotion_promoted),
+    promotion_1to2: finiteNumber(r.promotion_1to2),
+    zt_source: textOrNull(r.zt_source),
+    zb_source: textOrNull(r.zb_source),
+    source_date: normalizeDuckDateValue(r.source_date),
+    computed_at: textOrNull(r.computed_at),
+    status: textOrNull(r.status),
+    note: textOrNull(r.note),
+  };
+}
+
+function preDailyToDay(iso: string, row: PreDailyRow): DuckDayComputed {
+  const note = row.note ?? "";
+  return {
+    available: true,
+    prevDate: row.prev_date,
+    sourceDate: row.source_date,
+    computedAt: row.computed_at ?? new Date().toISOString(),
+    limitUp: row.limit_up,
+    highestBoard: row.highest_board,
+    brokenRate: row.broken_rate,
+    medianRet: row.money_effect_median,
+    deepLoss: row.loss_deep5_count,
+    sample: row.money_effect_sample,
+    promotionBase: row.promotion_base,
+    promotionPromoted: row.promotion_promoted,
+    promotionRate: row.promotion_1to2,
+    ztSource: row.zt_source,
+    zbSource: row.zb_source,
+    prevMembers: [],
+    notes: note ? [note] : [],
+    partial: row.status === "partial",
+  };
+}
+
+function toPreSettledRow(r: DuckRow): PreSettledRow | null {
+  const date = normalizeDuckDateValue(r.date);
+  const code = asCode6(r.code);
+  if (!date || !code) return null;
+  return {
+    date,
+    prev_date: normalizeDuckDateValue(r.prev_date),
+    code,
+    name: String(r.name ?? ""),
+    ret: finiteNumber(r.ret),
+    prev_boards: finiteNumber(r.prev_boards),
+    seal_time: textOrNull(r.seal_time),
+    sector: textOrNull(r.sector),
+    limit_up: r.limit_up,
+  };
+}
+
+const PRE_DAILY_COLUMNS =
+  "date, prev_date, limit_up, highest_board, broken_rate, money_effect_median, loss_deep5_count, " +
+  "money_effect_sample, promotion_base, promotion_promoted, promotion_1to2, zt_source, zb_source, " +
+  "source_date, computed_at, status, note";
+const PRE_SETTLED_COLUMNS = "date, prev_date, code, name, ret, prev_boards, seal_time, sector, limit_up";
+
+async function loadPrecomputedDailyRow(iso: string, opts: DuckQueryOptions = {}): Promise<PreDailyRow | null> {
+  if (preDisabled(preDailyDisabled)) return null;
+  const cache = ensurePreDailyCache();
+  if (cache.map.has(iso)) return cache.map.get(iso) ?? null;
+  let has = false;
+  try {
+    has = await duckHasTable("app_daily_readings", opts);
+  } catch {
+    return null;
+  }
+  if (!has) {
+    cache.map.set(iso, null);
+    return null;
+  }
+  try {
+    const rows = await duckQuery(
+      `SELECT ${PRE_DAILY_COLUMNS} FROM app_daily_readings WHERE CAST(date AS VARCHAR) = ?`,
+      [iso],
+      opts,
+    );
+    const row = rows.length ? toPreDailyRow(rows[0]!) : null;
+    ensurePreDailyCache().map.set(iso, row);
+    return row;
+  } catch (e) {
+    if (e instanceof HistoryDbError && e.code !== "query") return null;
+    markPreDisabled(preDailyDisabled);
+    return null;
+  }
+}
+
+async function loadPrecomputedSettledRows(iso: string, opts: DuckQueryOptions = {}): Promise<PreSettledRow[]> {
+  if (preDisabled(preSettledDisabled)) return [];
+  const cache = ensurePreSettledCache();
+  const hit = cache.map.get(iso);
+  if (hit) return hit;
+  let has = false;
+  try {
+    has = await duckHasTable("app_settled_pool", opts);
+  } catch {
+    return [];
+  }
+  if (!has) {
+    cache.map.set(iso, []);
+    return [];
+  }
+  try {
+    const raw = await duckQuery(
+      `SELECT ${PRE_SETTLED_COLUMNS} FROM app_settled_pool WHERE CAST(date AS VARCHAR) = ? ORDER BY code`,
+      [iso],
+      opts,
+    );
+    const rows = raw.map(toPreSettledRow).filter((x): x is PreSettledRow => x !== null);
+    ensurePreSettledCache().map.set(iso, rows);
+    return rows;
+  } catch (e) {
+    if (e instanceof HistoryDbError && e.code !== "query") return [];
+    markPreDisabled(preSettledDisabled);
+    return [];
+  }
+}
+
+/** 批量预热预计算表日期范围(不存在/失败静默跳过,后续读取自动回退现算)。 */
+async function preloadPrecomputedRanges(dates: string[], opts: DuckQueryOptions): Promise<void> {
+  const sorted = [...new Set(dates)].sort();
+  if (!sorted.length) return;
+  const lo = sorted[0]!;
+  const hi = sorted[sorted.length - 1]!;
+  if (!preDisabled(preDailyDisabled) && (await duckHasTable("app_daily_readings", opts))) {
+    const cache = ensurePreDailyCache();
+    const missing = sorted.filter((d) => !cache.map.has(d));
+    if (missing.length) {
+      try {
+        const rows = await duckQuery(
+          `SELECT ${PRE_DAILY_COLUMNS} FROM app_daily_readings WHERE CAST(date AS VARCHAR) BETWEEN ? AND ?`,
+          [lo, hi],
+          opts,
+        );
+        const cacheNow = ensurePreDailyCache();
+        const seen = new Set<string>();
+        for (const r of rows) {
+          const row = toPreDailyRow(r);
+          if (!row) continue;
+          seen.add(row.date);
+          if (!cacheNow.map.has(row.date)) cacheNow.map.set(row.date, row);
+        }
+        for (const d of missing) if (!seen.has(d)) cacheNow.map.set(d, null);
+      } catch {
+        markPreDisabled(preDailyDisabled);
+      }
+    }
+  }
+  if (!preDisabled(preSettledDisabled) && (await duckHasTable("app_settled_pool", opts))) {
+    const cache = ensurePreSettledCache();
+    const missing = sorted.filter((d) => !cache.map.has(d));
+    if (missing.length) {
+      try {
+        const rows = await duckQuery(
+          `SELECT ${PRE_SETTLED_COLUMNS} FROM app_settled_pool WHERE CAST(date AS VARCHAR) BETWEEN ? AND ? ORDER BY date, code`,
+          [lo, hi],
+          opts,
+        );
+        const cacheNow = ensurePreSettledCache();
+        const byDate = new Map<string, PreSettledRow[]>();
+        for (const r of rows) {
+          const row = toPreSettledRow(r);
+          if (!row) continue;
+          const list = byDate.get(row.date) ?? [];
+          list.push(row);
+          byDate.set(row.date, list);
+        }
+        for (const d of missing) {
+          const list = byDate.get(d) ?? [];
+          if (!cacheNow.map.has(d)) cacheNow.map.set(d, list);
+        }
+      } catch {
+        markPreDisabled(preSettledDisabled);
+      }
+    }
+  }
+}
+
+function buildHistoryDailyFromComputed(iso: string, d: DuckDayComputed): HistoryDailyResult {
   const { limitUp, highestBoard, brokenRate, medianRet, deepLoss, sample, promotionBase, promotionPromoted, promotionRate } = d;
   const prevLabel = d.prevDate ?? "前一交易日";
   const note = d.notes.join("; ");
@@ -1035,11 +1640,60 @@ async function readHistoryDailyDuck(
   };
 }
 
+async function readHistoryDailyDuck(
+  iso: string,
+  base: HistoryDailyResult,
+  opts: DuckQueryOptions = {},
+): Promise<HistoryDailyResult> {
+  const pre = await loadPrecomputedDailyRow(iso, opts);
+  if (pre) return buildHistoryDailyFromComputed(iso, preDailyToDay(iso, pre));
+  const d = await computeDuckDay(iso, opts);
+  if (!d.available) return { ...base, reason: d.reason, ...(d.errorCode ? { error_code: d.errorCode } : {}) };
+  return buildHistoryDailyFromComputed(iso, d);
+}
+
 async function readHistorySettledDuck(
   iso: string,
   base: HistorySettledResult,
   opts: DuckQueryOptions = {},
 ): Promise<HistorySettledResult> {
+  const pre = await loadPrecomputedSettledRows(iso, opts);
+  if (pre.length) {
+    const prevDate = pre.find((r) => r.prev_date)?.prev_date ?? null;
+    const rows: HistorySettledRow[] = [];
+    for (const p of pre) {
+      const ret = p.ret;
+      if (ret === null) continue;
+      const prevBoards = boardsNorm(p.prev_boards);
+      const sealRaw = p.seal_time ?? "";
+      const storedLimitUp = dbBoolValue(p.limit_up);
+      rows.push({
+        code: p.code,
+        name: p.name,
+        ret,
+        prev_boards: prevBoards,
+        seal_time: sealRaw.replaceAll(":", ""),
+        sector: p.sector ?? "",
+        limit_up: storedLimitUp === null ? isLimitUpRet(ret, p.code, p.name, iso) : storedLimitUp,
+      });
+    }
+    const expected = pre.length;
+    const sample = rows.length;
+    return {
+      available: true,
+      date: iso,
+      prev_date: prevDate,
+      settled: true,
+      sample,
+      coverage: sample,
+      expected_sample: expected,
+      coverage_rate: expected > 0 ? roundTo(sample / expected, 3) : null,
+      partial: sample < expected,
+      rows,
+      source: HISTORY_ARCHIVE_SOURCE,
+      note: "来自 archive-derived(app_settled_pool,默认排除 ST);seal_time 为前日涨停池首次封板时间(HHMMSS),与东财昨日涨停池的最后封板时间口径不同;ret 由复权因子折算口径环比重算",
+    };
+  }
   const d = await computeDuckDay(iso, opts);
   if (!d.available) return { ...base, reason: d.reason, ...(d.errorCode ? { error_code: d.errorCode } : {}) };
   if (!d.prevDate || !d.prevMembers.length) {
@@ -1087,7 +1741,16 @@ async function loadRawPoolDoc(
   dateIso: string,
   opts: DuckQueryOptions = {},
 ): Promise<RawPoolLoad> {
-  if (isDuckDbHistoryEnabled()) return loadRawPoolDocDuck(dateIso, opts);
+  if (isDuckDbHistoryEnabled()) {
+    const useMemo = !opts.signal?.aborted;
+    if (useMemo) {
+      const hit = memoLookup(rawPoolDocCache, dateIso);
+      if (hit) return cloneValue(hit);
+    }
+    const res = await loadRawPoolDocDuck(dateIso, opts);
+    if (useMemo && (res.available || !res.errorCode)) memoStore(rawPoolDocCache, dateIso, cloneValue(res));
+    return res;
+  }
   const base: RawPoolLoad = { available: false, ztItems: null, zbItems: null, zbSource: null, note: "" };
   const opened: HistoryOpenResult = openHistoryPackDb(dataRoot, "zt_data/zt_pool.db");
   if (!opened.ok) {
@@ -1196,16 +1859,45 @@ export async function readHistoryPools(
   opts: DuckQueryOptions = {},
 ): Promise<HistoryPoolsResult> {
   const iso = normalizeHistoryDate(date);
+  if (!iso) {
+    return {
+      available: false,
+      date: String(date),
+      zt: null,
+      zb: null,
+      note: "日期要写成 YYYY-MM-DD 或 YYYYMMDD",
+      source: HISTORY_ARCHIVE_SOURCE,
+      zb_source: null,
+      reason: "bad_date",
+    };
+  }
+  if (isDuckDbHistoryEnabled()) {
+    const useMemo = !opts.signal?.aborted;
+    if (useMemo) {
+      const hit = memoLookup(poolsResultCache, iso);
+      if (hit) return cloneValue(hit);
+    }
+    const res = await readHistoryPoolsInner(dataRoot, iso, opts);
+    if (useMemo && (res.available || !res.error_code)) memoStore(poolsResultCache, iso, cloneValue(res));
+    return res;
+  }
+  return readHistoryPoolsInner(dataRoot, iso, opts);
+}
+
+async function readHistoryPoolsInner(
+  dataRoot: string,
+  iso: string,
+  opts: DuckQueryOptions = {},
+): Promise<HistoryPoolsResult> {
   const base: HistoryPoolsResult = {
     available: false,
-    date: iso ?? String(date),
+    date: iso,
     zt: null,
     zb: null,
     note: "",
     source: HISTORY_ARCHIVE_SOURCE,
     zb_source: null,
   };
-  if (!iso) return { ...base, note: "日期要写成 YYYY-MM-DD 或 YYYYMMDD", reason: "bad_date" };
   const loaded = await loadRawPoolDoc(dataRoot, iso, opts);
   if (!loaded.available || !loaded.ztItems) {
     return {
@@ -1255,6 +1947,33 @@ export async function readHistoryPoolDoc(
     return { ...base, note: "不支持的端点(仅 em_zt_pool / em_zb_pool)", reason: "bad_endpoint" };
   }
   if (!iso) return { ...base, note: "日期要写成 YYYY-MM-DD 或 YYYYMMDD", reason: "bad_date" };
+  if (isDuckDbHistoryEnabled()) {
+    const useMemo = !opts.signal?.aborted;
+    const key = `${endpoint}|${iso}`;
+    if (useMemo) {
+      const hit = memoLookup(poolDocResultCache, key);
+      if (hit) return cloneValue(hit);
+    }
+    const res = await readHistoryPoolDocInner(dataRoot, iso, endpoint, opts);
+    if (useMemo && (res.data !== null || !res.error_code)) memoStore(poolDocResultCache, key, cloneValue(res));
+    return res;
+  }
+  return readHistoryPoolDocInner(dataRoot, iso, endpoint, opts);
+}
+
+async function readHistoryPoolDocInner(
+  dataRoot: string,
+  iso: string,
+  endpoint: string,
+  opts: DuckQueryOptions = {},
+): Promise<HistoryPoolDoc> {
+  const base: HistoryPoolDoc = {
+    data: null,
+    date: iso,
+    endpoint,
+    source: HISTORY_ARCHIVE_SOURCE,
+    note: "",
+  };
   const loaded = await loadRawPoolDoc(dataRoot, iso, opts);
   if (endpoint === "em_zt_pool") {
     if (!loaded.ztItems) {
@@ -1322,7 +2041,7 @@ export interface HistorySettledResult {
 }
 
 /** 按代码/名称判涨跌幅制度(与 data-access sources/shortline.py::limit_pct 同口径)。 */
-function limitPctOf(code: string, name: string, day: string): number {
+export function limitPctOf(code: string, name: string, day: string): number {
   const st = name.normalize("NFKC").toUpperCase().includes("ST");
   if (/^(43|83|87|88|92)/.test(code)) return 30;
   if (/^(30|688|689)/.test(code)) return 20;
@@ -1361,7 +2080,16 @@ export async function readHistorySettled(
     note: "",
   };
   if (!iso) return { ...base, reason: "日期要写成 YYYY-MM-DD 或 YYYYMMDD" };
-  if (isDuckDbHistoryEnabled()) return readHistorySettledDuck(iso, base, opts);
+  if (isDuckDbHistoryEnabled()) {
+    const useMemo = !opts.signal?.aborted;
+    if (useMemo) {
+      const hit = memoLookup(settledResultCache, iso);
+      if (hit) return cloneValue(hit);
+    }
+    const res = await readHistorySettledDuck(iso, base, opts);
+    if (useMemo && (res.available || !res.error_code)) memoStore(settledResultCache, iso, cloneValue(res));
+    return res;
+  }
   const opened = openHistoryDerivedDb(dataRoot);
   if (!opened.ok) return { ...base, reason: `历史派生库不可用: ${opened.reason}` };
   const db = opened.db;
@@ -1413,6 +2141,316 @@ export async function readHistorySettled(
     return { ...base, reason: `读取历史昨日涨停表现失败: ${errText(e)}` };
   } finally {
     closeHistoryDb(db);
+  }
+}
+
+// ---------------------------------------------------------------- 按日期窗口批量预热(视图层用)
+export interface PreloadHistoryOptions {
+  /** 需要样例明细(cn_shortline_settled):预计算表缺失时同时预热现算所需数据 */
+  needSettled?: boolean;
+  /** 需要结构/事实(zt+zb+dt 池与行业) */
+  needStructure?: boolean;
+  /** 无论预计算是否覆盖都预热基础池/日线(如 reviewTiers 池文档) */
+  forceBase?: boolean;
+  query?: DuckQueryOptions;
+}
+
+async function preloadPoolRawRange(table: DuckPoolTable, dates: string[], opts: DuckQueryOptions): Promise<void> {
+  const uniq = [...new Set(dates.filter((d) => normalizeHistoryDate(d) !== null))].sort();
+  if (!uniq.length) return;
+  if (!(await duckHasTable(table, opts))) return;
+  const missing = uniq.filter((d) => !cacheLookup(poolRawCache, `${table}|${d}`));
+  if (!missing.length) return;
+  const { minDate, maxDate } = await loadDuckPoolCoverage(table, opts);
+  const coveredMissing: string[] = [];
+  for (const d of missing) {
+    const covered = Boolean(minDate && maxDate && d >= minDate && d <= maxDate);
+    if (!covered) {
+      cacheStore(poolRawCache, `${table}|${d}`, { exists: true, covered: false, minDate, maxDate, allRows: [] });
+    } else {
+      coveredMissing.push(d);
+    }
+  }
+  if (!coveredMissing.length) return;
+  const lo = compactHistoryDate(coveredMissing[0]!);
+  const hi = compactHistoryDate(coveredMissing[coveredMissing.length - 1]!);
+  const rows = await duckQuery(poolRangeQueryFor(table), [lo, hi], opts);
+  const want = new Set(coveredMissing);
+  const byDate = new Map<string, DuckRow[]>();
+  for (const r of rows) {
+    const iso = normalizeHistoryDate(String(r.date ?? "").trim());
+    if (!iso || !want.has(iso)) continue;
+    const list = byDate.get(iso) ?? [];
+    list.push(r);
+    byDate.set(iso, list);
+  }
+  for (const d of coveredMissing) {
+    const dayRows = byDate.get(d) ?? [];
+    cacheStore(poolRawCache, `${table}|${d}`, {
+      exists: true,
+      covered: true,
+      minDate,
+      maxDate,
+      allRows: dayRows.map((r) => mapDuckPoolRow(table, r)),
+    });
+  }
+}
+
+let tempTableSeq = 0;
+
+function tempTableName(prefix: string): string {
+  tempTableSeq += 1;
+  return `tmp_astock_${prefix}_${process.pid}_${tempTableSeq}`;
+}
+
+/** 按日期+代码精确批量加载日线行情;大窗口用临时表 join,避免把并集代码×全部日期都拉回来。 */
+async function preloadCodeSnaps(codesByDate: Map<string, Set<string>>, opts: DuckQueryOptions): Promise<void> {
+  if (!(await duckHasTable("daily", opts))) return;
+  const missingByDate = new Map<string, string[]>();
+  for (const [iso, set] of codesByDate) {
+    const uniq = [...new Set([...set].map((c) => asCode6(c)).filter(Boolean))];
+    if (!uniq.length) continue;
+    const entry = ensureCodeSnap(iso);
+    const missing = uniq.filter((c) => !entry.loaded.has(c));
+    if (missing.length) missingByDate.set(iso, missing);
+  }
+  if (!missingByDate.size) return;
+  const dates = [...missingByDate.keys()].sort();
+  const lo = dates[0]!;
+  const hi = dates[dates.length - 1]!;
+  const pairs: [string, string][] = [];
+  for (const d of dates) for (const c of missingByDate.get(d)!) pairs.push([d, c]);
+  const wantByDate = new Map<string, Set<string>>(dates.map((d) => [d, new Set(missingByDate.get(d)!)]));
+  let rows: DuckRow[] = [];
+  if (pairs.length <= 800) {
+    const union = [...new Set(pairs.map(([, c]) => c))];
+    const ph = union.map(() => "?").join(",");
+    rows = await duckQuery(
+      `SELECT trade_date, code, is_st, close, adj_factor FROM daily
+        WHERE trade_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE) AND code IN (${ph})`,
+      [lo, hi, ...union],
+      opts,
+    );
+  } else {
+    const needs = tempTableName("needs");
+    const dr = tempTableName("dr");
+    const dateList = pairs.map(([d]) => d);
+    const codeList = pairs.map(([, c]) => c);
+    try {
+      await duckQuery(
+        `CREATE TEMP TABLE ${needs} AS SELECT unnest(?::DATE[]) AS d, unnest(?::VARCHAR[]) AS c`,
+        [listValue(dateList), listValue(codeList)],
+        opts,
+      );
+      await duckQuery(
+        `CREATE TEMP TABLE ${dr} AS
+         SELECT trade_date, code, is_st, close, adj_factor
+           FROM daily
+          WHERE trade_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)`,
+        [lo, hi],
+        opts,
+      );
+      rows = await duckQuery(
+        `SELECT d.trade_date, d.code, d.is_st, d.close, d.adj_factor
+           FROM ${dr} d JOIN ${needs} n ON d.trade_date = n.d AND d.code = n.c`,
+        [],
+        opts,
+      );
+    } finally {
+      await duckQuery(`DROP TABLE IF EXISTS ${needs}`, [], opts).catch(() => undefined);
+      await duckQuery(`DROP TABLE IF EXISTS ${dr}`, [], opts).catch(() => undefined);
+    }
+  }
+  const rowsByDate = new Map<string, Map<string, DuckRow>>();
+  for (const r of rows) {
+    const iso = normalizeDuckDateValue(r.trade_date);
+    if (!iso) continue;
+    const want = wantByDate.get(iso);
+    if (!want) continue;
+    const code = asCode6(r.code);
+    if (!code || !want.has(code)) continue;
+    let m = rowsByDate.get(iso);
+    if (!m) {
+      m = new Map();
+      rowsByDate.set(iso, m);
+    }
+    m.set(code, r);
+  }
+  for (const iso of dates) {
+    const entry = ensureCodeSnap(iso);
+    const want = wantByDate.get(iso)!;
+    for (const r of rowsByDate.get(iso)?.values() ?? []) {
+      const code = asCode6(r.code);
+      if (!code) continue;
+      entry.stMap.set(code, dbBoolValue(r.is_st));
+      entry.prices.set(code, { close: finiteNumber(r.close), adjFactor: finiteNumber(r.adj_factor) });
+    }
+    for (const c of want) entry.loaded.add(c);
+  }
+}
+
+interface IndustryPreloadRequest {
+  dateIso: string;
+  codes: string[];
+}
+
+async function preloadIndustryMaps(requests: IndustryPreloadRequest[], opts: DuckQueryOptions): Promise<void> {
+  const unique = new Map<string, IndustryPreloadRequest>();
+  for (const req of requests) {
+    const codes = [...new Set(req.codes.filter(Boolean))].sort();
+    if (!codes.length) continue;
+    const key = `${req.dateIso}|${codes.join(",")}`;
+    if (cacheLookup(industryCache, key)) continue;
+    unique.set(key, { dateIso: req.dateIso, codes });
+  }
+  if (!unique.size) return;
+  if (!(await duckHasTable("stock_industry", opts))) return;
+  const allCodes = [...new Set([...unique.values()].flatMap((r) => r.codes))];
+  const dates = [...unique.values()].map((r) => r.dateIso).sort();
+  const minDate = dates[0]!;
+  const maxDate = dates[dates.length - 1]!;
+  const rows: DuckRow[] = [];
+  const CHUNK = 2000;
+  for (let i = 0; i < allCodes.length; i += CHUNK) {
+    const chunk = allCodes.slice(i, i + CHUNK);
+    const ph = chunk.map(() => "?").join(",");
+    const part = await duckQuery(
+      `SELECT code, system, industry_full, valid_from, valid_to
+         FROM stock_industry
+        WHERE code IN (${ph})
+          AND CAST(valid_from AS VARCHAR) <= ?
+          AND (valid_to IS NULL OR CAST(valid_to AS VARCHAR) >= ?)`,
+      [...chunk, maxDate, minDate],
+      opts,
+    );
+    rows.push(...part);
+  }
+  interface IndRow {
+    industry: string;
+    priority: number;
+    validFrom: string;
+    validTo: string | null;
+  }
+  const byCode = new Map<string, IndRow[]>();
+  for (const r of rows) {
+    const code = asCode6(r.code);
+    const industry = String(r.industry_full ?? "").trim();
+    if (!code || !industry) continue;
+    const system = String(r.system ?? "");
+    const priority = system === "同花顺行业" ? 0 : system === "申万一级(新浪)" ? 1 : system === "证监会(月度快照)" ? 2 : 9;
+    const validFrom = normalizeDuckDateValue(r.valid_from) ?? String(r.valid_from ?? "");
+    const validTo = r.valid_to === null || r.valid_to === undefined
+      ? null
+      : normalizeDuckDateValue(r.valid_to) ?? String(r.valid_to);
+    const list = byCode.get(code) ?? [];
+    list.push({ industry, priority, validFrom, validTo });
+    byCode.set(code, list);
+  }
+  for (const list of byCode.values()) {
+    list.sort((a, b) => a.priority - b.priority || (a.validFrom < b.validFrom ? 1 : a.validFrom > b.validFrom ? -1 : 0));
+  }
+  for (const [key, req] of unique) {
+    const map = new Map<string, string>();
+    for (const code of req.codes) {
+      const list = byCode.get(code);
+      if (!list) continue;
+      const hit = list.find((r) => r.validFrom <= req.dateIso && (r.validTo === null || r.validTo >= req.dateIso));
+      if (hit) map.set(code, hit.industry);
+    }
+    cacheStore(industryCache, key, map);
+  }
+}
+
+/**
+ * 按日期窗口批量预热 DuckDB 派生读取所需缓存(池行 / 指定代码日线行情 / 行业映射 / 预计算表):
+ * - 仅 ASTOCK_HISTORY_DB 启用时生效;未启用或失败时静默返回,后续读取仍按原路径回退;
+ * - 幂等可重复调用:已缓存的日期/字段不会重复查询;
+ * - 不写库、不联网、不改真实库。
+ */
+export async function preloadHistoryDays(
+  dataRoot: string,
+  dates: string[],
+  options: PreloadHistoryOptions = {},
+): Promise<void> {
+  if (!isDuckDbHistoryEnabled()) return;
+  const wanted = [...new Set(dates.map((d) => normalizeHistoryDate(d)).filter((d): d is string => d !== null))].sort();
+  if (!wanted.length) return;
+  const qopts = options.query ?? {};
+  if (qopts.signal?.aborted) return;
+  try {
+    await duckTables(qopts);
+    await preloadPrecomputedRanges(wanted, qopts);
+    const preDaily = ensurePreDailyCache();
+    const preSettled = ensurePreSettledCache();
+    let baseDates: string[];
+    if (options.forceBase || options.needStructure) {
+      baseDates = wanted;
+    } else if (options.needSettled) {
+      baseDates = wanted.filter((d) => !(preSettled.map.get(d)?.length));
+    } else {
+      baseDates = wanted.filter((d) => !preDaily.map.get(d));
+    }
+    if (!baseDates.length) return;
+    const cal = await loadCalendarInfo(qopts);
+    if (!cal) return;
+    const tradingBase = baseDates.filter((d) => cal.set.has(d));
+    if (!tradingBase.length) return;
+    const prevOf = (d: string) => calendarPrevDate(cal, d);
+    const ztNeed = new Set<string>();
+    for (const d of tradingBase) {
+      ztNeed.add(d);
+      const p = prevOf(d);
+      if (p && cal.set.has(p)) ztNeed.add(p);
+    }
+    const dtNeed = new Set(options.needStructure ? tradingBase : []);
+    await preloadPoolRawRange("zt_pool", [...ztNeed], qopts);
+    await preloadPoolRawRange("zb_pool", tradingBase, qopts);
+    if (dtNeed.size) await preloadPoolRawRange("dt_pool", [...dtNeed], qopts);
+
+    const codesByDate = new Map<string, Set<string>>();
+    const addCodes = (date: string, rows: DuckPoolRow[]): void => {
+      if (!rows.length) return;
+      let set = codesByDate.get(date);
+      if (!set) {
+        set = new Set();
+        codesByDate.set(date, set);
+      }
+      for (const r of rows) if (r.code) set.add(r.code);
+    };
+    const rawRows = (table: DuckPoolTable, date: string): DuckPoolRow[] => {
+      const hit = cacheLookup(poolRawCache, `${table}|${date}`);
+      return hit && hit.exists && hit.covered ? hit.allRows : [];
+    };
+    for (const d of ztNeed) addCodes(d, rawRows("zt_pool", d));
+    for (const d of tradingBase) {
+      addCodes(d, rawRows("zb_pool", d));
+      if (dtNeed.has(d)) addCodes(d, rawRows("dt_pool", d));
+      const p = prevOf(d);
+      if (p) addCodes(d, rawRows("zt_pool", p));
+    }
+    await preloadCodeSnaps(codesByDate, qopts);
+
+    const filteredCodes = (table: DuckPoolTable, date: string): string[] => {
+      const hit = cacheLookup(poolRawCache, `${table}|${date}`);
+      if (!hit || !hit.exists || !hit.covered) return [];
+      const snap = snapshotOfCodes(ensureCodeSnap(date));
+      return filterRawPool(table, hit, snap).rows.map((r) => r.code);
+    };
+    const requests: IndustryPreloadRequest[] = [];
+    for (const d of tradingBase) {
+      if (options.needStructure || options.forceBase) {
+        requests.push({
+          dateIso: d,
+          codes: [...filteredCodes("zt_pool", d), ...filteredCodes("zb_pool", d)],
+        });
+      }
+      const p = prevOf(d);
+      if (p) requests.push({ dateIso: p, codes: filteredCodes("zt_pool", p) });
+    }
+    await preloadIndustryMaps(requests, qopts);
+  } catch (e) {
+    if (qopts.signal?.aborted) throw e;
+    /* 预热是尽力而为;后续读取按原路径处理错误/回退 */
   }
 }
 

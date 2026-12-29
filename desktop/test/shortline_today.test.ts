@@ -65,6 +65,18 @@ test("今日情绪：还在取的块写「加载中」，没取到的块写原�
   assert.doesNotMatch(none, /复盘日/, "没拿到业务日就不写日期");
 });
 
+test("今日情绪：慢块还在加载时，已返回的块照常显示，不被最慢的一块拖住", async () => {
+  const slowCycle = await renderToday({ ...ALL, cycle: LOADING });
+  assert.match(slowCycle, /情绪周期加载中…/);
+  assert.match(slowCycle, /复盘日 2026-10-09/, "表头/情绪已返回就显示");
+  assert.match(slowCycle, /赚钱效应/);
+  assert.match(slowCycle, /昨日强势股反馈/, "盘面事实已返回的内容照常显示");
+  assert.match(slowCycle, /封板质量/);
+  assert.match(slowCycle, /连板天梯/);
+  assert.match(slowCycle, /首板名单/);
+  assert.match(slowCycle, /远程股份/, "首板名单已返回的股票照常显示");
+});
+
 test("今日情绪：没收盘的一天要提示数字还会变；单项没算出来写原因", async () => {
   const live = { ...FX.emotion, settled: false, consec_premium: { available: false, reason: "昨日没有 2 板以上的股票" } };
   const t = await renderToday({ ...ALL, emotion: done(live) });
@@ -162,6 +174,39 @@ test("给 AI 的文字：读数照抄、缺口明说（还在取 / 没取到不�
     assert.match(gaps, /盘面事实:还在取,先别据此下结论/);
     assert.match(gaps, /情绪周期:这次没取到\(超时\),不代表是零/);
     assert.doesNotMatch(gaps, /封板质量/);
+  });
+});
+
+test("刷新按钮只受表头/当前分页阻塞，今日情绪其余块仍在加载时不挡住刷新", async () => {
+  await withRenderer(async (r) => {
+    const { refreshBlocked } = await r.load("/src/verticals/finance/pages/Shortline.tsx");
+    assert.equal(refreshBlocked(true, "today", false), true, "表头请求中禁用");
+    assert.equal(refreshBlocked(false, "today", false), false, "今日情绪其它块加载中不禁用");
+    assert.equal(refreshBlocked(false, "history", true), true, "其它分页视图请求中禁用");
+    assert.equal(refreshBlocked(false, "history", false), false);
+  });
+});
+
+test("短线前端取数显式请求精简模式 slim:true", async () => {
+  await withRenderer(async (r) => {
+    const { loadBlocks, loadEmotion } = await r.load("/src/verticals/finance/shortline/api.ts");
+    const bodies: string[] = [];
+    const prev = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(String(init?.body ?? ""));
+      return new Response(JSON.stringify({ query: "x", title: "", intent: "", context: null, blocks: [], oldest_fetched_at: null, mixed_ages: false }), {
+        status: 200, headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      await loadEmotion({ date: "2026-12-28" });
+      await loadBlocks("shortline_facts", ["facts"], "2026-12-28", false);
+    } finally {
+      globalThis.fetch = prev;
+    }
+    assert.equal(bodies.length, 2);
+    assert.equal(JSON.parse(bodies[0]!).slim, true, "loadEmotion 请求 slim");
+    assert.equal(JSON.parse(bodies[1]!).slim, true, "loadBlocks 请求 slim");
   });
 });
 

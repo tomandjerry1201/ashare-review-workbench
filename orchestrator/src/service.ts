@@ -431,6 +431,55 @@ async function snapshotKeyForRequest(
   }
 }
 
+export const SWR_STALE_REASON = "快照已过期，后台刷新中";
+
+/** SWR/后台刷新单次取数超时上限(默认 60s;慢源允许比页面块 20s 更久,但不无限挂起)。 */
+export function swrRefreshTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.VRA_SWR_REFRESH_TIMEOUT_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return 60_000;
+  return Math.min(Math.max(Math.round(raw), 1_000), 600_000);
+}
+
+/**
+ * 后台重新取数(single-flight):通过同一 fetchEndpoint 的 inFlight 表合并并发请求。
+ * - 不带请求 signal,页面取消不会取消后台刷新;
+ * - 不带 stale_while_revalidate,不会递归触发 SWR;
+ * - 失败只记日志(熔断由 fetchEndpoint 记录),不覆盖旧快照。
+ */
+function startBackgroundRevalidate(
+  ctx: ServiceContext,
+  req: { endpoint: string; symbol?: string; args?: Record<string, unknown>; session?: string },
+): void {
+  let pending: Promise<FetchResult>;
+  try {
+    pending = fetchEndpoint(ctx, {
+      endpoint: req.endpoint,
+      ...(req.symbol !== undefined ? { symbol: req.symbol } : {}),
+      ...(req.args !== undefined ? { args: req.args } : {}),
+      ...(req.session !== undefined ? { session: req.session } : {}),
+      // max_age_ms=0 强制绕过常规快照命中,但不改 fresh 语义(历史本地上下文等仍按原路径处理)
+      consistency: { mode: "prefer_cache", max_age_ms: 0 },
+      timeout_ms: swrRefreshTimeoutMs(),
+    });
+  } catch (e) {
+    logEvent("warn", "swr_refresh_failed", { endpoint: req.endpoint, error: redact(e instanceof Error ? e.message : String(e), 160) });
+    return;
+  }
+  const fail = (reason: unknown): void => {
+    logEvent("warn", "swr_refresh_failed", {
+      endpoint: req.endpoint,
+      error: redact(reason instanceof Error ? reason.message : String(reason), 160),
+    });
+  };
+  void pending.then(
+    (r) => {
+      const st = String((r.envelope as { status?: unknown } | null | undefined)?.status ?? "");
+      if (st !== "ok" && st !== "partial") fail(envelopeFailureReason(r.envelope) || `取数信封 ${st || "unknown"}`);
+    },
+    fail,
+  );
+}
+
 export async function fetchEndpoint(
   ctx: ServiceContext,
   req: {
@@ -441,6 +490,14 @@ export async function fetchEndpoint(
     signal?: AbortSignal;
     /** 页面取数显式允许:即使本次是 fresh,上游失败时也返回可接受的过期快照(带 stale)供降级展示 */
     allow_stale_on_error?: boolean;
+    /** 可选时钟(测试/调用方显式指定"现在");默认 new Date()。仅影响历史日期分流/本地上下文与短时效判断。 */
+    now?: Date;
+    /**
+     * 仅页面取数可启用的 stale-while-revalidate:快照存在、不在常规有效期内、但在可接受 stale 窗口内时,
+     * 立即返回旧快照(cached+stale+stale_reason),并在后台 single-flight 重新取数。
+     * 默认关闭:API / MCP / 研究取数仍保持同步取新语义。
+     */
+    stale_while_revalidate?: boolean;
   },
 ): Promise<FetchResult> {
   if (req.signal?.aborted) throw new ServiceError("cancelled", "取数已取消");
@@ -480,6 +537,26 @@ export async function fetchEndpoint(
     recordFetchCacheHit();
     return { ...(hit as NonNullable<typeof hit>).payload, cached: true, fetched_at: (hit as NonNullable<typeof hit>).fetched_at };
   }
+  // stale-while-revalidate(仅页面 prefer_cache 请求显式开启):
+  // 快照已过期但仍在可接受 stale 窗口内 → 立即返回旧快照并后台 single-flight 刷新;
+  // 刷新失败只记熔断/日志、不覆盖旧快照;后台刷新不跟随本次请求 signal,shutdown 时由 abortAllInFlightFetches 统一中止。
+  if (req.stale_while_revalidate === true && consistency.mode === "prefer_cache") {
+    const swrStale = staleSnapshotResult(
+      ctx, snapKey, epMaxAge, SWR_STALE_REASON, snapshotStaleMaxAgeMs(), callerMaxAgeOf(consistency),
+    );
+    if (swrStale) {
+      const flightKey = `${ctx.dataRoot}\u0000${snapKey}`;
+      if (!inFlight.has(flightKey)) {
+        startBackgroundRevalidate(ctx, {
+          endpoint: ep.id,
+          ...(req.symbol !== undefined ? { symbol: req.symbol } : {}),
+          ...(req.args !== undefined ? { args: req.args } : {}),
+          ...(req.session !== undefined ? { session: req.session } : {}),
+        });
+      }
+      return swrStale;
+    }
+  }
   // 历史日期(已过去且在本地只读派生数据覆盖范围内):直接由本地派生数据返回端点结果,
   // 不联网、不写 raw/fetch;DuckDB 命中写入带作用域的快照,旧 .local 回退不写快照。
   // 今日/未来/未覆盖/无数据返回 null 走原路径。显式 fresh 保持原行为。
@@ -495,8 +572,14 @@ export async function fetchEndpoint(
   let breakerKey = breakerKeyOf(ctx.dataRoot, snapKey);
   if (consistency.mode !== "fresh" && hasHistoryDate) {
     const { historyEndpointResult } = await import("./finance/history_endpoints.ts");
+    const { isShortlineLocalEndpoint } = await import("./finance/shortline_history.ts");
     try {
-      const historical = await historyEndpointResult(ctx, ep.id, args, new Date(), req.signal);
+      // 短线历史端点走下面的子进程本地上下文注入路径(保留 single-flight / 熔断 / 快照策略);
+      // 直接调用方(冒烟 / 测试)仍可调 historyEndpointResult 拿到同样结果。
+      const fetchNow = req.now ?? new Date();
+      const historical = isShortlineLocalEndpoint(ep.id)
+        ? null
+        : await historyEndpointResult(ctx, ep.id, args, fetchNow, req.signal);
       if (historical) {
         if (historyScope) {
           // 首次查询会打开只读连接并推进代次:写快照前按查询后的代次重算作用域键。
@@ -568,8 +651,29 @@ export async function fetchEndpoint(
         if (ep.module === "legacy") throw new ServiceError("args_unsupported", `端点 ${ep.id} 是 legacy 脚本,不接受 args`);
         argv.push("--args", JSON.stringify(args));
       }
+      // 短线历史端点:用本地 DuckDB 组装的上下文驱动现有 Python 计算逻辑,不访问网络。
+      // 只对已结束的历史日期、非 fresh 请求注入;当天/未覆盖/非有效日期返回 null 走原路径。
+      let localContextPath: string | null = null;
+      let localContextEnvKey: string | null = null;
+      if (consistency.mode !== "fresh" && hasHistoryDate) {
+        const shortlineMod = await import("./finance/shortline_history.ts");
+        if (shortlineMod.isShortlineLocalEndpoint(ep.id)) {
+          localContextPath = await shortlineMod.buildShortlineLocalContext(ctx.dataRoot, ep.id, args, req.now ?? new Date(), controller.signal);
+          localContextEnvKey = shortlineMod.SHORTLINE_LOCAL_CONTEXT_ENV;
+          if (localContextPath && historyScope) {
+            // 首次查询会打开只读连接并推进代次:写快照前按查询后的代次重算作用域键。
+            const refreshed = await historyDuckDbScope();
+            if (refreshed) {
+              historyScope = refreshed;
+              snapKey = snapshotKey(ep.id, symbol, args, historyScope);
+              breakerKey = breakerKeyOf(ctx.dataRoot, snapKey);
+            }
+          }
+        }
+      }
       // 取数进程:最小环境 + 该端点声明的 auth_env(只此一个;垂类声明过的另认设置页保存的)+ 用户显式的 TLS 降级开关
       const extra: Record<string, string> = { ...fetchProcessEnvOverrides() };
+      if (localContextPath && localContextEnvKey) extra[localContextEnvKey] = localContextPath;
       const authValue = ep.auth_env ? authEnvValue(ep.auth_env, ctx.dataRoot) : undefined;
       if (ep.auth_env && authValue) extra[ep.auth_env] = authValue;
       if (process.env.VRA_ALLOW_INSECURE_TLS) extra.VRA_ALLOW_INSECURE_TLS = process.env.VRA_ALLOW_INSECURE_TLS;
@@ -611,6 +715,14 @@ export async function fetchEndpoint(
       }, status === "partial" ? { partial: true } : undefined);
       return snap ? { ...result, fetched_at: snap.fetched_at } : result;
     } catch (e) {
+      const hist = historyFailureOf(e);
+      if (hist) {
+        if (hist.code === "aborted") throw new ServiceError("cancelled", "取数已取消");
+        const why = `历史库 ${hist.code}: ${hist.message}`;
+        breakerRecordFailure(breakerKey, why);
+        if (allowStale) { const stale = staleFallback(why); if (stale) return stale; }
+        throw new ServiceError(`history_${hist.code}`, hist.message);
+      }
       if (!(e instanceof ServiceError && e.code === "cancelled")) {
         const msg = e instanceof Error ? e.message : String(e);
         breakerRecordFailure(breakerKey, msg);
@@ -1103,6 +1215,41 @@ export function knowledgeRecall(ctx: ServiceContext, symbol: string, market: str
 /** 台账的记录种类(界面据此渲染表单);垂类没声明台账就是空表 */
 /* ---------------- 界面查询(BFF):按名字要一屏数据 ---------------- */
 
+/**
+ * 精简模式(pageQuery slim):只保留前端渲染一块所消费的信封字段。
+ * 移除 evidence、used_sources、primary_source、extra.text / computation / raw_files 等重字段;
+ * 保留 status / fetched_at / reason / missing / errors 与 extra 里的 result / settled / degraded。
+ * 未声明 `PageQueryDef.slim` 的查询不会走到这里(service.pageQuery 只在声明且请求 slim 时启用)。
+ */
+const SLIM_ENVELOPE_KEYS = ["status", "fetched_at", "reason", "missing", "errors", "degraded"] as const;
+const SLIM_EXTRA_KEYS = ["result", "settled", "degraded"] as const;
+const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+
+export function slimPageEnvelope(envelope: unknown): unknown {
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) return envelope;
+  const src = envelope as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of SLIM_ENVELOPE_KEYS) {
+    if (hasOwn(src, key)) out[key] = src[key];
+  }
+  const extra = src.extra;
+  if (extra && typeof extra === "object" && !Array.isArray(extra)) {
+    const ex = extra as Record<string, unknown>;
+    const slimExtra: Record<string, unknown> = {};
+    for (const key of SLIM_EXTRA_KEYS) {
+      if (hasOwn(ex, key)) slimExtra[key] = ex[key];
+    }
+    if (Object.keys(slimExtra).length > 0) out.extra = slimExtra;
+  }
+  return out;
+}
+
+export function slimPageBlock(block: PageBlockResult): PageBlockResult {
+  if (!block.envelope || typeof block.envelope !== "object") return block;
+  const { envelope, ...rest } = block;
+  return { ...rest, envelope: slimPageEnvelope(envelope) as Record<string, unknown> };
+}
+
 export interface PageBlockResult {
   id: string; title: string; note?: string;
   /** 默认收起(界面的事;数据照常取回) */
@@ -1290,7 +1437,7 @@ export interface PageQueryLog {
 
 export async function pageQuery(
   ctx: ServiceContext,
-  req: { query: string; symbol?: string; refresh?: boolean; blockArgs?: Record<string, Record<string, unknown>>; mode?: string; signal?: AbortSignal; request_id?: string },
+  req: { query: string; symbol?: string; refresh?: boolean; blockArgs?: Record<string, Record<string, unknown>>; mode?: string; slim?: boolean; signal?: AbortSignal; request_id?: string },
   /** 只给测试换掉真实取数/超时/日志;生产路径一律是 fetchEndpoint + 默认配置 */
   deps: {
     fetch?: typeof fetchEndpoint;
@@ -1368,7 +1515,14 @@ export async function pageQuery(
       }
     });
     try {
-      const p = fetch(ctx, { ...opts, endpoint, timeout_ms: budget, signal: ac.signal } as never);
+      const effectiveConsistency = (opts.consistency as Consistency | undefined) ?? consistency;
+      const p = fetch(ctx, {
+        stale_while_revalidate: effectiveConsistency.mode === "prefer_cache",
+        ...opts,
+        endpoint,
+        timeout_ms: budget,
+        signal: ac.signal,
+      } as never);
       return await Promise.race([p, abortP]);
     } finally {
       settled = true;
@@ -1387,23 +1541,39 @@ export async function pageQuery(
   const ctxDef = currentPlugin().pageContext;
   if (def.needsContext && ctxDef) {
     const probeSymbol = ctxDef.symbol ?? req.symbol;
+    const probeDataRoot = typeof ctx.dataRoot === "string" ? ctx.dataRoot : "";
     let resolved: { values: Record<string, unknown>; inject: Record<string, unknown> } | null = null;
     let probeError: string | undefined;
-    try {
-      // 🔴 解析上下文的那次取数**必须 fresh**:它算的是"此刻"(如当前时段),缓存住会被永久冻结。
-      //    端点自己也声明了从不缓存,这里是第二道 —— 同一个不变量两边都守,不指望另一边。
-      const probe = await budgetedFetch(ctxDef.endpoint, cfg.contextMs, {
-        ...(probeSymbol ? { symbol: probeSymbol } : {}),
-        consistency: { mode: "fresh" },
-      });
-      resolved = await ctxDef.resolve(probe.envelope, mode);
-      if (!resolved) {
-        const st = String((probe.envelope as { status?: unknown } | null)?.status ?? "unknown");
-        probeError = envelopeFailureReason(probe.envelope) || `上下文取数未返回可解析结果(状态 ${st})`;
+    /**
+     * 在线探针前的本地快速预检(可选):垂类能从本地事实确定上下文时直接命中,跳过在线取数。
+     * 只影响"要不要发这次上下文在线探针",不改变后续块的取数与降级逻辑。
+     */
+    if (parentSignal?.aborted) throw new ServiceError("cancelled", "取数已取消");
+    if (ctxDef.localResolve) {
+      try {
+        resolved = await ctxDef.localResolve({ dataRoot: probeDataRoot, mode, now: new Date().toISOString() });
+      } catch {
+        resolved = null; // 本地预检失败不阻断在线探针
       }
-    } catch (e) {
-      if (isCancelled(e)) throw e;
-      probeError = e instanceof Error ? e.message : String(e);
+    }
+    if (!resolved) {
+      try {
+        // 🔴 解析上下文的那次取数**必须 fresh**:它算的是"此刻"(如当前时段),缓存住会被永久冻结。
+        //    端点自己也声明了从不缓存,这里是第二道 —— 同一个不变量两边都守,不指望另一边。
+        const probeNow = new Date().toISOString();
+        const probe = await budgetedFetch(ctxDef.endpoint, cfg.contextMs, {
+          ...(probeSymbol ? { symbol: probeSymbol } : {}),
+          consistency: { mode: "fresh" },
+        });
+        resolved = await ctxDef.resolve(probe.envelope, mode, { dataRoot: probeDataRoot, now: probeNow });
+        if (!resolved) {
+          const st = String((probe.envelope as { status?: unknown } | null)?.status ?? "unknown");
+          probeError = envelopeFailureReason(probe.envelope) || `上下文取数未返回可解析结果(状态 ${st})`;
+        }
+      } catch (e) {
+        if (isCancelled(e)) throw e;
+        probeError = e instanceof Error ? e.message : String(e);
+      }
     }
     if (!resolved) {
       // 本地安全回退:把上次成功日历快照与本机历史日历提供给垂类 resolve,由它结合北京时间保守推算。
@@ -1591,8 +1761,10 @@ export async function pageQuery(
   };
   const logQuery = deps.onQueryLog ?? ((entry: PageQueryLog) => logEvent(entry.slow ? "warn" : "info", "page_query", { ...entry }));
   try { logQuery(queryLog); } catch { /* 日志失败不影响返回 */ }
+  // 只有垂类明确声明 `slim: true` 且调用方请求精简时才裁剪;其它查询忽略 slim,返回完整信封。
+  const outputBlocks = req.slim === true && def.slim === true ? blocks.map(slimPageBlock) : blocks;
   return {
-    query: name, title: def.title, intent: def.intent, context, blocks,
+    query: name, title: def.title, intent: def.intent, context, blocks: outputBlocks,
     ...(contextError ? { context_error: contextError } : {}),
     ...(contextPartial ? { context_partial: true } : {}),
     oldest_fetched_at: times.length ? times.reduce((a, b) => (a < b ? a : b)) : null,

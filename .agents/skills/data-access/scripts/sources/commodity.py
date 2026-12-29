@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -50,6 +51,7 @@ DRAM_SOURCES: list[dict[str, Any]] = [
 STALE_DAYS_FUT = 10     # 期货:超过 10 个自然日没有新交易日数据 = 异常(长假最多 9 天)
 STALE_DAYS_DRAM = 14    # DRAM 社区仓:周更 / 偶尔停更,超过 14 天视为陈旧
 WINDOW_POINTS = 120     # 期货:统计与 raw 共用的窗口(覆盖 30 日回看绰绰有余),保证每个证据数字都能从 raw_ref 复核
+DRAM_TIMEOUT = 8        # 单个社区仓 URL 的请求超时(秒);两个 URL 并行取,总时长受单次超时约束
 
 
 class CommodityError(RuntimeError):
@@ -193,21 +195,57 @@ def cn_commodity_futures(symbols: str = "CU0,SN0,AL0,NI0,SI0", now: Optional[dat
     return {"today": today, "items": out, "errors": errors, "guard": FUT_GUARD}
 
 
+def _dram_get_bytes(url: str, timeout: int = DRAM_TIMEOUT) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    return urllib.request.urlopen(req, timeout=timeout).read()
+
+
+def _dram_fetch_bodies(urls: list[str], timeout: int = DRAM_TIMEOUT) -> dict[str, tuple[str, Any]]:
+    """并行取各社区仓 URL;逐个 URL 的结果是 ("ok", bytes) 或 ("err", Exception),互不影响。"""
+    out: dict[str, tuple[str, Any]] = {}
+    if len(urls) <= 1:
+        for url in urls:
+            try:
+                out[url] = ("ok", _dram_get_bytes(url, timeout))
+            except Exception as e:  # noqa: BLE001 — 逐 URL 隔离
+                out[url] = ("err", e)
+        return out
+    with ThreadPoolExecutor(max_workers=min(4, len(urls))) as ex:
+        futs = {url: ex.submit(_dram_get_bytes, url, timeout) for url in urls}
+        for url in urls:
+            try:
+                out[url] = ("ok", futs[url].result())
+            except Exception as e:  # noqa: BLE001 — 逐 URL 隔离
+                out[url] = ("err", e)
+    return out
+
+
 def dram_spot_thermo(now: Optional[datetime] = None) -> dict:
-    """DDR5 / NAND TLC / DDR4 现货均价(GitHub 社区仓转录的 DRAMeXchange)。逐源隔离,全失败才抛。"""
+    """DDR5 / NAND TLC / DDR4 现货均价(GitHub 社区仓转录的 DRAMeXchange)。逐源隔离,全失败才抛。
+    两个不同 URL 并行取(单次 timeout ~8s),同一 URL 只取一次并共享解析结果与 raw 落盘。"""
     today = _sh_today(now)
-    cache: dict[str, tuple[dict, Optional[str]]] = {}
+    urls = list(dict.fromkeys(src["url"] for src in DRAM_SOURCES))
+    fetched = _dram_fetch_bodies(urls)
+    loaded: dict[str, Any] = {}
+    for url in urls:
+        kind, val = fetched[url]
+        if kind == "err":
+            loaded[url] = val
+            continue
+        try:
+            payload = json.loads(val)
+            if not isinstance(payload, dict):
+                raise CommodityError("社区仓返回的不是 JSON 对象(结构变了)")
+            loaded[url] = (payload, record_raw(val, "json", url))
+        except Exception as e:  # noqa: BLE001 — 解析失败归到该 URL,由引用它的源报出
+            loaded[url] = e
     out, errors = [], []
     for src in DRAM_SOURCES:
         try:
-            if src["url"] not in cache:
-                req = urllib.request.Request(src["url"], headers={"User-Agent": "Mozilla/5.0"})
-                body = urllib.request.urlopen(req, timeout=30).read()
-                payload = json.loads(body)
-                if not isinstance(payload, dict):
-                    raise CommodityError("社区仓返回的不是 JSON 对象(结构变了)")
-                cache[src["url"]] = (payload, record_raw(body, "json", src["url"]))
-            payload, raw_ref = cache[src["url"]]
+            entry = loaded[src["url"]]
+            if isinstance(entry, Exception):
+                raise entry
+            payload, raw_ref = entry
             rows = payload.get(src["path"])
             if not isinstance(rows, list) or not rows:
                 raise CommodityError(f"社区仓缺 {src['path']} 序列或为空(结构变了)")

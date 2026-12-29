@@ -15,7 +15,7 @@ import { fetchEndpoint, ServiceError, type ServiceContext } from "../service.ts"
 import { klineBars } from "./abnormal.ts";
 import { readRawDoc } from "./candidates.ts";
 import { historyCoverage, historyTradingWindow } from "./history_store.ts";
-import { readHistoryPoolDoc } from "./history_derived.ts";
+import { preloadHistoryDays, readHistoryPoolDoc } from "./history_derived.ts";
 import { isDuckDbHistoryEnabled } from "./history_duckdb.ts";
 import { SCHEDULE_TZ, failedNote } from "./schedule.ts";
 
@@ -220,6 +220,12 @@ export async function reviewTiers(ctx: ServiceContext, query: Record<string, str
   ]);
   const prevDays: [string | null, string | null] = [prevDates[0] ?? null, prevDates[1] ?? null];
   if (!prevDays[0] || !prevDays[1]) gaps.push("前两个交易日没找到(上证A股指数日 K 没取到),「连续集中」分不出来");
+  if (duckOn) {
+    const preloadDates = prevDays.filter((d): d is string => Boolean(d) && d! < clock.day);
+    if (preloadDates.length) {
+      await preloadHistoryDays(ctx.dataRoot, preloadDates, { forceBase: true, query: { signal } });
+    }
+  }
   const prevPools = await Promise.all(prevDays.map((d) => (d ? pool(d) : Promise.resolve({ stocks: null, note: "" }))));
   prevDays.forEach((d, i) => { if (d && !prevPools[i]!.stocks) gaps.push(`${d} 的涨停池没取到${prevPools[i]!.note ? `(${prevPools[i]!.note})` : ""},「连续集中」分不出来`); });
   const reasons = parseReasons(reasonDoc);

@@ -17,10 +17,18 @@ from datetime import datetime
 from typing import Any, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from sources import astock_ported as P  # noqa: E402
 from sources import shortline as S  # noqa: E402
 from sources import sina  # noqa: E402
 from sources._http import DataNotAvailable  # noqa: E402
+
+def _P():
+    """延迟导入 astock_ported(会拉起 pandas);只在实际取通达信盘后包时才需要。"""
+    mod = globals().get("P")
+    if mod is None:
+        from sources import astock_ported as mod
+        globals()["P"] = mod
+    return mod
+
 
 # ---------------------------------------------------------------- 昨日梯队
 
@@ -117,7 +125,7 @@ def build_turnover_top(date: Optional[str] = None, top: int = 10) -> dict:
     else:
         from sources.astock_defaults import latest_trading_day
         day = latest_trading_day(_TDX_HOUR)
-    frame = P.tdx_daily_package(day)
+    frame = _P().tdx_daily_package(day)
     dates = {str(x) for x in frame["date"].unique()}
     if dates != {day}:
         raise DataNotAvailable(f"通达信盘后包的日期是 {sorted(dates)}，不是 {day}")

@@ -12,11 +12,13 @@
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import re
 import statistics
 import time
+from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
 from datetime import datetime, timezone
 from typing import Optional
@@ -168,7 +170,20 @@ def tw_monthly_revenue(tickers: str = TW_DEFAULT, years: int = 2, now: Optional[
 #    「分组统计后聚合的中位」，别写成「全市场挂单中位价」。
 FARM_BASE = "https://500.farm/vastai/grafana.v2/api/datasources/proxy/uid/EdgV2xcnz/api/v1"
 FARM_QUERY = 'quantile(0.5, vastai_v2_ondemand_price_median_dollars{gpu_name="%s", rented="no"})'
+# 多型号合并查询:一次 query_range 用正则匹配全部型号,按 gpu_name 分组返回多条序列。
+# 注意 PromQL 的聚合 by 写法:`quantile(0.5, expr) by (gpu_name)`。
+FARM_QUERY_ALL = 'quantile(0.5, vastai_v2_ondemand_price_median_dollars{gpu_name=~"%s", rented="no"}) by (gpu_name)'
+FARM_COUNT_QUERY = 'sum by (rented) (vastai_v2_gpu_count{gpu_name="%s"})'
+FARM_COUNT_QUERY_ALL = 'sum by (rented, gpu_name) (vastai_v2_gpu_count{gpu_name=~"%s"})'
 FARM_DAYS = 365
+# 页面块默认 20s 超时:这里把 500.farm 同 host 的全部请求压进总预算内(同 host 仍串行限频,不绕过 _HostThrottle)。
+# 合并查询失败/结构变化时逐型号回退也受同一总预算约束,不会把总时长拖过页面块超时。
+FARM_TOTAL_BUDGET_SEC = 13.0
+FARM_HISTORY_TIMEOUT = 10
+FARM_HISTORY_SINGLE_TIMEOUT = 8
+FARM_COUNT_TIMEOUT = 4
+FARM_COUNT_SINGLE_TIMEOUT = 2
+KALSHI_TIMEOUT = 8
 # 🔴 这里的型号名是 **500.farm 的 label 原文**，与 Vast 现货那边的参数不是一回事
 #    （那边 "H100"，这里 "H100 SXM"）。写错不会报错，只会安静地返回空序列。
 FARM_GPUS = ("B200", "H100 SXM", "A100 SXM4")
@@ -177,34 +192,36 @@ FARM_SOURCE = ("500.farm 对 Vast.ai 可租挂单的逐日中位统计(按机型
 SPOT_SOURCE = "现货 = 走势曲线的最新采样点(与曲线同源同算法,两处数字严格一致);另附当前市场挂单卡数做规模读数"
 
 
-def _farm_history(gpu: str) -> dict:
-    """单卡近一年逐日中位价。points = [[unix**秒**, 美元价], ...] 升序。
+class _FarmBudget:
+    """500.farm 同 host 请求总时限预算(含合并查询失败后的逐型号回退)。"""
 
-    🔴 单位是**秒**。前端图表按秒收（它自己 ×1000）——给毫秒的话时间轴会被推到公元 5 万多年，
-       表现是横轴刻度变成 58612 这种数字、曲线拉成一条直线，看着像"图坏了"。
-    ⚠️ 一张卡失败不拖垮整个端点：收敛成 error 项，由 mapper 决定降级到什么程度。
-    """
-    now = int(time.time())
-    url = FARM_BASE + "/query_range?" + urllib.parse.urlencode(
-        {"query": FARM_QUERY % gpu, "start": now - FARM_DAYS * 86400, "end": now, "step": 86400})
-    try:
-        r = http_get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=60, ext="json")
-    except Exception as e:  # noqa: BLE001
-        return {"gpu": gpu, "error": f"500.farm 请求失败:{type(e).__name__}: {str(e)[:120]}"}
-    raw = getattr(r, "_vra_raw_ref", None)
-    if r.status_code >= 400:
-        return {"gpu": gpu, "error": f"500.farm HTTP {r.status_code}", "raw_ref": raw}
-    try:
-        body = r.json()
-    except Exception as e:  # noqa: BLE001
-        return {"gpu": gpu, "error": f"500.farm 响应不是 JSON:{type(e).__name__}", "raw_ref": raw}
-    result = ((body or {}).get("data") or {}).get("result") or []
-    if not result:
-        # 统计站没有这个型号的序列 = 市场状态 / 型号名变更，不是故障
-        return {"gpu": gpu, "unavailable": True, "raw_ref": raw,
-                "note": "统计站暂无该型号的历史序列(市场状态或型号名变更)"}
+    def __init__(self, seconds: float = FARM_TOTAL_BUDGET_SEC):
+        self.deadline = time.monotonic() + max(0.0, float(seconds))
+
+    def timeout(self, want: float) -> float:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0.05:
+            raise TimeoutError("500.farm 请求超出总时限预算")
+        return max(0.5, min(float(want), remaining))
+
+
+def _farm_get(url: str, timeout: float, budget: Optional[_FarmBudget] = None):
+    if budget is not None:
+        timeout = budget.timeout(timeout)
+    # 单次请求不内层重试:超时预算由 _FarmBudget 统一控制,避免 http_get 默认重试把总时长成倍放大
+    return http_get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=int(max(1, math.ceil(timeout))), ext="json", retries=0)
+
+
+def _farm_gpu_regex(gpus: tuple[str, ...] = FARM_GPUS) -> str:
+    # 只转义正则元字符,不把空格变成 "\ "(PromQL 字符串字面量不认这种转义)
+    def esc(value: str) -> str:
+        return re.sub(r"([\\.^$*+?()\[\]{}|])", r"\\\1", value)
+    return "|".join(esc(g) for g in gpus)
+
+
+def _parse_farm_series(gpu: str, values, raw: Optional[str]) -> dict:
     points, bad = [], 0
-    for pair in result[0].get("values") or []:
+    for pair in values or []:
         try:
             ts, val = pair[0], pair[1]
             price = float(val)
@@ -223,16 +240,95 @@ def _farm_history(gpu: str) -> dict:
             "dropped": bad, "raw_ref": raw}
 
 
-def _farm_count(gpu: str) -> Optional[dict]:
+def _farm_history(gpu: str, budget: Optional[_FarmBudget] = None) -> dict:
+    """单卡近一年逐日中位价。points = [[unix**秒**, 美元价], ...] 升序。
+
+    🔴 单位是**秒**。前端图表按秒收（它自己 ×1000）——给毫秒的话时间轴会被推到公元 5 万多年，
+       表现是横轴刻度变成 58612 这种数字、曲线拉成一条直线，看着像"图坏了"。
+    ⚠️ 一张卡失败不拖垮整个端点：收敛成 error 项，由 mapper 决定降级到什么程度。
+    """
+    now = int(time.time())
+    url = FARM_BASE + "/query_range?" + urllib.parse.urlencode(
+        {"query": FARM_QUERY % gpu, "start": now - FARM_DAYS * 86400, "end": now, "step": 86400})
+    try:
+        r = _farm_get(url, FARM_HISTORY_SINGLE_TIMEOUT, budget)
+    except Exception as e:  # noqa: BLE001
+        return {"gpu": gpu, "error": f"500.farm 请求失败:{type(e).__name__}: {str(e)[:120]}"}
+    raw = getattr(r, "_vra_raw_ref", None)
+    if r.status_code >= 400:
+        return {"gpu": gpu, "error": f"500.farm HTTP {r.status_code}", "raw_ref": raw}
+    try:
+        body = r.json()
+    except Exception as e:  # noqa: BLE001
+        return {"gpu": gpu, "error": f"500.farm 响应不是 JSON:{type(e).__name__}", "raw_ref": raw}
+    result = ((body or {}).get("data") or {}).get("result") or []
+    if not result:
+        # 统计站没有这个型号的序列 = 市场状态 / 型号名变更，不是故障
+        return {"gpu": gpu, "unavailable": True, "raw_ref": raw,
+                "note": "统计站暂无该型号的历史序列(市场状态或型号名变更)"}
+    return _parse_farm_series(gpu, result[0].get("values") or [], raw)
+
+
+def _farm_histories(gpus: tuple[str, ...] = FARM_GPUS, budget: Optional[_FarmBudget] = None) -> list[dict]:
+    """一次 query_range 取多个型号的近一年曲线;按 metric.gpu_name 分组。
+    源不返回多序列 / 结构变化时逐型号回退(仍然逐卡错误隔离)。"""
+    now = int(time.time())
+    url = FARM_BASE + "/query_range?" + urllib.parse.urlencode(
+        {"query": FARM_QUERY_ALL % _farm_gpu_regex(gpus), "start": now - FARM_DAYS * 86400, "end": now, "step": 86400})
+    fallback = lambda: [_farm_history(g, budget) for g in gpus]
+    try:
+        r = _farm_get(url, FARM_HISTORY_TIMEOUT, budget)
+    except Exception:  # noqa: BLE001 — 合并失败回退逐型号(总预算内)
+        return fallback()
+    raw = getattr(r, "_vra_raw_ref", None)
+    if r.status_code >= 400:
+        return [{"gpu": g, "error": f"500.farm HTTP {r.status_code}", "raw_ref": raw} for g in gpus]
+    try:
+        body = r.json()
+    except Exception:  # noqa: BLE001
+        return fallback()
+    if not isinstance(body, dict) or body.get("status") == "error" or body.get("error"):
+        return fallback()
+    data = body.get("data")
+    if not isinstance(data, dict) or "result" not in data or not isinstance(data.get("result"), list):
+        return fallback()
+    result = data.get("result") or []
+    if result and not any(
+        isinstance(it, dict) and isinstance((it.get("metric") or {}).get("gpu_name"), str)
+        for it in result
+    ):
+        # 返回了序列但没有 gpu_name 标签:可能源不支持多序列分组,回退逐型号解析
+        return fallback()
+    by_gpu: dict[str, dict] = {}
+    for item in result:
+        if not isinstance(item, dict):
+            continue
+        metric_obj = item.get("metric")
+        metric: dict = metric_obj if isinstance(metric_obj, dict) else {}
+        name = metric.get("gpu_name")
+        if name in gpus and name not in by_gpu:
+            by_gpu[name] = item
+    out: list[dict] = []
+    for g in gpus:
+        item = by_gpu.get(g)
+        if item is None:
+            out.append({"gpu": g, "unavailable": True, "raw_ref": raw,
+                        "note": "统计站暂无该型号的历史序列(市场状态或型号名变更)"})
+        else:
+            out.append(_parse_farm_series(g, item.get("values") or [], raw))
+    return out
+
+
+def _farm_count(gpu: str, budget: Optional[_FarmBudget] = None) -> Optional[dict]:
     """当前市场挂单卡数：{available: 可租, total: 全市场}。
 
     ⚠️ 这是**装饰性规模读数**，不是信号本体：拿不到就返回 None，界面上那一行自然缺席，
        不进 errors（为一个配角把整个温度计标成 partial，会淹掉真正的失败）。
     """
     url = FARM_BASE + "/query?" + urllib.parse.urlencode(
-        {"query": 'sum by (rented) (vastai_v2_gpu_count{gpu_name="%s"})' % gpu})
+        {"query": FARM_COUNT_QUERY % gpu})
     try:
-        r = http_get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30, ext="json")
+        r = _farm_get(url, FARM_COUNT_SINGLE_TIMEOUT, budget)
         if r.status_code >= 400:
             return None
         result = ((r.json() or {}).get("data") or {}).get("result") or []
@@ -248,6 +344,54 @@ def _farm_count(gpu: str) -> Optional[dict]:
         return None
     return {"available": by_rented.get("no"), "total": by_rented.get("any")}
 
+
+def _farm_counts(gpus: tuple[str, ...] = FARM_GPUS, budget: Optional[_FarmBudget] = None) -> list[Optional[dict]]:
+    """一次 query 取全部型号的挂单卡数;结构变化/失败时逐型号回退(拿不到给 None)。"""
+    url = FARM_BASE + "/query?" + urllib.parse.urlencode(
+        {"query": FARM_COUNT_QUERY_ALL % _farm_gpu_regex(gpus)})
+    fallback = lambda: [_farm_count(g, budget) for g in gpus]
+    try:
+        r = _farm_get(url, FARM_COUNT_TIMEOUT, budget)
+    except Exception:  # noqa: BLE001
+        return fallback()
+    if r.status_code >= 400:
+        return [None for _ in gpus]
+    try:
+        body = r.json()
+    except Exception:  # noqa: BLE001
+        return fallback()
+    if not isinstance(body, dict) or body.get("status") == "error" or body.get("error"):
+        return fallback()
+    data = body.get("data")
+    if not isinstance(data, dict) or "result" not in data or not isinstance(data.get("result"), list):
+        return fallback()
+    result = data.get("result") or []
+    if result and not any(
+        isinstance(it, dict) and isinstance((it.get("metric") or {}).get("gpu_name"), str)
+        for it in result
+    ):
+        return fallback()
+    by_gpu: dict[str, dict[str, int]] = {g: {} for g in gpus}
+    for item in result:
+        if not isinstance(item, dict):
+            continue
+        metric_obj = item.get("metric")
+        metric: dict = metric_obj if isinstance(metric_obj, dict) else {}
+        name, rented = metric.get("gpu_name"), metric.get("rented")
+        if name not in by_gpu or not rented:
+            continue
+        try:
+            by_gpu[name][str(rented)] = int(float(item["value"][1]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    out: list[Optional[dict]] = []
+    for g in gpus:
+        m = by_gpu[g]
+        if "no" not in m and "any" not in m:
+            out.append(None)
+        else:
+            out.append({"available": m.get("no"), "total": m.get("any")})
+    return out
 
 def _spot_from_history(hist_row: dict, count: Optional[dict]) -> dict:
     """现货 = 走势曲线的**最后一个点**。
@@ -283,7 +427,7 @@ def _contract_month(token: str) -> Optional[str]:
 def _kalshi_forward() -> dict:
     """同一 series 下可能同时有多个合约月:按合约月分组,只用**最近的一个月**(不跨月混排),并把该月写进结果。"""
     try:
-        r = http_get(KALSHI_API, timeout=40, ext="json")
+        r = http_get(KALSHI_API, timeout=KALSHI_TIMEOUT, ext="json", retries=0)
     except Exception as e:  # noqa: BLE001
         return {"error": f"Kalshi 请求失败:{type(e).__name__}: {str(e)[:120]}"}
     raw = getattr(r, "_vra_raw_ref", None)
@@ -333,10 +477,16 @@ def gpu_rent_thermometer(gpus: str = "", now: Optional[datetime] = None) -> dict
     """
     n = now or datetime.now(timezone.utc)
     now = (n if n.tzinfo else n.replace(tzinfo=timezone.utc)).astimezone(SHANGHAI)
-    # 曲线先取，现货由它派生 —— 两处数字必须严格一致（见 _spot_from_history）
-    history = [_farm_history(g) for g in FARM_GPUS]
-    spot = [_spot_from_history(h, _farm_count(h["gpu"])) for h in history]
-    forward = _kalshi_forward()
+    # 曲线先取，现货由它派生 —— 两处数字必须严格一致（见 _spot_from_history）。
+    # 500.farm 同 host 请求(合并曲线 + 合并挂单数)受总预算约束且保持限频;
+    # Kalshi 是不同 host,与 500.farm 并行取以压低总时长。
+    budget = _FarmBudget(FARM_TOTAL_BUDGET_SEC)
+    with ThreadPoolExecutor(max_workers=1) as ex:
+        fwd_fut = ex.submit(contextvars.copy_context().run, _kalshi_forward)
+        history = _farm_histories(FARM_GPUS, budget)
+        counts = _farm_counts(tuple(h["gpu"] for h in history), budget)
+        forward = fwd_fut.result()
+    spot = [_spot_from_history(h, c) for h, c in zip(history, counts)]
     # 只有"现货每张卡都是 error 且远期也 error"才算全部失败;"无在租报价"是市场状态(有效响应),不算失败
     spot_all_failed = bool(spot) and all("error" in s for s in spot)
     if spot_all_failed and "error" in forward:

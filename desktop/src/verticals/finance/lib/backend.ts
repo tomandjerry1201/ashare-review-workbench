@@ -669,6 +669,8 @@ export const backend = {
    */
   page: (query: string, opts: {
     symbol?: string; refresh?: boolean; mode?: "live"; blockArgs?: Record<string, Record<string, unknown>>;
+    /** 只对后端声明 slim 的查询生效:裁掉信封里前端不消费的重字段(evidence 等) */
+    slim?: boolean;
     signal?: AbortSignal; timeoutMs?: number;
   } = {}) =>
     call<PageResult>(`/page/${encodeURIComponent(query)}`, {
@@ -679,6 +681,7 @@ export const backend = {
         ...(opts.refresh ? { refresh: true } : {}),
         ...(opts.mode ? { mode: opts.mode } : {}),
         ...(opts.blockArgs ? { blockArgs: opts.blockArgs } : {}),
+        ...(opts.slim ? { slim: true } : {}),
       }),
     }, { dedupe: !opts.refresh, timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS.page }),
 

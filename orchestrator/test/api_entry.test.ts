@@ -169,7 +169,8 @@ test("大响应分块发送:Content-Length 与正文完整（中文多字节跨�
   const port = await listen(server);
   try {
     const res = await fetch(`http://127.0.0.1:${port}/runs/r1/report`, {
-      headers: { Authorization: `Bearer ${TOKEN}` },
+      // 这段测的是未压缩的大响应分块发送与 Content-Length;fetch 默认会带 gzip 并自动解压
+      headers: { Authorization: `Bearer ${TOKEN}`, "Accept-Encoding": "identity" },
     });
     assert.equal(res.status, 200);
     const raw = Buffer.from(await res.arrayBuffer());

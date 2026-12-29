@@ -68,7 +68,7 @@ export interface DayHead { context: PageContext | null; contextError: string | n
 /** 第一步:业务日 + 情绪四项。`date` 不给 = 后端解析的默认那天 */
 export async function loadEmotion(opts: { date?: string; refresh?: boolean }) {
   try {
-    const page = await backend.page("shortline", { ...(opts.refresh ? { refresh: true } : {}), ...(opts.date ? { blockArgs: { emotion: { date: opts.date } } } : {}) });
+    const page = await backend.page("shortline", { slim: true, ...(opts.refresh ? { refresh: true } : {}), ...(opts.date ? { blockArgs: { emotion: { date: opts.date } } } : {}) });
     const ctx = page.context as (PageContext & { error?: string }) | null;
     const contextError = ctx && typeof ctx.error === "string" ? ctx.error : null;
     const emotion = panelOf<EmotionResult>(page.blocks.find((b) => b.id === "emotion"));
@@ -86,7 +86,7 @@ export type BlockQuery = "shortline_facts" | "shortline_themes" | "shortline_cyc
 
 export async function loadBlocks(query: BlockQuery, ids: string[], date: string, refresh: boolean): Promise<Record<string, Panel<unknown>>> {
   try {
-    const page = await backend.page(query, { ...(refresh ? { refresh: true } : {}), blockArgs: Object.fromEntries(ids.map((id) => [id, { date }])) });
+    const page = await backend.page(query, { slim: true, ...(refresh ? { refresh: true } : {}), blockArgs: Object.fromEntries(ids.map((id) => [id, { date }])) });
     return Object.fromEntries(ids.map((id) => [id, panelOf(page.blocks.find((b) => b.id === id))]));
   } catch (e) {
     return Object.fromEntries(ids.map((id) => [id, failed(e)]));

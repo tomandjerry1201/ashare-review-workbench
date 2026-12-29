@@ -217,6 +217,8 @@ export const DATASOURCE_RUNTIME_ENV_KEYS = [
   "VRA_FETCH_CONCURRENCY", "VRA_FETCH_QUEUE_TIMEOUT_MS",
   "VRA_FETCH_MAX_BUFFER_MB", "VRA_FETCH_MAX_BUFFER_BYTES", "VRA_FETCH_KILL_GRACE_MS",
   "VRA_ALLOW_INSECURE_TLS",
+  // 历史短线端点本地上下文 JSON 路径(仅 fetchEndpoint 显式传入;不含密钥)
+  "ASTOCK_SHORTLINE_LOCAL_CONTEXT",
 ];
 /** 取数脚本(联网进程)的最小环境:只加代理、证书与数据源限流/锁配置;**不含任何模型密钥 / Agent 配置目录** */
 export const FETCH_ENV_KEYS = [...BASE_ENV_KEYS, "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy",

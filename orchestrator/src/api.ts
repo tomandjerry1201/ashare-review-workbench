@@ -39,6 +39,7 @@ import { VIEWER_CSP } from "./viewer.ts";
 import { cleanupLocalAgentsOnShutdown, loadSavedAgentPaths, setParentShutdownDelegate } from "./local_agent_runtime.ts";
 import { updateAction, updateStatus } from "./update_check.ts";
 import { API_COOKIE, API_PORT, PRODUCT_NAME } from "./brand.ts";
+import { appendVary, gzipJsonIfAccepted, isJsonContentType } from "./http_gzip.ts";
 const MAX_BODY = 256 * 1024;
 /** 读取请求体的总时限（毫秒，含慢连接逐字节拖拽）；可用 VRA_BODY_TIMEOUT_MS 覆盖。 */
 export const DEFAULT_BODY_TIMEOUT_MS = 30_000;
@@ -123,9 +124,40 @@ function send(
   }
   const data = typeof body === "string" ? body : (JSON.stringify(body) ?? "");
   const length = Buffer.byteLength(data);
-  const csp = type.startsWith("text/html") ? { "Content-Security-Policy": htmlCsp } : {};
-  res.writeHead(code, { "Content-Type": type, "Content-Length": length, ...SECURITY_HEADERS, ...csp });
+  const csp: Record<string, string> = type.startsWith("text/html") ? { "Content-Security-Policy": htmlCsp } : {};
+  const headers: Record<string, string | number> = { "Content-Type": type, ...SECURITY_HEADERS, ...csp };
+  // 普通 JSON 响应按 Accept-Encoding 压缩;SSE / 非 JSON / 小响应保持原样。
+  if (isJsonContentType(type)) {
+    headers.Vary = appendVary(res.getHeader("Vary"), "Accept-Encoding");
+    const accept = res.req?.headers["accept-encoding"];
+    return gzipJsonIfAccepted(data, type, accept).then((gz) => {
+      if (res.destroyed || res.writableEnded) return;
+      if (!gz) return writePlainBody(res, code, headers, data, length);
+      res.writeHead(code, { ...headers, "Content-Encoding": "gzip", "Content-Length": gz.length });
+      res.end(gz);
+    }).catch(() => {
+      if (res.destroyed || res.writableEnded) return;
+      writePlainBody(res, code, headers, data, length);
+    });
+  }
+  res.writeHead(code, { ...headers, "Content-Length": length });
   // 小响应一次写完；大响应分块写并尊重背压，避免 JSON 字符串之外再整份复制成 Buffer。
+  if (length <= SEND_CHUNK_BYTES) {
+    res.end(data);
+    return;
+  }
+  return streamResponseBody(res, data);
+}
+
+function writePlainBody(
+  res: http.ServerResponse,
+  code: number,
+  headers: Record<string, string | number>,
+  data: string,
+  length: number,
+): void | Promise<void> {
+  if (res.destroyed || res.writableEnded) return;
+  res.writeHead(code, { ...headers, "Content-Length": length });
   if (length <= SEND_CHUNK_BYTES) {
     res.end(data);
     return;
@@ -555,14 +587,15 @@ export function createApiServer(ctx: ServiceContext, opts: ApiServerOptions): ht
       if (req.method === "GET" && url.pathname === "/endpoints") return send(res, 200, listEndpoints(ctx, { layer: q.layer, market: q.market, q: q.q, enabled_only: q.enabled_only === "1", for_ui: q.all !== "1" }));
       // 界面查询:页面按**名字**要一屏数据,不点名物理端点(见 service.pageQuery)
       if (req.method === "GET" && parts[0] === "page" && parts[1] && parts.length === 2) {
-        return await withAbort(req, res, async (signal) => send(res, 200, await pageQuery(ctx, { query: parts[1], symbol: q.symbol, refresh: q.refresh === "1", ...(q.mode ? { mode: q.mode } : {}), signal, request_id: requestId })));
+        const slim = q.slim === "1" || q.slim === "true";
+        return await withAbort(req, res, async (signal) => send(res, 200, await pageQuery(ctx, { query: parts[1], symbol: q.symbol, refresh: q.refresh === "1", ...(q.mode ? { mode: q.mode } : {}), ...(slim ? { slim: true } : {}), signal, request_id: requestId })));
       }
       // 用户在界面上拨过某个块参数的那次查询走 POST:参数是结构化的,塞查询串会变成字符串猜类型。
       // ⚠️ 能拨哪些键由垂类的 `userArgs` 白名单说了算,这里不放宽(见 service.pickUserArgs)。
       if (req.method === "POST" && parts[0] === "page" && parts[1] && parts.length === 2) {
         return await withAbort(req, res, async (signal) => {
-          const b = (await readBody(req)) as { symbol?: string; refresh?: boolean; blockArgs?: Record<string, Record<string, unknown>>; mode?: string };
-          return send(res, 200, await pageQuery(ctx, { query: parts[1], symbol: b?.symbol, refresh: b?.refresh === true, blockArgs: b?.blockArgs, ...(b?.mode !== undefined ? { mode: b.mode } : {}), signal, request_id: requestId }));
+          const b = (await readBody(req)) as { symbol?: string; refresh?: boolean; blockArgs?: Record<string, Record<string, unknown>>; mode?: string; slim?: boolean };
+          return send(res, 200, await pageQuery(ctx, { query: parts[1], symbol: b?.symbol, refresh: b?.refresh === true, blockArgs: b?.blockArgs, ...(b?.mode !== undefined ? { mode: b.mode } : {}), ...(b?.slim === true ? { slim: true } : {}), signal, request_id: requestId }));
         });
       }
       // 多空辩论:开一场 → 逐个阶段推进(一次一个,界面据此逐段显示)

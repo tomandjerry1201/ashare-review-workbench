@@ -279,3 +279,33 @@ test("🔴 AI 复盘写作中某一次静默刷新没取到:进度留着、标�
     assert.match(src, /const r = st\.state === "done" \? st\.data : null;/, `${f}:轮询按留着的内容判断写完没有`);
   }
 });
+
+test("视图短期缓存:按 id|day|days 分键、TTL 内命中、过期/删除/清空失效,错误不缓存", async () => {
+  await withRenderer(async (r) => {
+    const m = await r.load(`${DIR}/useView.ts`);
+    m.clearViewCache();
+    assert.ok(m.VIEW_CACHE_TTL_MS >= 60_000 && m.VIEW_CACHE_TTL_MS <= 120_000, "TTL 在 60–120 秒");
+    const k = m.viewCacheKey("shortline_history", "2026-10-09", 30);
+    assert.notEqual(k, m.viewCacheKey("shortline_history", "2026-10-09", 10), "窗口不同不共键");
+    assert.notEqual(k, m.viewCacheKey("shortline_history", "2026-10-08", 30), "日期不同不共键");
+    assert.notEqual(k, m.viewCacheKey("shortline_samples", "2026-10-09", 30), "视图不同不共键");
+    assert.equal(m.readViewCache(k, 1000), undefined);
+    const data = { series: [1, 2, 3], generated_at: "2026-10-09T08:00:00Z" };
+    m.writeViewCache(k, data, 1000);
+    assert.deepEqual(m.readViewCache(k, 1000 + m.VIEW_CACHE_TTL_MS - 1), data, "TTL 内命中");
+    assert.equal(m.readViewCache(k, 1000 + m.VIEW_CACHE_TTL_MS + 1), undefined, "过期不返回");
+    m.writeViewCache(k, data, 5000);
+    m.deleteViewCache(k);
+    assert.equal(m.readViewCache(k, 5001), undefined, "手动刷新/保存后重读会先删旧缓存");
+    m.writeViewCache(k, data, 9000);
+    m.clearViewCache();
+    assert.equal(m.readViewCache(k, 9001), undefined, "清空缓存");
+
+    const hook = readFileSync(new URL("../src/verticals/finance/shortline/useView.ts", import.meta.url), "utf8");
+    assert.match(hook, /if \(!refresh && !quiet\) \{/, "手动刷新 / 保存后重读绕过缓存");
+    assert.match(hook, /deleteViewCache\(key\)/, "刷新/重读前清掉旧缓存");
+    const catchBlock = hook.slice(hook.indexOf(".catch("), hook.indexOf(".finally("));
+    assert.doesNotMatch(catchBlock, /writeViewCache/, "错误结果不写入缓存");
+    assert.match(hook, /\.then\(\(data\) => \{\s*if \(ctl\.signal\.aborted\) return;\s*writeViewCache\(key, data\);/, "只缓存成功结果");
+  });
+});

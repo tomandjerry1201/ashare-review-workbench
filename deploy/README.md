@@ -15,7 +15,7 @@
 - nginx 已同步 HSTS / `proxy_hide_header` / XFF / 脱敏日志并 reload；HTTPS `/a/` 302 跳转登录，`/a/login` 返回 200 且带 CSP/HSTS，`/comic/` 正常。
 - 剩余人工/风险项：
   - 旧 `/var/log/nginx/koma.access.log` 历史日志仍含旧 token query，建议按现有日志轮转策略尽快清理；不要在文档、工单或聊天中引用日志原文。
-  - 维护写入历史 DuckDB 需要 root 权限（库文件权限受限），并须严格按 §5 维护窗口先停服务、备份、加锁再写入。
+  - 历史数据目录 `/mnt/storage/data/astock` 已归运行用户 `admin:admin` 所有（目录 0700、库/备份文件 0600）；服务以 `admin` 只读打开，维护窗口停止服务后也可由 `admin` 或 root 备份/写入，仍须严格按 §5 维护窗口先停服务、备份、加锁再写入，不要在运行中的服务旁直接写库。
   - 离线依赖漏洞审计尚未执行（见 §8），不视为已通过。
   - 后续代码更新需以 `admin` 身份在 `desktop/` 用 `VRA_BASE_PATH=/a/ npm run build` 重建 `desktop/dist`，或重建后 `chown` 给运行用户，避免静态服务因属主/权限读不到产物；随后重启并检查 `/health`、`/health/ready`。
 
@@ -36,7 +36,7 @@ mkdir -p .local/state
 chown -R $(id -u):$(id -g) .local/state   # 或 chown 给 systemd 里的 User/Group
 ```
 
-- 历史行情库 `/mnt/storage/data/astock/astock.db` 由运行用户**只读**访问；库文件所在目录可按维护需要授权写权限，但运行时不会写入。
+- 历史行情库 `/mnt/storage/data/astock/astock.db` 及其目录归运行用户 `admin:admin` 所有（目录 0700、库文件 0600）：服务以 `admin` 只读打开，维护窗口以 `admin`（或 root）身份执行写入/建派生表；运行时不会写入。
 - 用 `--prod-static` 前必须先构建页面，且资源路径要和对外子路径一致：
 
 ```bash
@@ -118,6 +118,7 @@ journalctl -u vibe-astock.service -f
   4. 保留 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 和 `proxy_set_header X-Real-IP $remote_addr;`，以及 `X-Forwarded-Proto $scheme`、`X-Forwarded-Host $http_host`。登录失败限速只在 TCP 对端是回环且配置了受信代理时，取 `X-Forwarded-For` **最右侧**合法 IP。
   5. 安全响应头（CSP / `X-Frame-Options` / `Referrer-Policy` / `X-Content-Type-Options` / `Permissions-Policy`）由应用统一设置，nginx 不要再重复 `add_header`；哈希资源 `Cache-Control: public, max-age=31536000, immutable` 与 `index.html` `no-cache` 原样透传，不要覆盖统一过期时间。
   6. 保留 `client_max_body_size 64m`、`proxy_buffering off`、`proxy_request_buffering off`、`proxy_read_timeout 600s`、`proxy_send_timeout 600s`，以支持资料上传、研究任务和流式返回。
+  7. gzip：静态资源外可把 `application/json` 加进 `gzip_types`（保留 `gzip_vary on`、`gzip_proxied any`、`gzip_min_length 1024`），**不要把 `text/event-stream` 或流式接口加进去**。应用层（`orchestrator/src/api.ts` 与 `desktop/static-server.ts` 的 `/a/api` 代理）已对满足条件（`Accept-Encoding` 含 gzip、普通 JSON、≥1KB）的响应压缩并带 `Content-Encoding: gzip`、压缩后的 `Content-Length` 与 `Vary: Accept-Encoding`，nginx 对已带 `Content-Encoding` 的响应不会二次压缩；`proxy_buffering off` 下 SSE/流式接口仍直通不缓冲，普通 JSON 由 nginx gzip 兜底 buffering 不影响流式路径。
 - 不要把 5940 端口直接暴露给不可信网络；对外只开 nginx 的 HTTPS 443。
 - 修改后先检查再重载：
 
@@ -180,7 +181,7 @@ cp -a /mnt/storage/data/astock/astock.db /mnt/storage/data/astock/astock.db.bak-
 
 `status` 退出码 `0 = active`、`1 = free`；`acquire` 遇到有效锁返回 `2`；过期锁会自动回收。只有确认没有其他维护进程时才用 `--force` 释放。
 
-4. **校验与缺口**：`verify` 检查写入结果；真实库仍缺 `fund_daily`、`index_daily`、`market_breadth`、`app_daily_readings`、`app_settled_pool` 等表，相关读取按缺口或 `partial` 返回，不把缺失填成 0。`auction` 竞价字段等已有缺口见 [`docs/fork/统一历史数据源DuckDB方案_2026-12-28.md`](../docs/fork/统一历史数据源DuckDB方案_2026-12-28.md) §11.5 / §13。历史库文件权限受限，维护写入需 root 权限执行；不要在运行中的服务旁直接写库。
+4. **校验与缺口**：`verify` 检查写入结果；真实库仍缺 `fund_daily`、`index_daily`、`market_breadth`、`app_daily_readings`、`app_settled_pool` 等表，相关读取按缺口或 `partial` 返回，不把缺失填成 0。`auction` 竞价字段等已有缺口见 [`docs/fork/统一历史数据源DuckDB方案_2026-12-28.md`](../docs/fork/统一历史数据源DuckDB方案_2026-12-28.md) §11.5 / §13。历史库目录/文件归运行用户 `admin:admin` 所有（0700/0600），维护写入可由 `admin`（或 root）执行；不要在运行中的服务旁直接写库。
 
 5. **重启并检查**：
 

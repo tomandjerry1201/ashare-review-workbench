@@ -13,6 +13,8 @@ import { fetchEndpoint, ServiceError, type ServiceContext } from "../../service.
 import { klineBars } from "../abnormal.ts";
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
 import { consistencyFor, dailySeries, noteOf, retentionFloor, roundTo, validDate } from "./history.ts";
+import { preloadHistoryDays } from "../history_derived.ts";
+import { readHistoryStructureEnvelope, useLocalHistoryDay, viewHistoryEligibility } from "../history_batch.ts";
 
 export const WEEKLY_DAYS = 5;
 const CONCURRENCY = 3;
@@ -104,8 +106,19 @@ export async function shortlineWeekly(ctx: ServiceContext, query: Record<string,
   const refresh = query.refresh === "1";
 
   const { series, gaps } = await dailySeries(ctx, date, WEEKLY_DAYS, refresh, signal, now);
+  const hist = await viewHistoryEligibility(ctx.dataRoot, now, signal);
+  const localDates = new Set(
+    series.map((s) => s.date).filter((d) => useLocalHistoryDay(d, date, hist.today, refresh, hist.covers)),
+  );
+  if (localDates.size) {
+    await preloadHistoryDays(ctx.dataRoot, [...localDates], { needStructure: true, query: { signal } });
+  }
   const oldest = retentionFloor(now);
   const structures = await pool(series.map((s) => s.date), CONCURRENCY, async (d) => {
+    if (localDates.has(d)) {
+      const local = await readHistoryStructureEnvelope(ctx.dataRoot, d, { signal });
+      if (local) return { ...leadersOf(local.envelope), note: "" };
+    }
     try {
       const r = await fetchEndpoint(ctx, { endpoint: "cn_shortline_structure", args: { date: d }, consistency: consistencyFor(d, oldest, refresh && d === date), signal });
       const env = r.envelope as { status?: string };

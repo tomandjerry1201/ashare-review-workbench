@@ -572,6 +572,12 @@ export interface PageQueryDef {
   readonly blocks: readonly PageBlockDef[];
   /** 这一页要不要先解析业务上下文(见 `Plugin.pageContext`)。true = 要 */
   readonly needsContext?: boolean;
+  /**
+   * 是否允许调用方请求精简响应(HTTP `slim=1` / POST `{slim:true}`)。
+   * 只有声明为 true 的查询才会裁掉块信封里前端不消费的重字段(evidence、raw_files、text 等),
+   * 未声明或为 false 时忽略 slim 参数,返回完整信封。
+   */
+  readonly slim?: boolean;
 }
 
 /**
@@ -581,6 +587,21 @@ export interface PageQueryDef {
  *    换个垂类可能是"本期结算周期""当前排班"。Core 只知道**有这么一步**,
  *    不知道它靠哪个端点、算出什么。(Core 里连端点名都不该出现。)
  */
+/** 解析上下文时由 Core 透传的本地信息(可选:独立调用 resolve 时不需要) */
+export interface PageContextResolveContext {
+  readonly dataRoot?: string;
+  /** 本次解析的当前时刻(ISO);不传则 resolve 自取当前时间 */
+  readonly now?: string;
+}
+
+/** 上下文探针前的本地快速预检入参 */
+export interface PageContextLocalInput {
+  readonly dataRoot?: string;
+  readonly mode?: string;
+  /** 本地预检的当前时刻(ISO) */
+  readonly now?: string;
+}
+
 export interface PageContextDef {
   /** 解析上下文要先取哪个端点 */
   readonly endpoint: string;
@@ -593,6 +614,16 @@ export interface PageContextDef {
   readonly resolve: (
     envelope: unknown,
     mode?: string,
+    context?: PageContextResolveContext,
+  ) => { values: Record<string, unknown>; inject: Record<string, unknown> } | null | Promise<{ values: Record<string, unknown>; inject: Record<string, unknown> } | null>;
+  /**
+   * **在线探针前的本地快速预检(可选)**:本地事实已能确定上下文时返回结果,Core 跳过在线取数。
+   * 返回 null 表示本地证明不了,Core 照常走在线探针与本地回退;本地预检抛错也按 null 处理。
+   * ⚠️ 返回值必须与 `resolve` 同形(含 `values` / `inject`),且不得冻结会随时间变化的字段
+   *    (如当前时段由调用方每次按当前时间重算)。
+   */
+  readonly localResolve?: (
+    input: PageContextLocalInput,
   ) => { values: Record<string, unknown>; inject: Record<string, unknown> } | null | Promise<{ values: Record<string, unknown>; inject: Record<string, unknown> } | null>;
   /** 拿不到时给用户看的话 */
   readonly unavailable: string;
@@ -810,7 +841,7 @@ export const PLUGIN_SCHEMA = {
         type: "object", additionalProperties: false,
         required: ["title", "intent", "blocks"],
         properties: {
-          title: NONBLANK, intent: NONBLANK, needsContext: { type: "boolean" },
+          title: NONBLANK, intent: NONBLANK, needsContext: { type: "boolean" }, slim: { type: "boolean" },
           blocks: {
             type: "array", minItems: 1,
             items: {
@@ -1408,7 +1439,7 @@ function register(plugin: Plugin): void {
   // pageContext 里有 resolve 函数,ajv 表达不了 ⇒ 与下面那批一样手查形状
   if (plugin.pageContext !== undefined) {
     const pc = plugin.pageContext;
-    assertNoExtraKeys("pageContext", pc, ["endpoint", "symbol", "resolve", "unavailable", "modes"]);
+    assertNoExtraKeys("pageContext", pc, ["endpoint", "symbol", "resolve", "localResolve", "unavailable", "modes"]);
     if (pc.modes !== undefined) {
       const ms = pc.modes as unknown;
       if (!Array.isArray(ms) || ms.length === 0 || ms.some((m) => typeof m !== "string" || !/^[a-z][a-z0-9_]{0,31}$/.test(m)) || new Set(ms).size !== ms.length) {
@@ -1417,6 +1448,9 @@ function register(plugin: Plugin): void {
     }
     if (!pc.endpoint || typeof pc.endpoint !== "string") throw new Error("Plugin.pageContext.endpoint 必须是非空字符串");
     if (typeof pc.resolve !== "function") throw new Error("Plugin.pageContext.resolve 必须是函数");
+    if (pc.localResolve !== undefined && typeof pc.localResolve !== "function") {
+      throw new Error("Plugin.pageContext.localResolve 必须是函数或不提供");
+    }
     if (!pc.unavailable || typeof pc.unavailable !== "string") {
       throw new Error("Plugin.pageContext.unavailable 必须是非空字符串(拿不到上下文时给用户看的话)");
     }

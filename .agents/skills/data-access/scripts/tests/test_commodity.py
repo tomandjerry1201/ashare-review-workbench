@@ -199,3 +199,59 @@ def test_dram_contract_errors(monkeypatch):
     monkeypatch.setattr(commodity.urllib.request, "urlopen", lambda req, timeout=30: FakeResp(b"[1,2]"))
     with pytest.raises(commodity.CommodityError):
         commodity.dram_spot_thermo(now=NOW)
+
+
+def test_dram_fetches_parallel_with_tight_timeout(monkeypatch):
+    """两个社区仓 URL 并行请求,单次 timeout <= 8s;同一 URL 只取一次并各自 record_raw。"""
+    import threading
+    payloads = _dram_payload()
+    barrier = threading.Barrier(2, timeout=2.0)
+    seen = []
+    raws = []
+
+    class FakeResp:
+        def __init__(self, b): self._b = b
+        def read(self): return self._b
+
+    def fake_urlopen(req, timeout=30):
+        seen.append((req.full_url, timeout))
+        barrier.wait()  # 串行请求会在这里超时失败
+        return FakeResp(json.dumps(payloads[req.full_url]).encode())
+
+    monkeypatch.setattr(commodity.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(commodity, "record_raw", lambda body, ext, url: raws.append((url, ext)) or f"raw/{len(raws)}.json")
+    r = commodity.dram_spot_thermo(now=NOW)
+    assert set(i["key"] for i in r["items"]) == {"DDR5", "NAND_TLC", "DDR4"}
+    assert not r["errors"]
+    # 两个唯一 URL 各请求一次;timeout 收紧到 8s
+    assert len(seen) == 2 and {u for u, _ in seen} == set(payloads)
+    assert all(t is not None and t <= 8 for _, t in seen), seen
+    assert len(raws) == 2 and {u for u, _ in raws} == set(payloads)
+
+
+def test_dram_failure_isolation_and_raw_contract(monkeypatch):
+    """一个 URL 失败只影响引用它的源;另一个 URL 仍返回;全部失败才抛。"""
+    payloads = _dram_payload()
+    good_url = "https://raw.githubusercontent.com/titled-agent-001/ddr4-pricing-log/main/ddr4-pricing.json"
+    raws = []
+
+    class FakeResp:
+        def __init__(self, b): self._b = b
+        def read(self): return self._b
+
+    def fake_urlopen(req, timeout=30):
+        assert timeout <= 8
+        if req.full_url != good_url:
+            raise TimeoutError("github raw timeout")
+        return FakeResp(json.dumps(payloads[good_url]).encode())
+
+    monkeypatch.setattr(commodity.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(commodity, "record_raw", lambda body, ext, url: raws.append(url) or "raw/ddr4.json")
+    r = commodity.dram_spot_thermo(now=NOW)
+    assert [i["key"] for i in r["items"]] == ["DDR4"]
+    assert len(r["errors"]) == 2 and all("TimeoutError" in e for e in r["errors"])
+    assert raws == [good_url], "只对成功取到的 URL 落盘 raw,且只落一次"
+    # 全部失败 → 抛
+    monkeypatch.setattr(commodity.urllib.request, "urlopen", lambda req, timeout=30: (_ for _ in ()).throw(ConnectionError("down")))
+    with pytest.raises(commodity.CommodityError, match="全部失败"):
+        commodity.dram_spot_thermo(now=NOW)

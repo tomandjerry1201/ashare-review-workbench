@@ -318,6 +318,9 @@ def _run(a: argparse.Namespace) -> dict:
         record_error(res, ctx["source"], ctx["endpoint"], e)
         res["extra"]["traceback_tail"] = redact_text(traceback.format_exc()[-600:])
     res["extra"]["raw_files"] = [r.get("raw_ref") for r in ctx.get("raws", []) if r.get("raw_ref")]
+    if os.environ.get("ASTOCK_SHORTLINE_LOCAL_CONTEXT"):
+        res["extra"]["raw_binding"] = "duckdb"
+        res["extra"]["archive_derived"] = True
     res["extra"]["provenance"] = lib_versions(*ep.get("libs", []))
     res["fetched_at"] = now_iso()
     return res

@@ -23,9 +23,12 @@ import { lanLoginMiddlewares } from "./lan-auth.ts";
 import { createLanOriginGuard } from "./lan-origin-guard.ts";
 import { remoteAccessMiddlewares, type Middleware } from "./remote-access.ts";
 import { APP_CSP, applySecurityHeaders } from "./security-headers.ts";
+import { GZIP_MIN_BYTES, acceptsGzip, appendVary, gzipJsonIfAccepted, isJsonContentType } from "../orchestrator/src/http_gzip.ts";
 
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
 const NO_CACHE = "no-cache";
+/** 代理响应压缩只处理已知大小且不超过该上限的 JSON,避免在内存里无限攒流式/大文件响应 */
+const GZIP_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 const HOP_BY_HOP = new Set([
   "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
   "te", "trailer", "transfer-encoding", "upgrade",
@@ -183,10 +186,53 @@ function proxyApi(
       if (HOP_BY_HOP.has(key.toLowerCase())) continue;
       responseHeaders[key] = value;
     }
-    res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
-    res.flushHeaders();
-    upstreamRes.on("error", () => res.destroy());
-    upstreamRes.pipe(res);
+    const status = upstreamRes.statusCode ?? 502;
+    const contentType = String(upstreamRes.headers["content-type"] ?? "");
+    const rawLength = Number(upstreamRes.headers["content-length"]);
+    // API 层已压缩的响应带 Content-Encoding,原样透传;这里只补压未压缩的普通 JSON。
+    // SSE / 流式响应不是 JSON content-type,不会进这个分支,仍保持 flushHeaders + pipe 直通。
+    const compressible = req.method !== "HEAD" && !upstreamRes.headers["content-encoding"]
+      && isJsonContentType(contentType)
+      && acceptsGzip(req.headers["accept-encoding"])
+      && Number.isFinite(rawLength) && rawLength >= GZIP_MIN_BYTES && rawLength <= GZIP_MAX_BUFFER_BYTES;
+    if (!compressible) {
+      res.writeHead(status, responseHeaders);
+      res.flushHeaders();
+      upstreamRes.on("error", () => res.destroy());
+      upstreamRes.pipe(res);
+      return;
+    }
+    const chunks: Buffer[] = [];
+    upstreamRes.on("data", (chunk: Buffer | string) => {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    });
+    const failRaw = (): void => {
+      if (!res.destroyed && !res.writableEnded) res.destroy();
+    };
+    upstreamRes.on("error", failRaw);
+    upstreamRes.on("end", () => {
+      if (res.destroyed || res.writableEnded) return;
+      const raw = Buffer.concat(chunks);
+      void gzipJsonIfAccepted(raw, contentType, req.headers["accept-encoding"]).then((gz) => {
+        if (res.destroyed || res.writableEnded) return;
+        if (!gz) {
+          responseHeaders["content-length"] = String(raw.length);
+          res.writeHead(status, responseHeaders);
+          res.end(raw);
+          return;
+        }
+        responseHeaders["content-encoding"] = "gzip";
+        responseHeaders["content-length"] = String(gz.length);
+        responseHeaders["vary"] = appendVary(responseHeaders["vary"], "Accept-Encoding");
+        res.writeHead(status, responseHeaders);
+        res.end(gz);
+      }).catch(() => {
+        if (res.destroyed || res.writableEnded) return;
+        responseHeaders["content-length"] = String(raw.length);
+        res.writeHead(status, responseHeaders);
+        res.end(raw);
+      });
+    });
   });
   upstream.on("error", (error: NodeJS.ErrnoException) => {
     if (!res.headersSent) {

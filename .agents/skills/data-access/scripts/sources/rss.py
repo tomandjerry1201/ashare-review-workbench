@@ -74,9 +74,9 @@ def parse_feed(content: bytes, limit: int = 20) -> list[dict]:
     return items
 
 
-def _fetch_one(src: dict, per_source: int, timeout: int) -> dict:
+def _fetch_one(src: dict, per_source: int, timeout: int, retries: int = 1) -> dict:
     try:
-        r = http_get(src["url"], headers={"User-Agent": UA, "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5"}, timeout=timeout, ext="xml")
+        r = http_get(src["url"], headers={"User-Agent": UA, "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5"}, timeout=timeout, ext="xml", retries=retries)
         r.raise_for_status()
         ref = getattr(r, "_vra_raw_ref", None)
         return {"source": src["name"], "industry": src.get("hint"), "ok": True, "items": [{**it, "_raw": ref} for it in parse_feed(r.content, per_source)]}
@@ -84,7 +84,12 @@ def _fetch_one(src: dict, per_source: int, timeout: int) -> dict:
         return {"source": src["name"], "industry": src.get("hint"), "ok": False, "error": f"{type(e).__name__}: {str(e)[:120]}", "items": []}
 
 
-def rss_news(industry: Optional[str] = None, sources: Optional[list] = None, per_source: int = 10, recent_days: int = 3, timeout: int = 12, workers: int = 8, max_sources: int = 40) -> dict:
+RSS_TIMEOUT = 4      # 单源请求超时(秒):页面块 20s,短超时 + 高并发才能在 20s 内收口
+RSS_WORKERS = 16     # 并发 worker 数(按行业最多 16 个源,正好一波;同 host 仍由 _http 串行限频)
+RSS_RETRIES = 1      # 单源最多重试 1 次(默认 http_get 是 2 次)
+
+
+def rss_news(industry: Optional[str] = None, sources: Optional[list] = None, per_source: int = 10, recent_days: int = 3, timeout: int = RSS_TIMEOUT, workers: int = RSS_WORKERS, max_sources: int = 40, retries: int = RSS_RETRIES) -> dict:
     """industry: 行业 key(ai / semiconductor / ...,见 rss_sources.json industries);sources: 指定源名列表;近 recent_days 天内条目;每源 per_source 条。
     返回 {industry, sources_tried, sources_ok, items:[{source, industry, title, link, published, summary, redline}], failures:[...]}"""
     cfg = load_sources()
@@ -101,7 +106,7 @@ def rss_news(industry: Optional[str] = None, sources: Optional[list] = None, per
     results = []
     with ThreadPoolExecutor(max_workers=workers) as ex:
         # contextvars 不会自动进入工作线程:每个任务拷贝一份上下文,让线程内的 http_get 仍记录到同一个 capture
-        futs = [ex.submit(contextvars.copy_context().run, _fetch_one, s, per_source, timeout) for s in pool]
+        futs = [ex.submit(contextvars.copy_context().run, _fetch_one, s, per_source, timeout, retries) for s in pool]
         for f in as_completed(futs):
             results.append(f.result())
     items, failures = [], []

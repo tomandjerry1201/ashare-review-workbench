@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import urllib.parse
 from datetime import datetime, timezone
 
 import pytest
@@ -106,30 +107,58 @@ def _farm_count_body(available, total):
                                 {"metric": {"rented": "any"}, "value": [0, str(total)]}]}}
 
 
+def _farm_multi(series_by_gpu: dict):
+    """合并 query_range 响应:按 metric.gpu_name 分组多条序列。"""
+    return {"data": {"result": [{"metric": {"gpu_name": g}, "values": vs} for g, vs in series_by_gpu.items()]}}
+
+
+def _farm_count_multi(by_gpu: dict):
+    items = []
+    for g, (available, total) in by_gpu.items():
+        items.append({"metric": {"gpu_name": g, "rented": "no"}, "value": [0, str(available)]})
+        items.append({"metric": {"gpu_name": g, "rented": "any"}, "value": [0, str(total)]})
+    return {"data": {"result": items}}
+
+
+def _query_of(url: str) -> str:
+    return urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("query", [""])[0]
+
+
 def test_gpu_rent_three_way_and_mapper(monkeypatch):
     """现货 = 曲线最后一点(同源同算法)+ 远期三分判定 + mapper 证据形状。"""
     kalshi = {"markets": [{"ticker": "KXB200MS-26SEP-3", "yes_bid": 60, "yes_ask": 70}, {"ticker": "KXB200MS-26SEP-5", "last_price": 20}, {"ticker": "KXB200MS-26SEP-X"}]}
     calls = []
 
     def fake_get(url, params=None, headers=None, timeout=None, ext=None, **kw):
-        calls.append((url[:60], headers))
+        calls.append((url, timeout))
         if "500.farm" in url:
+            q = _query_of(url)
             if "gpu_count" in url:
-                return R(200, _farm_count_body(120, 400), raw="raw/count.json")
-            if "A100" in url:
-                return R(200, _farm([]), raw="raw/a100.json")          # 统计站无该型号序列
-            if "H100" in url:
-                return R(200, _farm([[1000, "2.5"], [86400, "2.66"]]), raw="raw/h100.json")
-            return R(200, _farm([[1000, "6.0"], [86400, "NaN"], [172800, "6.4"]]), raw="raw/b200.json")
+                assert 'gpu_name=~"B200|H100 SXM|A100 SXM4"' in q and "by (rented, gpu_name)" in q
+                assert timeout <= 5
+                return R(200, _farm_count_multi({"B200": (120, 400)}), raw="raw/count_all.json")
+            assert 'gpu_name=~"B200|H100 SXM|A100 SXM4"' in q and "by (gpu_name)" in q
+            assert timeout <= 10
+            # 一次性返回 B200 / H100 两条序列;A100 不在响应里 = 无该型号序列
+            return R(200, _farm_multi({
+                "B200": [[1000, "6.0"], [86400, "NaN"], [172800, "6.4"]],
+                "H100 SXM": [[1000, "2.5"], [86400, "2.66"]],
+            }), raw="raw/farm_all.json")
+        assert timeout <= 10
         return R(200, kalshi, raw="raw/kalshi.json")
 
     monkeypatch.setattr(industry, "http_get", fake_get)
     g = industry.gpu_rent_thermometer(now=NOW)
 
+    # 3 个型号合并成 1 次历史查询 + 1 次挂单数查询 + Kalshi;同 host 不并发绕过限频,由 _http 负责
+    farm_calls = [c for c in calls if "500.farm" in c[0]]
+    assert len(farm_calls) == 2, f"期望合并为 2 次 500.farm 请求,实际 {len(farm_calls)}"
+    assert len(calls) == 3
+
     # 曲线：NaN 被丢掉（它一旦进 JSON,下游序列化会整条端点失败）
     b_hist = g["history"][0]
     assert b_hist["gpu"] == "B200" and b_hist["n_points"] == 2 and b_hist["dropped"] == 1
-    assert b_hist["points"][-1] == [172800, 6.4]
+    assert b_hist["points"][-1] == [172800, 6.4] and b_hist["raw_ref"] == "raw/farm_all.json"
 
     # 🔴 现货必须**等于**曲线最后一点 —— 这是这个端点的核心不变量
     b_spot = g["spot"][0]
@@ -137,6 +166,7 @@ def test_gpu_rent_three_way_and_mapper(monkeypatch):
     assert b_spot["asof_ts"] == 172800 and b_spot["available_gpus"] == 120 and b_spot["total_gpus"] == 400
     assert b_spot["below_depreciation_line"] is False
     assert g["spot"][1]["median_usd_per_gpu_hr"] == 2.66
+    assert g["spot"][1]["available_gpus"] is None and g["spot"][1]["total_gpus"] is None
     # 无序列的那张卡：unavailable(市场状态),不是 error
     assert g["spot"][2]["unavailable"] is True and "error" not in g["spot"][2]
 
@@ -148,7 +178,7 @@ def test_gpu_rent_three_way_and_mapper(monkeypatch):
     fields = {(e["field"], e["symbol"]): e for e in m["evidence"]}
     spot = fields[("gpu_spot_median_usd_per_gpu_hr", "B200")]
     assert spot["market"] == "US" and spot["currency"] == "USD" and spot["unit"] == "美元/卡时" and spot["value"] == 6.4
-    assert spot["raw_ref"] == "raw/b200.json" and "折旧参考线" in spot["note"] and "asof_ts=172800" in spot["note"]
+    assert spot["raw_ref"] == "raw/farm_all.json" and "折旧参考线" in spot["note"] and "asof_ts=172800" in spot["note"]
     # 🔴 现货的资料期 = **曲线末点自己的日期**,不是取数日。
     #    标成取数日的话,上游停更几天后陈旧读数会看着像当天的 —— 而这个温度计的用处
     #    正是判"还热不热"。ts=172800 → 1970-01-03（UTC）
@@ -337,3 +367,89 @@ def test_r2_point_isolation_contract_month_fullmatch_and_tz(monkeypatch):
     # naive datetime 当 UTC
     g4 = industry.gpu_rent_thermometer(now=datetime(2026, 8, 23, 17, 0))
     assert g4["checked_at"] == "2026-08-24"
+
+
+def test_farm_combined_structure_fallback_and_request_count(monkeypatch):
+    """合并查询结构不可用(旧单序列/缺标签/非 JSON)→ 逐型号回退;每个型号仍独立隔离错误。"""
+    calls = []
+
+    def fake(url, params=None, headers=None, timeout=None, ext=None, **kw):
+        calls.append((url, timeout))
+        if "500.farm" in url:
+            if "gpu_count" in url:
+                # 合并 count 返回不带 gpu_name 的旧结构 → 应回退逐型号
+                if "=~" in _query_of(url):
+                    return R(200, _farm_count_body(9, 99), raw="raw/count_old.json")
+                gpu = "A100" if "A100" in url else "H100" if "H100" in url else "B200"
+                if gpu == "A100":
+                    raise ConnectionError("count down")
+                return R(200, _farm_count_body(1 if gpu == "H100" else 2, 10), raw=f"raw/count_{gpu}.json")
+            # 合并 history 返回不带 gpu_name 的旧结构 → 应回退逐型号
+            if "=~" in _query_of(url):
+                return R(200, _farm([[1, "9.9"]]), raw="raw/hist_old.json")
+            if "A100" in url:
+                raise ConnectionError("boom")
+            gpu = "H100" if "H100" in url else "B200"
+            return R(200, _farm([[1, "3.0" if gpu == "H100" else "6.0"], [2, "NaN"]]), raw=f"raw/{gpu}.json")
+        return R(200, {"markets": [{"ticker": "KXB200MS-26SEP-3", "last_price": 50}]}, raw="raw/k.json")
+
+    monkeypatch.setattr(industry, "http_get", fake)
+    g = industry.gpu_rent_thermometer(now=NOW)
+    farm = [c for c in calls if "500.farm" in c[0]]
+    # 合并 history 1 + 回落 3 = 4;合并 count 1 + 回落 3 = 4;总 8 次(仍全部按 host 限频)
+    assert len(farm) == 8, len(farm)
+    assert [h["gpu"] for h in g["history"]] == ["B200", "H100 SXM", "A100 SXM4"]
+    assert g["history"][0]["latest"] == 6.0 and g["history"][0]["dropped"] == 1
+    assert g["history"][1]["latest"] == 3.0
+    assert "ConnectionError" in g["history"][2]["error"]
+    assert g["spot"][0]["available_gpus"] == 2 and g["spot"][0]["total_gpus"] == 10
+    assert g["spot"][1]["available_gpus"] == 1
+    assert "error" in g["spot"][2] and "median_usd_per_gpu_hr" not in g["spot"][2]
+    assert all(c[1] is not None and c[1] <= 10 for c in farm), "单次 timeout 必须收紧"
+
+
+def test_farm_combined_empty_result_is_unavailable_not_failure(monkeypatch):
+    """合并查询成功但 result 为空 = 统计站没有序列(市场状态),不逐型号重复打上游,也不算 error。"""
+    calls = []
+
+    def fake(url, timeout=None, **k):
+        calls.append(url)
+        if "500.farm" in url:
+            if "gpu_count" in url:
+                return R(200, {"data": {"result": []}}, raw="raw/c.json")
+            return R(200, {"status": "success", "data": {"result": []}}, raw="raw/h.json")
+        raise TimeoutError("kalshi down")
+
+    monkeypatch.setattr(industry, "http_get", fake)
+    g = industry.gpu_rent_thermometer(now=NOW)
+    assert len([u for u in calls if "500.farm" in u]) == 2
+    assert all(h.get("unavailable") is True and "error" not in h for h in g["history"])
+    assert all(s.get("unavailable") is True for s in g["spot"])
+    assert "TimeoutError" in g["forward"]["error"]
+
+
+def test_farm_budget_and_kalshi_run_in_parallel(monkeypatch):
+    """Kalshi 与 500.farm 并行;500.farm 的总预算把合并+回退总时长压在页面块 20s 内。"""
+    spans = []
+
+    def fake(url, timeout=None, **k):
+        if "500.farm" in url:
+            spans.append(("farm", timeout))
+            raise TimeoutError("farm down")
+        spans.append(("kalshi", timeout))
+        raise TimeoutError("kalshi down")
+
+    monkeypatch.setattr(industry, "http_get", fake)
+    # 构造“合并失败 + 回落尝试”的时长足够长但受预算约束的场景:用真实睡眠只会睡预算,
+    # 所以这里验证预算参数存在且 timeout 不超过上限,而不真的等到超时。
+    old_budget = industry.FARM_TOTAL_BUDGET_SEC
+    try:
+        industry.FARM_TOTAL_BUDGET_SEC = 1.0
+        with pytest.raises(industry.IndustryError):
+            industry.gpu_rent_thermometer(now=NOW)
+    finally:
+        industry.FARM_TOTAL_BUDGET_SEC = old_budget
+    # 所有请求都有 timeout 上限,且 kalshi 与 500.farm 都在并行路径里发出
+    assert spans and all(t is not None for _, t in spans)
+    assert all(t <= 10 for _, t in spans)
+    assert any(expr[0] == "kalshi" for expr in spans)

@@ -18,7 +18,6 @@ import random
 import sys
 import threading
 import time
-import urllib.request
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -346,13 +345,15 @@ def _http_backoff_delay(attempt: int, retry_after: Optional[float] = None) -> fl
 
 
 def _http_request(method: str, url: str, *, direct: bool = False, headers: Optional[dict] = None,
-                  ext: Optional[str] = None, encoding: Optional[str] = None, **req_kw) -> Any:
-    """统一请求:凭据请求强制直连、按 host 串行限频、429/5xx/连接类错误退避重试(遵守 Retry-After)。"""
+                  ext: Optional[str] = None, encoding: Optional[str] = None, retries: Optional[int] = None,
+                  **req_kw) -> Any:
+    """统一请求:凭据请求强制直连、按 host 串行限频、429/5xx/连接类错误退避重试(遵守 Retry-After)。
+    retries=None 沿用全局 HTTP_MAX_RETRIES;传 0 表示本次不重试,传 n 表示最多重试 n 次。"""
     use_direct = bool(direct or _is_credential_request(url, headers))
     # 位置参数(Positional)以兼容既有把 _session 打桩成 lambda *a 的测试;直连由 _session 的 direct 分支等价保证
     session = _session(False if use_direct else True)
     host = (urlsplit(url).netloc or url).lower()
-    attempts = max(0, int(HTTP_MAX_RETRIES))
+    attempts = max(0, int(HTTP_MAX_RETRIES if retries is None else retries))
     call = session.get if method.upper() == "GET" else session.post
     lock = _HTTP_THROTTLE.lock_for(host)
     for attempt in range(attempts + 1):
@@ -391,19 +392,22 @@ def _http_request(method: str, url: str, *, direct: bool = False, headers: Optio
 
 
 def http_get(url: str, params: Optional[dict] = None, headers: Optional[dict] = None, timeout: int = 15,
-             encoding: Optional[str] = None, ext: Optional[str] = None, direct: bool = False, **kw):
+             encoding: Optional[str] = None, ext: Optional[str] = None, direct: bool = False,
+             retries: Optional[int] = None, **kw):
     """GET → requests.Response;响应原文自动落盘。encoding 指定解码(如 gbk)。
-    direct=True(或带凭据请求头 / 查询参数)强制直连,不走环境代理;按 host 串行限频 + 退避重试。"""
+    direct=True(或带凭据请求头 / 查询参数)强制直连,不走环境代理;按 host 串行限频 + 退避重试。
+    retries=None 沿用全局 HTTP_MAX_RETRIES(默认行为不变);传 0 不重试,传 n 最多重试 n 次。"""
     return _http_request("GET", url, params=params, headers=headers, timeout=timeout, encoding=encoding, ext=ext,
-                         direct=direct, **kw)
+                         direct=direct, retries=retries, **kw)
 
 
 def http_post(url: str, data: Optional[dict] = None, json_body: Optional[Any] = None, params: Optional[dict] = None, headers: Optional[dict] = None,
-              timeout: int = 15, ext: Optional[str] = None, direct: bool = False, **kw):
+              timeout: int = 15, ext: Optional[str] = None, direct: bool = False, retries: Optional[int] = None, **kw):
     """POST(表单 data 或 JSON body)→ requests.Response;响应原文自动落盘。
-    direct=True(或带凭据请求头 / 查询参数)强制直连,不走环境代理;按 host 串行限频 + 退避重试。"""
+    direct=True(或带凭据请求头 / 查询参数)强制直连,不走环境代理;按 host 串行限频 + 退避重试。
+    retries=None 沿用全局 HTTP_MAX_RETRIES(默认行为不变);传 0 不重试,传 n 最多重试 n 次。"""
     return _http_request("POST", url, data=data, json=json_body, params=params, headers=headers, timeout=timeout,
-                         encoding=None, ext=ext, direct=direct, **kw)
+                         encoding=None, ext=ext, direct=direct, retries=retries, **kw)
 
 
 def http_post_json(url: str, **kw) -> Any:
@@ -440,6 +444,8 @@ def em_json(url: str, **kw) -> Any:
 
 def urlopen_bytes(url: str, headers: Optional[dict] = None, timeout: int = 15, ext: str = "txt") -> bytes:
     """标准库取原文(上游若干脚本用 urllib),同样落盘。"""
+    import urllib.request
+
     req = urllib.request.Request(url, headers={"User-Agent": UA, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = resp.read()
