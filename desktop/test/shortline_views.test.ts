@@ -165,7 +165,7 @@ test("明日验证：对账写成立 / 不成立 / 判不了，事后写的标�
     assert.match(t, /今天 9板 · 差 1板就算升降 这个方向历史上出现过 23%\(13 对可比日\) · 少见方向,判对一次含量高/);
 
     const prov = textOf(r.html(VerifyView, { r: { ...filled, check: { ...filled.check, provisional: true } }, onSaved: noop }));
-    assert.match(prov, /2026-10-09 还没收盘\(或东财还没定稿\):结果是暂定的,不计入累计战绩/);
+    assert.match(prov, /2026-10-09 还没收盘\(或数据源还没定稿\):结果是暂定的,不计入累计战绩/);
 
     assert.equal(moveRule(0.5, "count", "板"), "差 1板就算升降");
     assert.equal(moveRule(0.05, "rate", ""), "变动超过 5 个百分点 才算升降");

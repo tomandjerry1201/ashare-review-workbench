@@ -1,0 +1,444 @@
+# A 股历史数据源与口径权威手册（DATA_SOURCES）
+
+- 文档日期：2026-12-30
+- 核对基准：2026-12-30 对本机只读查询 `/mnt/storage/data/astock/astock.db`（DuckDB 2.0.1）与 `/mnt/storage/data/astock/minute/`；行数、日期范围均以实际库为准。**真实库仍为 19 张表、最新数据 2026-12-28（2026-12-29/12-30 尚未入库）**；`index_daily` / `fund_daily` / `market_breadth` / `app_daily_readings` / `app_settled_pool` 5 张业务表与 `ref_eastmoney_pool` / `ref_eastmoney_daily` 2 张参考表的 schema/迁移脚本已就绪，但**真实库尚未迁移/写入**；每日维护管道、runner 与 systemd 模板已实现并离线测试通过，**尚未对真实库执行、timer 未安装/启用**。读取路径与口径按当前最终代码（`history_policy.ts` / `history_coverage.ts` / `history_endpoints.ts` / `shortline_history.ts` / `service.ts` / `snapshot.ts`、`scripts/astock/*`）核对。
+- 唯一历史行情库：`/mnt/storage/data/astock/astock.db`
+- 外置分钟数据：`/mnt/storage/data/astock/minute/`
+- 相关仓库：`/mnt/storage/projects/ashare-review-workbench`
+- 定位：本文件是数据源、表口径、读取路径、每日维护计划与已知缺口的**第一入口**。旧 `docs/fork/` 方案与验收记录保留为历史决策/实施记录；两者冲突时以本文件（并结合库内 `dataset_catalog` / `field_provenance` / `data_notes` / `build_info` / `change_log`）为准。
+
+---
+
+## 0. 文档目的、适用范围与状态图例
+
+### 0.1 目的
+
+把分散在 `docs/fork/` 旧方案、`/mnt/storage/data/astock/README.md`、脚本和数据库元数据表中的历史数据源信息收口成一张**可检索、可核对、可维护**的权威清单，回答四个问题：
+
+1. 某张表/某个数据集当前实际是什么来源、覆盖到什么日期、多少行？
+2. 哪个来源是默认展示/统计主口径，哪个只是并行参考/校验？
+3. 当前 Web/API 哪些路径读本地 DuckDB，哪些仍走实时外部源或本机快照？
+4. 还缺什么、准备怎么维护、下一步计划是什么？
+
+### 0.2 适用范围
+
+- 覆盖 `astock.db` 当前 19 张表、5 张方案要求的新业务表（schema/迁移脚本已就绪，真实库待迁移/未写入）、外置分钟 Parquet、以及 `ref_eastmoney_*` 参考/审计层（schema/迁移脚本已就绪，真实库待迁移/未写入）。
+- 覆盖短线复盘、交易日志入场环境、每日复盘、研究取数中使用的历史行情数据源与口径。
+- **不覆盖**个人台账、持仓、交易流水、设置、对话、研究 run、报告原件等：它们按既有设计留在 `.local`，不并入 `astock.db`，也不进入本文的数据口径矩阵。
+- 不覆盖实时盘中的逐笔行情与未收盘数据：盘中数据只能作为 provisional，不能替代历史定稿。
+
+### 0.3 状态图例
+
+| 状态 | 含义 |
+|---|---|
+| **当前已实现** | 已存在于真实 `astock.db`（或外置 Parquet），当前代码/脚本可读或已接入运行时；仍需按备注看待缺口。 |
+| **脚本已就绪（真实库待迁移/未写入）** | schema、迁移脚本或维护/定时脚本已实现并离线测试通过，但真实 `astock.db` 尚未迁移/尚未写入，或定时器尚未安装/启用；文档按脚本行为描述，但状态不得写成已上线/已启用/已完成。 |
+| **历史决策记录** | 2026-12-24 至 2026-12-29 的方案、任务书与验收记录，用于追溯来源与决策；不代表当前库的全部状态。 |
+| **计划待实现** | 方案已确定但尚无对应实现或尚未接入；不得写成已完成。 |
+| **已知缺口** | 真实库或代码路径中已核实的缺失、空值、来源未落地或口径限制；必须保留 NULL/partial/说明，不得填 0 或编造。 |
+
+---
+
+## 1. 先记结论（口径速查）
+
+1. **不是全库统一通达信。** “通达信主口径”只适用于**涨停/炸板/跌停三池**及由此计算的盘后短线读数；不同表有各自的主口径（见 §2 矩阵）。
+2. **历史定稿日期优先读 `astock.db` 对应主口径。** 已定稿日期（`date < 北京今天`，或 `date == 今天` 且北京时间 ≥ 15:05、是交易日、DB 当天已写入且所需表覆盖/有表级完成水位）优先读 DB；`fresh`/页面刷新只绕过快照缓存，不再把已定稿日期切回实时。三池主口径是通达信；龙虎榜主口径是东财；日 K 历史是分段混合来源；指数/ETF/市场广度/派生表的 schema/迁移脚本已就绪，真实库尚未迁移/入库（见 §2、§5）。
+3. **盘中与未覆盖日期走实时 provisional。** 今日 15:05 前、今天 DB 未写入、未来日期、未覆盖日期（如三池 2024-01-02 前）走实时源并标 `extra.provisional=true`；实时回退不写 `duckdb-v2` 历史作用域快照，改写 `live` 作用域 provisional 快照（TTL 120 秒、stale 上限 10 分钟，即使端点 `cache_max_age_sec=86400` 也不能长期缓存/长期兜底）。覆盖内合法空集（零跌停日、无龙虎榜日、空涨停/炸板池、全 ST 排除后为空）返回 DB 定稿空结果（0/空分组 + 缺口/说明），不再回退实时。
+4. **Web 快照不是历史权威库。** 现有 `orchestrator/src/snapshot.ts` 将页面快照写入 `.local/data.sqlite3` 的 `snapshots` 表（旧版本曾用 `.local/snapshots/` 目录）。快照分 `duckdb-v2` 历史作用域与 `live`/`realtime` 实时作用域；`provisional` 快照带 `provisional=true`，只允许短缓存/短 stale（120 秒 / 10 分钟），两者均不能替代 `astock.db`。
+5. **并行参考源不参与默认展示。** `ref_eastmoney_pool` / `ref_eastmoney_daily` 的 schema 与迁移脚本已就绪（真实库待迁移）；`daily_update.ts` 的 `ref` 阶段已实现东财三池参考采集写入 `ref_eastmoney_pool`（记录 `source_id`、`endpoint`、`fetched_at`、`batch_id`、`raw_ref`、`raw_json`、`missing_reason`；默认不参与展示/统计），`ref_eastmoney_daily` 因东财个股日K参考端点未登记留缺口；纠错必须写 `change_log`，不静默覆盖。
+6. **当前真实库仍是 19 张表、最新数据 2026-12-28（2026-12-29/12-30 尚未入库）：5 张新业务表与 `ref_eastmoney_*` 真实库尚未迁移，竞价自 2026-08-10 起全 NULL、分钟止于 2026-08-07、`stock_industry` 在 2026-09-25..2026-12-23 无有效期覆盖行。** 迁移脚本（`scripts/astock/astock_schema.ts` / `schema_migrate.ts`）与每日维护管道（`scripts/astock/daily_update.ts` + runner + `deploy/ashare-review-workbench-daily-*.{service,timer}` 模板）已实现并离线测试通过，但**真实库尚未迁移、尚未执行维护、timer 未安装/启用**；当前 `orchestrator` 调度仍只写本机快照。每日维护通过 `markTableComplete` 为每张池表/LHB 表（含零行日期）写入表级完成水位（`dataset_catalog.date_max` 与 `build_info` 的 `<table>_date_max` / `complete_until_<table>`），否则表尾/当日零跌停日等零行日期不会进入 DB 定稿，只会安全地保持实时 provisional（见 §3.1、§5）。
+
+---
+
+## 2. 逐表权威矩阵（2026-12-30 只读核对，真实库仍为 19 表、数据最新 2026-12-28）
+
+> 说明：行数与日期范围来自实际只读查询；`dataset_catalog` 中部分行数/日期字段仍停留在 2026-12-25 补录前（见 §6、§8），核对时以实际 `count(*)` 与 `min/max` 为准。真实库最新数据为 2026-12-28，2026-12-29/12-30 尚未入库。
+> 5 张新业务表（`index_daily` / `fund_daily` / `market_breadth` / `app_daily_readings` / `app_settled_pool`）与 2 张参考表（`ref_eastmoney_pool` / `ref_eastmoney_daily`）的 schema 与幂等迁移脚本（`scripts/astock/astock_schema.ts` / `schema_migrate.ts`）已就绪，每日维护的对应阶段已实现并离线测试通过；但**真实库尚未迁移/未写入**，状态统一标为“脚本已就绪（真实库待迁移/未写入）”，不写成已建表/已完成。
+> “后续每日增量（主 → 备）”列写已实现行为（`daily_update.ts` 阶段）；“频率 / 建议时间”列中 16:00/17:05/17:20 为方案 §11.3 建议，已实现的 systemd timer 模板为交易日 16:05（core，不含 lhb）与 17:20/18:35（lhb），**模板尚未安装/启用**（见 §5）。
+
+| 表 / 数据集 | 用途 / 粒度 | 当前实际来源（历史回填） | 后续每日增量（主 → 备） | 默认展示主口径 | 并行参考 / 校验 | 频率 / 建议时间 | 入库状态（行数 / 范围） | ST / 北交所口径 | 缺口与备注 |
+|---|---|---|---|---|---|---|---|---|---|
+| `daily` | 沪深 A 股全市场日 K 宽表（58 列；OHLC、前收、量额、涨跌停、换手/估值、竞价列、复权因子、溯源）；股票×交易日 | 2020-01-02..2026-09-24：`noblechang_free_data_v0`（7,790,284 行）；2026-09-28..2026-12-24：`tdx_hsjday`（307,784 行）+ `baostock` 尾部补全；2026-12-25/12-28：`baostock`（10,450 行）；`baostock` 合计 10,883 行 / 61 个交易日 | `daily_update.ts` `daily` 阶段：`baostock` 直接源函数（`query_all_stock`/`query_stock_basic`/不复权日 K `query_history_k_data_plus`）为主；**新浪日 K 备源端点未登记**（`needs_registration` 的 `sina_daily_kline_endpoint`），当前无自动备源；ST/停牌/换手/估值/复权因子按 `baostock` + 既有口径；不默认用 `tdx_daily_package` 作日 K 主源；东财日 K 仅参考/校验（`ref_eastmoney_daily` 端点未登记） | 不复权原始价；前/后复权由 `raw × adj_factor / 最新 adj_factor` 派生；派生统计默认按 `daily.is_st` 排除 ST | 东财日 K、通达信盘后包用于交叉校验/纠错；不进默认展示 | 每交易日建议 16:00 | **当前已实现**：8,108,951 行；5,458 个代码；2020-01-02..2026-12-28（1,694 个交易日） | 含 ST、停牌行（停牌 `is_suspended=1`，量额 NULL）；仅沪深主板/创业板/科创板，不含北交所、ETF/LOF、指数 | 估值字段仅 2026-09-28..2026-12-28 有值（`pe_ttm`/`pb` 各 318,667 行）；`total_shares/float_shares/total_mv/float_mv/pe_static` 全 NULL；`name` 为当前名称快照，历史 ST 看 `is_st`/`limit_rule`；19 只股票历史 `adj_factor` 差异见 §6；2026-12-29/12-30 尚未入库 |
+| `auction` | 集合竞价表：开/收盘竞价价、量、额、量比/额比、`flags`；与 `daily` 同一股票×交易日网格 | 2020-01-02..2026-08-07：`hf_neigezhu_1m`（7,584,688 行，由 1 分钟 09:30/15:00 根拆分）；其余由 `daily_grid` 建行；2026-08-10..2026-12-28：`daily_grid`（495,957 行）全字段 NULL、`flags=source_gap` | `daily_update.ts` `auction` 阶段：无可靠竞价源，按 `daily` 目标日网格建行（`source_id=daily_grid`），竞价字段 NULL + `flags=source_gap`（停牌 `suspended;source_gap`）+ `missing_reason`，不填 0；永不覆盖已有有效竞价；东财/新浪实时 09:25 竞价仅盘中参考，不默认入历史主表 | 不复权；竞价缺失保留 NULL，不填 0 | 东财/新浪实时 09:25 竞价仅盘中参考 | 每交易日建议 16:00 | **当前已实现（有已知缺口）**：8,108,951 行；2020-01-02..2026-12-28；最后有竞价值的日期为 2026-08-07 | 与 `daily` 同一网格；停牌行 `suspended` 标记；不含北交所 | **2026-08-10..2026-12-28 共 95 个交易日全部 8 个竞价字段为 NULL**（495,246 行 `source_gap` + 711 行 `suspended;source_gap`）；`data_notes` 只特别点名 12-24/25/28，实际缺口更早开始；当前无运行时路径读取历史竞价 |
+| `boards` | 板块快照（新浪 454 + 同花顺 90）；当前快照 | `sina_board`（454，`as_of` 2026-12-24）；`ths_board`（90，2026-12-25）；`snapshot_only=1` | 沿用新浪板块/同花顺行业当前快照刷新；未纳入每日自动维护 | 当前快照；不得用当前快照冒充历史某日快照 | 无 | 当前快照 / 按需；建议后续纳入盘后刷新 | **当前已实现（快照）**：544 行；`as_of` 2026-12-24/25 | A 股板块（以沪深为主）；无历史归属回填 | 无历史快照；同花顺板块详情见 `board_members` 截断；见 §6 |
+| `board_members` | 板块成分股；当前快照 | `sina_board`（29,536 行，`as_of` 2026-12-24）；`ths_board`（4,674 行，`as_of` 2026-12-25）；`snapshot_only=1` | 沿用原来源刷新；未纳入每日自动维护 | 当前快照 | 无 | 当前快照 / 按需 | **当前已实现（快照）**：34,210 行；`as_of` 2026-12-24/25 | A 股成分；无历史归属回填 | 同花顺成员 >5 页的 16 个板块截断在 100 只（`truncated=1`）；无历史成员 |
+| `stock_industry` | 股票行业归属；证监会月频分段 + 当前快照（含申万一级/二级、新浪/同花顺） | 证监会（月度快照）`noblechang_free_data_v0`：6,570 行，`valid_from` 2020-01-23..2026-09-24；当前快照：申万一级 5,584、申万二级 5,489、新浪行业 2,743（`as_of` 2026-12-24）、同花顺行业 4,674（`as_of` 2026-12-25）；`snapshot_only=1`（快照部分） | 当前快照沿用新浪/同花顺；历史月度沿用证监会月频；未纳入每日自动维护 | 历史按月频；当前按快照；运行时行业映射优先同花顺，其次申万一级，再次证监会月度 | 无 | 月度/当前快照 | **当前已实现（历史只到月频）**：25,060 行 | 行业归属覆盖沪深 A 股；不改变股票本身的 ST/北交所范围 | 历史为月粒度，无逐日历史归属；2010-2019 历史不在本库；当前快照不能冒充任意历史日；**2026-09-25..2026-12-23 无 `valid_from/valid_to` 有效期覆盖行**（证监会月度止于 2026-09-24，当前快照 `valid_from` 为 2026-12-24/25 且 `valid_to` 为 NULL，只覆盖 12-24 起），这些历史日行业映射缺失/未分类 |
+| `stock_basic_attr` | 股票基础属性：名称、市场、上市/退市日、省份；当前快照 | `sina_board_region` + `noblechang_free_data_v0`（5,210 行）；`eastmoney_f10_orginfo` + `noblechang_free_data_v0`（349 行，补省份）；`snapshot_only=1`；`as_of` 2026-12-25 | 计划 `baostock`（`bs_stock_basic` 等）为主，ST 名单兼用东财备源；当前快照刷新未纳入每日调度 | 当前快照 | 无 | 当前快照 / 按需 | **当前已实现（快照）**：5,559 行 | 沪深 A 股；不含北交所 | `city` 全 NULL；7 只境外注册/CDR 无境内省份；无历史属性回填 |
+| `lhb_events` | 龙虎榜每日明细（上榜原因、收盘/涨跌幅/换手/成交额/流通市值、买卖净额、席位家数、上榜后 1/2/5/10 日涨跌幅）；事件粒度 | `eastmoney_lhb_events` 全量；2020-01-02..2026-12-28；2026-12-25/28 已东财补录；剔除 B 股/可转债 | `daily_update.ts` `lhb` 阶段：东财 4 个报告（经现有 `sources.eastmoney` 函数，registry 未登记独立端点）；今日 17:05 前/17:05–18:30 空结果 `not_ready`，日终 18:30 后或历史日空结果确认零行并写表级水位；独立 timer 模板 17:20/18:35（未启用） | 东财；金额单位为元（项目端点映射为万元时 ÷10000）；`trade_date` 为 `YYYY-MM-DD` 字符串 | `sina_lhb` 仅 15 个抽样日交叉校验，不入库 | 每交易日 17:05（建议 17:20 补抓） | **当前已实现**：125,218 行；2020-01-02..2026-12-28 | 含北交所（`market=BJ` 6,744 行）；不按 ST 过滤；B 股/可转债已剔除 | `d1_chg/d2_chg/d5_chg/d10_chg` 为东财自带复权口径的“上榜后 N 日涨跌幅”，与其他不复权价格字段口径不同；缺值按源 NULL 并带 `missing_reason`；运行时的历史 `em_daily_dragon_tiger` 只读本表（`lhb_seats`/`lhb_institution` 当前没有运行时读取端点） |
+| `lhb_seats` | 龙虎榜买卖席位明细（方向、排名、席位名、类型、金额/净额/占比）；席位粒度 | `eastmoney_lhb_seats` 全量；2020-01-02..2026-12-28；12-25/28 已补录 | `eastmoney_lhb_seats` 为主；同上 `daily_update.ts` `lhb` 阶段 | 东财；金额单位元；`side` 为 `BUY/SELL` | `sina_lhb` 抽样校验，不入库 | 每交易日（lhb timer 模板 17:20/18:35；未启用） | **当前已实现**：1,248,190 行；2020-01-02..2026-12-28 | 含北交所（`market=BJ` 67,418 行）；不按 ST 过滤 | 与旧 v2 包 `lhb_seat` 行数有差异，以本表为准；金额单位换算由 mapper 处理；当前没有运行时端点读取本表（仅入库/metadata/只读函数与测试调用） |
+| `lhb_institution` | 龙虎榜机构专用席统计（机构买/卖家数、金额、净额）；股票×交易日 | `eastmoney_lhb_institution` 全量；2020-01-02..2026-12-28；12-25/28 已补录 | `eastmoney_lhb_institution` 为主；同上 `daily_update.ts` `lhb` 阶段 | 东财；金额单位元 | `sina_lhb` 抽样校验，不入库 | 每交易日（lhb timer 模板 17:20/18:35；未启用） | **当前已实现**：62,149 行；2020-01-02..2026-12-28 | 含北交所；不按 ST 过滤 | 无机构席位时表内无行；`missing_reason` 记录源端空值；当前没有运行时端点读取本表（仅入库/metadata） |
+| `lhb_reason_dim` | 龙虎榜上榜原因维度（原始原因、归一化原因、出现次数、首末日期）；维度表 | 由 `lhb_events` 派生（`eastmoney_lhb_events;derived`） | 随龙虎榜增量重建 | 派生维度 | 无 | 随 `lhb` 阶段重建（lhb timer 模板 17:20/18:35；未启用） | **当前已实现**：501 行；无日期范围 | 不适用 | 由事件表派生，事件表更新后应同步重建 |
+| `zt_pool` | 涨停池（通达信口径，沪深主板/创业板/科创板）；股票×交易日；22 列原始字段（中文列名） | `tdx_wenda_mcp`：2024-01-02..2024-12-31 直采，2026-12-25 与 2026-12-28 直采；`tdx_package_20261224`：2025-01-02..2026-12-24（原标注通达信，已与问小达逐字段核对）；`latest price/close/pct_chg` 等价格列按 `daily` 回填（2026-12-25 东财/腾讯兜底，2026-12-28 `baostock` daily） | 通达信 MCP `tdx_wenda_quotes`（`tdx_screener` 适配、自动翻页）；东财三池并行采集作参考/审计（入 `ref_eastmoney_pool`：schema 就绪、真实库待迁移；`ref` 阶段已实现） | **通达信**；盘后与历史统计默认用通达信，不用东财实时池替代 | 东财涨停池：仅参考/校验，不默认展示；`change_log` 记录价格纠正 | 每交易日建议 16:00（盘后） | **当前已实现**：49,850 行；724 个交易日；2024-01-02..2026-12-28；`date` 为 `YYYYMMDD` | 表内保留 ST/风险警示股；默认展示/统计按 `daily.is_st` 排除 ST，用户主动筛选时可展示；北交所（920xxx 等）已剔除并逐行记 `change_log` | 无“所属行业”列；`板型` 2025 年 2,525 行、2026 年 6,986 行为 NULL/空；`data_notes` id 1 仍写截至 2026-12-25，已滞后；2026-12-28 53 行 |
+| `zb_pool` | 炸板池（通达信口径，不含北交所）；股票×交易日；17 列原始字段 | `tdx_wenda_mcp`：2024 直采、2026-12-25、2026-12-28；`tdx_package_20261224`：2025-01-02..2026-12-24；价格列按 `daily` 校验/纠正 | 通达信 MCP `tdx_wenda_quotes` 为主；东财炸板池并行参考（入 `ref_eastmoney_pool`：schema 就绪、真实库待迁移） | **通达信** | 东财炸板池参考/校验，不默认展示；`change_log` 记录价格修正 | 每交易日建议 16:00 | **当前已实现**：28,371 行；724 个交易日；2024-01-02..2026-12-28 | 表内保留 ST；默认统计按 `daily.is_st` 排除 ST；北交所已剔除（257 行，记 `change_log`） | 20240613 `600647` 停牌异常行（名称空、涨跌幅 NULL，价格按日线 close 填）；2026-12-28 22 行 |
+| `dt_pool` | 跌停池（通达信口径，含 ST，不含北交所）；股票×交易日；23 列原始字段 | `tdx_wenda_mcp`：2024-01-02..2026-12-28 直采；价格列按 `daily` 回填（2026-12-25 部分用 `eastmoney_kline`/`tencent_kline` 兜底）；12-25/28 已补录 | 通达信 MCP `tdx_wenda_quotes` 为主；东财跌停池并行参考（入 `ref_eastmoney_pool`：schema 就绪、真实库待迁移） | **通达信** | 东财跌停池参考/校验，不默认展示 | 每交易日建议 16:00 | **当前已实现（有缺口）**：19,556 行；697 个有行交易日 + 27 个零跌停日无行（2024-01-02..2026-12-28 共 724 个交易日） | 表内含 ST（`是否ST` 字段）；默认统计按 `daily.is_st` 排除 ST；北交所已剔除（16 行，记 `change_log`） | **`流通市值` 19,490/19,556 行为 NULL**（2024/2025 全空；2026 年 5,734/5,800 为空；2026-12-25 有 66 行值；2026-12-28 59 行全 NULL）；20261225 `002689`/`600807` 为 12-24 停牌股，涨跌幅用 12-24 close 计算；零跌停日无行属正常，不视为缺失；表尾/当日零跌停等零行日期须在每日维护时写入表级完成水位（`dataset_catalog.date_max` / `build_info` 表级键；`markTableComplete` 已实现，真实库尚未执行），否则只会保持实时 provisional、不会进入 DB 定稿（见 §3.1、§5） |
+| `change_log` | 三池逐单元格修改记录（旧值→新值、来源、规则、时间）；`column_name='__row__'` 为剔除记录 | 由三池纠正/补录脚本写入；来源 `fullmarket_daily_2020_2026` 262,845、`rule` 274、`baostock_daily` 181、`eastmoney_kline` 79、`tencent_kline` 14 | 每次纠正主表值时追加 | 审计记录（不是行情主表） | 用于追溯东财/日 K 参考价与规则修正 | 随维护任务 | **当前已实现**：263,393 行；2024-01-02..2026-12-28 | 含北交所剔除记录（`DROPPED_BJ`） | `dataset_catalog` 仍写 263,211 行、`date_max=20261225`，已滞后 |
+| `data_notes` | 三池来源、口径、修正规则、异常说明与 2026-12-28 补录记录 | 人工/脚本维护（`derived`） | 随维护任务追加说明 | 说明性元数据 | 无 | 随维护任务 | **当前已实现**：27 行 | 不适用 | `dataset_catalog` 仍写 21 行；id 1/3 的 2026-12-25 截止描述已滞后；id 24 只点名 12-25/28 竞价缺口，实际 2026-08-10 起已缺 |
+| `trading_calendar` | 交易日历；日 | 历史 `noblechang_free_data_v0` / `tdx_hsjday`；2026-12-25/28 由 `baostock` 补录 | `baostock` `query_trade_dates`（`daily_update.ts` `calendar` 阶段）为主；已写入交易日补表级水位 | 本地交易日历 | 线上日历仅兜底/校验 | 每交易日建议 16:00 | **当前已实现**：1,694 行；2020-01-02..2026-12-28 | 不适用 | 2026-12-29/12-30 尚未入库；历史库覆盖与 `daily` 最新日对齐 |
+| `field_provenance` | 字段级溯源：表名、字段、源字段、转换、公式、填充率、备注 | 由源库合并派生（`derived`）；覆盖 `fullmarket-2020-2026` 与 `lhb-2020-2026` | 表结构/来源变化时更新 | 元数据 | 无 | 按变更维护 | **当前已实现**：235 行；`daily` 58、`auction` 18、`lhb_events` 35 等 | 不适用 | 三池无字段级条目，三池口径看 `data_notes`/`change_log`/源 README |
+| `dataset_catalog` | 表级目录：说明、来源、行数、日期范围、粒度、复权口径、主键、备注（含外置分钟 Parquet 2 条） | 人工/构建脚本维护（`derived`） | 每次建表/补录后更新 | 元数据 | 无 | 随构建/维护 | **当前已实现（部分行数滞后）**：21 行 | 不适用 | `build_info` 13 vs 实际 17、`change_log` 263,211 vs 263,393、`data_notes` 21 vs 27；需同步；`date_max` 是运行时覆盖判定认的表级完成水位之一（当前池/LHB 表已有 2026-12-28），下次维护须为每张池表/LHB 表（含零行日期）更新（`markTableComplete` 已实现，真实库尚未执行） |
+| `build_info` | 构建信息：构建时间、DuckDB 版本、源库路径与 mtime、价格口径、补录批次等（key/value） | 构建/补录脚本写入（`derived`）；`built_at` 2026-12-28T15:04:36+08:00，DuckDB 2.0.1；2026-12-28 补录批次 `20261228T221048-backfill_20261228-d5ffe449` | 每次构建/补录更新 | 元数据 | 无 | 随构建/维护 | **当前已实现**：17 行 | 不适用 | 源库路径为本机外部构建路径，不在文档展开；`dataset_catalog` 仍写 13 行；只有明确带表名的键（如 `<table>_date_max` / `complete_until_<table>`）可作为表级完成水位，无表名全局键与 `backfill_YYYYMMDD_*` 批次键不扩展任何表覆盖；`built_at` 2026-12-28T15:04:36+08:00 早于同日 22:10 补录批次 |
+| `index_daily`（schema 已就绪，真实库待迁移） | 指数历史日线（10 个指数：上证指数、上证 A 股、深证成指、创业板指、沪深 300、中证 500、中证 1000、科创 50、北证 50、国证 2000）；日频；`trade_date` 为 DATE；主键 `(code, market, trade_date)` | 计划从旧 `index_cache.db` 导入（历史记录 50,590 行、1990-12-19..2026-12-24、`amount` 全 NULL、来源新浪）；**历史导入尚未实现**（`daily_update.ts` 的 `index` 阶段只写目标交易日，不导入历史）；`data_notes` id 25 记录本机旧 `.local/history` 无 `index_cache`/`backfill` | `daily_update.ts` `index` 阶段：腾讯 `tx_kline` 主、同花顺 `ths_kline` 备；**北证 50（899050）腾讯不支持，只用同花顺 `ths_kline`**（`prefer=ths`）；东财/通达信盘后包备源尚未接入；`pre_close` 取返回前一行或库内前收，`pct_chg`/`amplitude` 缺失留 NULL + `missing_reason` | 腾讯（`source_id` 记录 `tx_kline` / `ths_kline`）；北证 50 按同花顺标注 | 东财/通达信盘后包参考（未接入）；不默认展示 | 每交易日（核心 timer 模板 16:05；模板未启用） | **脚本已就绪（真实库待迁移/未写入）**：`astock_schema.ts`/`schema_migrate.ts` 可幂等建表并补 `dataset_catalog` 行（`date_min/date_max` 留 NULL）；`index` 阶段写目标日并仅在 10 只齐全时写表级完成水位 | 指数不涉及 ST；含北证 50 | 真实库无此表（仍 19 张表）；当前无运行时读取代码；doctor 将其列为可选表，缺失报 `warn`；历史导入未实现；阶段部分成功标 `partial` 且不写完成水位；真实库需在维护窗口迁移 |
+| `fund_daily`（schema 已就绪，真实库待迁移） | ETF/LOF 日线；按 `adjustment`（`none`/`qfq`，CHECK 约束）区分复权口径，含 source/endpoint/fetched_at/batch_id/raw_ref/missing_reason/status；主键 `(code, adjustment, trade_date)` | 计划从旧 `backfill.sqlite3` 导入（旧记录 20 个代码、18,800 行、2025-01-02..2026-12-24、`none`+`qfq`、来源 `tx_kline`）；**历史导入尚未实现**；个人交割单/持仓代码不进入仓库/文档/日志；本机旧 `.local/history` 无 `backfill`（`data_notes` id 25） | `daily_update.ts` `fund` 阶段：腾讯 `tx_kline` 主、同花顺 `ths_kline` 备；代码清单从 `--fund-codes`/`--fund-codes-file`、`ASTOCK_FUND_CODES`/`ASTOCK_FUND_CODES_FILE` 或默认 `~/.config/ashare-review-workbench/fund_codes.txt` 读取（每行/逗号分隔，可含 `#` 注释），无配置则跳过并记缺口（不视为失败）；按 `none` + `qfq` 双口径抓取；腾讯 ETF/LOF 成交量（手）换算为份 | 腾讯（`source_id` 记录 `tx_kline` / `ths_kline`）；按 `adjustment` 区分 none/qfq | 同花顺参考/备源 | 每交易日（核心 timer 模板 16:05；模板未启用）；未配置基金代码时跳过 | **脚本已就绪（真实库待迁移/未写入）**：schema 已定义；`daily_update.ts` `fund` 阶段可写；真实库仍 19 张表 | 基金不涉及 ST；不含北交所股票口径 | 真实库无此表；当前无运行时读取端点，仅 `history_store.readBackfillKline` 会尝试发现本表（当前仅测试调用）；`daily` 不含 ETF/LOF；历史数据需先恢复旧 `backfill.sqlite3` 或重新采集；本机未配置基金代码文件，首次真实运行会跳过并记缺口；基金代码不落文档/日志（阶段错误已脱敏） |
+| `market_breadth`（schema 已就绪，真实库待迁移） | 市场广度派生表（上涨/下跌/平盘家数、涨停/跌停家数、上涨占比）；按交易日×`caliber`；`date` 为 DATE；主键 `(date, caliber)` | 计划由 `daily` 派生（`daily_update.ts` `derived` 阶段重算，`rule_version=breadth-v1`、`source_id=derived;daily`）；迁移不写历史，历史广度尚未回填 | `daily_update.ts` `derived` 阶段由 `daily` 重算，同时写 `caliber=hs_a_ex_st`（`include_st=false`，默认）与 `caliber=hs_a_incl_st` 两行；`up_ratio=up/(up+down+flat)`（小数 0..1，分母为 0 留 NULL 不填 0）；`limit_up`/`limit_down` 取 `daily.limit_up_flag`/`limit_down_flag`；停牌单列 `suspended`，`total=up+down+flat` | 派生；默认沪深 A 股、ST 排除口径；含 ST 行供对照；不与旧乐咕 `meta_daily` 混用 | 旧乐咕口径仅历史对照，不进默认 | 每交易日（核心 timer 模板 16:05；模板未启用） | **脚本已就绪（真实库待迁移/未写入）**：schema 已定义；`derived` 阶段写 `market_breadth` 并写表级完成水位；真实库仍 19 张表 | 不涉及交易所归属；`caliber`/`include_st` 显式标口径 | 真实库无此表；当前无运行时读取代码；每日复盘 `breadth` 块仍走 `em_market_breadth` 实时源（只给当天）；迁移/维护后仍需接入运行时读取才会影响页面 |
+| `app_daily_readings`（schema 已就绪，真实库待迁移） | 短线每日情绪读数派生表（涨停数、最高板、炸板率、赚钱效应中位数、跌超 5% 家数、晋级等）；日期粒度；主键 `date` | 计划由 `history_precompute.ts` 的 `buildShortlinePrecomputed`（`daily_update.ts` `derived` 阶段调用，复用 `computeDuckDayCore` 口径）幂等生成；与运行时 `computeDuckDay` 共用口径；真实库未写入 | `daily_update.ts` `derived` 阶段由三池 + `daily` 派生；`zt_pool`/`zb_pool` 表级覆盖不足时不调用 precompute：已有有效行则保留，无有效行才写 `status=partial` 的 NULL 行（不伪造 0），且不标记 app 表完成 | 派生；默认按 `daily.is_st` 排除 ST；缺数 `status=partial` 保持 NULL | 无 | 每交易日（核心 timer 模板 16:05；模板未启用） | **脚本已就绪（真实库待迁移/未写入）**：schema 与 `history_precompute.ts` 列名/类型一致；`scripts/history/build_duckdb_shortline.ts` 也可幂等生成；`derived` 阶段仅在 `status=ok` 且未被 `preserveExistingOk` 保留时写表级完成水位 | 默认排除 ST；无北交所（三池口径） | 表不存在时运行时自动禁用并回退 `computeDuckDay` 现算（首次稍慢、进程内 memo）；是两张有运行时读取/回退现算的可选表之一；真实库需在维护窗口迁移/写入 |
+| `app_settled_pool`（schema 已就绪，真实库待迁移） | 昨日涨停股当日表现派生表（`ret`、`prev_boards`、`seal_time`、`sector`、`limit_up` 等）；交易日×股票；主键 `(date, code)` | 计划由 `history_precompute.ts` 的 `buildShortlinePrecomputed` 幂等生成；昨日涨停池 + 当日/前日 `daily` 复权环比；真实库未写入 | 随 `daily_update.ts` `derived` 阶段与 `app_daily_readings` 一并生成；池表覆盖不足/预计算为 partial 时保留已有有效行，不标记完成 | 派生；默认排除 ST；复权环比口径 | 无 | 每交易日（核心 timer 模板 16:05；模板未启用） | **脚本已就绪（真实库待迁移/未写入）**：schema 已定义；真实库未写入 | 默认排除 ST；无北交所 | 表不存在时运行时自动回退现算；是两张有运行时读取/回退现算的可选表之一；`seal_time` 为前日涨停池首次封板时间，与东财昨日涨停池最后封板时间口径不同 |
+| `ref_eastmoney_pool`（参考/审计层，schema 已就绪，真实库待迁移） | 东财三池原始参考快照（涨停/炸板/跌停池原始字段）；交易日×`pool_type`(zt/zb/dt)×股票；主键 `(trade_date, pool_type, code)`；保留 `raw_json` | 尚未写入；当前东财数据只用于盘中实时路径和 2026-12-25 三池价格兜底（79 行 `change_log` 记 `eastmoney_kline`） | `daily_update.ts` `ref` 阶段：东财 `em_zt_pool` / `em_zb_pool` / `em_dt_pool` 并行采集，按目标日×池类型替换写入；保留剔除北交所/含 ST 前原始快照（`is_st` 按名称含 ST、`market` 按代码前缀推断）；记录 `source_id`/`endpoint`/`fetched_at`/`batch_id`/`raw_ref`/`raw_json`/`missing_reason` | **不默认展示**；只作参考校验 | 东财为并行参考层；纠错写 `change_log`，不静默覆盖 | 每交易日（核心 timer 模板 16:05；模板未启用） | **脚本已就绪（真实库待迁移/未写入）**：三池参考采集已实现；真实库仍 19 张表 | 保留原始快照不作 ST/北交所过滤，使用时显式标注 | 真实库无此表；当前无法在库内审计东财对照值；参考层不参与主表统计/完成水位；三池全成功 `ref` 阶段为 `ok`（不影响主表/退出码），部分或全部失败为 `partial`/`failed`（计入 CLI 退出码 3，runner 不切换） |
+| `ref_eastmoney_daily`（参考/审计层，schema 已就绪，真实库待迁移） | 东财个股日 K 参考/审计层；交易日×代码×复权口径（`adjustment` none/qfq/hfq，CHECK 约束）；主键 `(trade_date, code, adjustment)` | 尚未写入；无历史参考数据 | 计划与主源并行采集东财日 K 参考；**当前东财个股日 K 参考端点未登记**（`needs_registration` 的 `eastmoney_daily_kline_ref_endpoint`），`ref` 阶段固定留空并上报 gap，不写入 | **不默认展示**；只作参考校验 | 东财日 K 参考（未接入）；纠错写 `change_log` | 每交易日（随 `ref` 阶段；模板未启用） | **脚本已就绪（真实库待迁移/未写入）**：schema 已定义；真实库未迁移、无写入 | 日 K 参考含北交所与否需显式标注（实现时确认） | 真实库无此表；端点未登记是已知缺口（`needs_registration` 声明）；`ref` 阶段不因该缺口判失败 |
+| 分钟 Parquet `min1` / `min5`（外置） | 全市场 1 分钟 / 5 分钟 K 线；`min1` 股票×交易日约 241 根，`min5` 48 根；不在 `astock.db` 内 | `min1`：`hf_neigezhu_1m`（Hugging Face 快照）；`min5`：由 `min1` 聚合；覆盖 2020-01-02..2026-08-07 | 尚无每日全市场自动更新；历史缺口补录为低优先级；设计回退：新浪 1m（约近 4 个交易日）→ 腾讯 1m（仅当日）→ `baostock` 5m；不跨源拼接同一交易日不同粒度 | 不复权；时间戳为该根 K 线结束时刻（09:30 根含开盘竞价，15:00 根含收盘竞价） | 尚无稳定并行参考源；重点池可按需补充 | 历史保留；新增全市场主源待压测；建议不与 17:05 龙虎榜抢配额 | **当前已实现（历史数据，已知缺口）**：`min1` 732 个文件、1,831,667,917 行、约 22.1GB；`min5` 7 个文件、364,816,967 行、约 5.3GB；2020-01-02..2026-08-07 | 不含北交所（HF 快照已剔除）；ST 未单独过滤 | **2026-08-07 之后无分钟数据**（至少 2026-08-10..2026-12-28 共 95 个交易日缺口）；新浪 1m 只能回补最近约 4 个交易日，2026-08-07 后的历史 1m 无法用新浪全量回补，只能用 `baostock` 5m 或另找历史 1m 来源；不并入主库，按需 `read_parquet` |
+
+---
+
+## 3. 口径判定规则
+
+1. **按表判定，不搞“全库统一通达信”。**
+   - 三池（`zt_pool` / `zb_pool` / `dt_pool`）及由此计算的盘后短线读数：**通达信主口径**。
+   - 龙虎榜（`lhb_events` / `lhb_seats` / `lhb_institution`）：**东财主口径**；新浪仅抽样校验不入库。
+   - 日 K（`daily`）：历史分段混合（`noblechang_free_data_v0` → `tdx_hsjday` + `baostock` 补全 → `baostock`）；增量 baostock 主、新浪备；不是单一源。
+   - 交易日历：历史 `noblechang`/`tdx_hsjday`，增量 `baostock`。
+   - 板块/行业/基础属性：新浪/同花顺/证监会/东财 F10 快照或月频。
+   - 元数据：派生/人工维护。
+2. **定稿日期优先读 `astock.db` 对应主口径（2026-12-29 定稿规则）。** 已定稿日期（`date < 北京今天`，或 `date == 今天` 且北京时间 ≥ 15:05、是交易日、DB 当天已写入且所需表覆盖/有表级完成水位）优先读 DB 对应主口径；`fresh`/页面刷新只绕过快照缓存重新读取来源，不再把已定稿日期切回实时。不要用盘中实时源覆盖历史定稿。
+   - 三池历史/盘后：通达信；今日 15:05 前、今日 DB 未写入、未来、未覆盖：实时源（多为东财）只是 provisional。
+   - 龙虎榜历史/盘后：东财（运行时只读 `lhb_events`）；`sina_lhb` 只校验。
+   - 日 K 历史：`daily` + `adj_factor`；东财日 K 只作参考。
+3. **盘中实时源只能标 provisional，且不能伪装历史定稿。** 今日 15:05 前、今日 DB 未写入、未来日期、未覆盖日期走实时源；返回结果必须按实时/未定盘处理（`extra.provisional=true`），使用 `live` 作用域并标 `provisional` 快照（TTL 120 秒、stale 上限 10 分钟；端点 `cache_max_age_sec=86400` 也不延长），不写 `duckdb-v2` 历史作用域快照；不得冒充历史定稿，也不得把实时值与历史值混算而不注明口径。覆盖内合法空集（零跌停日、无龙虎榜日、空涨停/炸板池、全 ST 排除后为空）返回 DB 定稿空结果（0/空分组 + 缺口/说明），不再回退实时；未定盘结果（如 `extra.settled=false`）不写快照。
+4. **Web 快照不是历史权威库。** 页面快照当前写入 `.local/data.sqlite3` 的 `snapshots` 表（`snapshot.ts`；旧 `.local/snapshots/` 目录为历史遗留），不写入 `astock.db`。快照分历史作用域（`namespace=duckdb-v2`、`source=history_duckdb`）和实时作用域（`namespace=live`、`source=realtime`）；`provisional` 快照带 `provisional=true` 只允许短 TTL / 短 stale（`PROVISIONAL_CACHE_TTL_MS=120s`、`PROVISIONAL_MAX_STALE_MS=10min`）。快照可能过期、降级、标记 `stale`/`partial`，仅作页面缓存，不能用于历史对账或研究定稿。
+5. **并行参考源不参与默认展示/统计。** `ref_eastmoney_pool` / `ref_eastmoney_daily` 的 schema 与迁移脚本已就绪（真实库待迁移）；`daily_update.ts` `ref` 阶段已实现东财三池入 `ref_eastmoney_pool`（`ref_eastmoney_daily` 因日 K 参考端点未登记留缺口）。并行采集必须落参考/审计层或 raw 归档，记录 `source_id`/`endpoint`/`fetched_at`/`batch_id`/`raw_ref`；默认展示仍走主口径。若以参考源纠正主源，必须写入 `change_log`（旧值、新值、来源、规则、时间），不静默覆盖。
+6. **缺失不当 0，缺口要显式。** 缺失字段保留 NULL，带 `missing_reason` / `flags` / `status=partial` / `data_notes` 说明；停牌、零跌停日（`dt_pool` 无行）、源端空值、未采集都要区分，不能填 0 或编造。
+7. **默认排除 ST，筛选才展示。** 默认统计/展示按 `daily.is_st` 排除 ST；没有 `daily` 的日期（如只有三池的日期）用 `dt_pool.是否ST`、名称或 `涨停原因` 中的 `ST板块` 补充判定。用户主动开启筛选时才展示/统计 ST。
+8. **北交所边界按表区分。** `daily` / `auction` / 三池不含北交所（三池中北交所行已剔除并记 `change_log`）；`lhb_*` 含北交所（`market=BJ`）；分钟 Parquet 不含北交所。不要把 `daily` 的无北交所当作全库规则。
+9. **复权口径。** 所有价格字段都是不复权原始价；`daily.adj_factor` 是后复权因子。需要复权时自行派生：`hfq = raw × adj_factor`，`qfq = raw × adj_factor / 最新 adj_factor`；不要用复权价 × 成交量反算成交额。`lhb_events.d1_chg` 等是东财自带复权口径，和其余不复权字段不可直接混比。
+10. **日期/主键格式差异。** `daily` / `auction` / `trading_calendar` 的 `trade_date` 是 `DATE`；`lhb_*` 的 `trade_date` 是 `YYYY-MM-DD` 字符串；三池的 `date` 是 `YYYYMMDD` 字符串且代码列名为 `代码`；分钟 `timestamp` 是 K 线结束时刻。跨表连接必须显式转换。
+11. **自然空集不是数据缺失；覆盖内合法空集由 DB 定稿。** `dt_pool` 在零跌停日无行（截至 2026-12-28 共 27 个交易日）、`lhb_institution` 无机构席位时无行、`lhb_events` 无上榜日无行、空涨停/炸板池、全 ST 排除后为空，在表覆盖范围内属于合法空集：端点返回 DB 定稿空结果（0/空分组 + `partial`/`degraded`/说明），不回退实时、不填假数；覆盖范围外或表尾无表级完成水位时仍为未覆盖 → 实时 provisional，绝不假 0。与源缺失/未采集区分。
+12. **单位。** 价格=元，成交量=股，成交额=元，比例=`%`；龙虎榜金额库内为元（端点映射万元时才 ÷10000）；三池部分字段单位为万元（见 `data_notes` id 14 与字段名 `_万`）。
+
+### 3.1 定稿日期与覆盖水位判定（`history_policy.ts` / `history_coverage.ts`）
+
+**定稿条件（全部满足才走 DB 定稿）：**
+
+1. 目标日是合法日期（接受 `YYYY-MM-DD` / `YYYYMMDD`，归一化为 ISO），且 `date <= 北京今天`；
+2. 若 `date == 北京今天`：当前北京时间 ≥ `15:05`（`HISTORY_SETTLE_HM`）且目标日在交易日历中为交易日；
+3. `ASTOCK_HISTORY_DB` 指向可用 DuckDB，`trading_calendar` 可用且包含目标日；
+4. 端点所需主口径表都存在且覆盖目标日（见下）。
+
+`fresh` / 页面 `refresh` 不改变上述判定：已定稿日期即使 `fresh` 也读 DB 主口径；只有未定稿/未覆盖才走实时。DB 不可用、维护锁或缺少所需表时：**今天盘中（15:05 前）与未来日期仍走实时**（不阻断，判定先于 DB 错误检查）；其余日期（含今天 15:05 后）按 `history_unavailable` / `history_maintenance` 等分类报错，不静默切回旧 `.local` 来源。未定稿原因 `reason` 区分 `future` / `today_before_settle` / `not_trading_day` / `uncovered` / `missing_table` / `db_disabled` / `db_unavailable`。
+
+**覆盖判定（按表，`effectiveCoverageCovers`）：**
+
+- 每张表先取实际行的 `MIN/MAX(date)`（`observedMax`），并要求表存在且 `minDate` 非空；**表存在但 0 行永远不算覆盖**，即使有表级 `declaredMax`（防止假 0）；
+- `daily` / `trading_calendar`：有效上限只取实际行 `MAX`；
+- 批量池/LHB 表（`zt_pool` / `zb_pool` / `dt_pool` / `yzt_pool` / `lhb_events` / `lhb_seats` / `lhb_institution`；真实库当前 19 表中无 `yzt_pool`，`em_yzt_pool` 实际要求 `daily` + `zt_pool`）：有效上限 = `max(observedMax, declaredMax)`；`declaredMax` 只认**表级显式完成水位**：
+  - `dataset_catalog` 中 `table_name` 等于该表时的 `date_max`；
+  - `build_info` 中明确带表名的键：`<table>_<suffix>` 或 `<suffix>_<table>`（`suffix` 为 `date_max` / `complete_until` / `last_date` / `complete_date` / `max_date`，大小写不敏感），以及 `last_complete_<table>`；值按宽松日期解析（支持 `YYYY-MM-DD` / `YYYYMMDD` 等）；
+  - **不认**无表名的全局键（如 `last_complete_date`），也不认 `backfill_YYYYMMDD_*` 批次键；它们不会扩展任何池表/LHB 表覆盖；
+- 目标日须满足 `minDate <= date <= effectiveMax`；覆盖起点之前（如三池 `2024-01-02` 前）不算覆盖；
+- 表尾/当日无行：只有存在表级完成水位（`declaredMax`）时才可能是“覆盖内合法空集”；没有表级标记时保持未覆盖 → 实时 provisional，绝不假 0。今日某表 0 行只有在**该表自身**有今日已完成证据（今日有行或表级 `declaredMax >= 今天`）时才算覆盖内空集，不能因别的表今天有行而推断本表已写完（防部分写入假 0）。
+
+**端点所需表（`historyRequiredTablesForEndpoint`）：**
+
+- `em_daily_dragon_tiger`：`lhb_events`（历史只读本表；`lhb_seats` / `lhb_institution` 当前无运行时读取端点）。
+- `em_zt_pool` / `em_yzt_pool`：`daily` + `zt_pool`；`em_zb_pool`：`daily` + `zb_pool`；`em_dt_pool`：`daily` + `dt_pool`；`em_limit_up_sentiment`：`daily` + `zt_pool` + `zb_pool` + `dt_pool`。
+- 10 个 `cn_shortline_*` 本地端点：`emotion`、`settled`、`firstboard`、`theme_rotation` 用 `daily` + `zt_pool`；`cycle`、`daily` 用 `daily` + `zt_pool` + `zb_pool`；`facts`、`themes`、`board_ladder`、`structure` 用 `daily` + `zt_pool` + `zb_pool` + `dt_pool`。
+- 所有判定都额外要求 `trading_calendar` 可用且包含目标日。
+
+**每日维护前置约定（已实现，真实库尚未执行）：** 每日维护必须为每张池表/LHB 表（包括当日零行、表尾空集日期）写入表级完成水位。`scripts/astock/astock_schema.ts` 的 `markTableComplete(dbOrConn, table, date, meta)` 已实现：追加写入 `dataset_catalog.date_max`（只增不减，表无目录行时先补行）与 `build_info` 的 `<table>_date_max` / `complete_until_<table>`（同时可写 `<table>_complete_at` / `_complete_batch_id` / `_complete_source` 审计键，不参与覆盖匹配），**零行日期也可标记完成**；绝不写无表名全局键或 `backfill_*` 批次键。`daily_update.ts` 各阶段在成功（含零跌停/无龙虎榜日终确认）后调用它；否则表尾/当日零跌停日、无龙虎榜日、空涨停/炸板池等零行日期不会进入 DB 定稿，只会安全地保持实时 provisional。该每日维护管道已实现并离线测试通过，但**真实库尚未迁移/尚未执行、timer 未安装/启用**，详见 §5、§6。
+
+---
+
+## 4. 当前 Web/API 读取路径与未统一缺口
+
+### 4.1 本地 DuckDB 历史路径（当前已实现，2026-12-29 定稿规则）
+
+本地历史分流与覆盖判定统一由 `history_policy.ts` / `history_coverage.ts` 完成，`service.ts` 的 `resolveHistoryRequest` 对 10 个 `cn_shortline_*`、5 个 `em_*` 池/情绪端点和 `em_daily_dragon_tiger` 统一判定，不再只按“日期 < 今天且非 `fresh`”：
+
+- `ASTOCK_HISTORY_DB` 指向可用 DuckDB 历史库；
+- 目标日是交易日且在 `trading_calendar` 中；
+- 目标日已定稿：`date < 北京今天`，或 `date == 今天` 且北京时间 ≥ 15:05、DB 当天已写入且所需表覆盖（含覆盖内合法空集/表级完成水位，详见 §3.1）；
+- 目标日在端点所需主口径表覆盖范围内（三池从 2024-01-02 起；覆盖内合法空集算覆盖）；
+- `fresh`/页面刷新只绕过快照缓存，已定稿日期仍读 DB；今日 15:05 前、今日 DB 未写入、未来、非交易日、未覆盖日期、未配置 `ASTOCK_HISTORY_DB` 走原实时路径（DuckDB 启用时实时回退用 `live` 作用域并标 `provisional`；旧 `.local` 回退保留旧快照作用域）；
+- DuckDB 不可用/维护锁：今日盘中与未来日期仍走实时；历史日期返回 `history_<code>` 分类错误，不静默切回旧 `.local` 来源。
+
+命中时：
+
+- 运行时以 `READ_ONLY` 打开 `astock.db`，只读查询，不写库；DB 定稿结果写入 `.local/data.sqlite3` 的 `snapshots` 表，键带 DuckDB 来源作用域（`namespace=duckdb-v2`、`source=history_duckdb`），与旧来源快照和实时快照隔离；尚未定盘的结果（`extra.settled=false`）不写快照，下次仍现取。
+- 实时回退（未定稿/未覆盖）返回信封 `extra.provisional=true`，快照使用 `live` / `realtime` 作用域并带 `provisional=true`；provisional 快照缓存 TTL 120 秒、stale 上限 10 分钟（`PROVISIONAL_CACHE_TTL_MS` / `PROVISIONAL_MAX_STALE_MS`），即使端点 `cache_max_age_sec=86400` 也不能长期缓存/长期兜底；实时回退不写 `duckdb-v2` 历史作用域快照。
+- 10 个短线端点通过 `shortline_history.ts` 从 DuckDB 组装本地上下文（`trading_calendar` / `zt_pool` / `zb_pool` / `dt_pool` / `daily` / `stock_industry`），写到 `.local/state/shortline-local/`，再交给原 Python 计算逻辑；窗口裁剪到所需表覆盖起点之后，跨 `2024-01-02` 边界的更早日期明确标未覆盖/缺口而不是静默补 0；本地模式下不访问东财/同花顺/问财/腾讯/深交所日历。
+- 三池默认按 `daily.is_st` 排除 ST；没有 `daily` 的日期用 `dt_pool.是否ST`、名称或 `涨停原因` 中 `ST板块` 补充判定；缺行情不补 0；覆盖内空池返回空数组/0 与缺口说明，不回落。
+- 可选表读取现状：只有 `app_daily_readings` / `app_settled_pool` 有运行时读取与回退现算（表不存在时自动禁用并回退 `computeDuckDay` / settled 现算）；`index_daily`、`market_breadth` 当前没有运行时读取代码；`fund_daily` 仅 `history_store.readBackfillKline` 会尝试发现本表，且当前仅测试调用；`ref_eastmoney_pool` / `ref_eastmoney_daily` 目前没有运行时读取代码。`history_store.ts` 的 doctor 将 5 张可选表缺失都报 `warn`，缺数不填 0。
+- **新增表状态与读取路径的关系（2026-12-30）：** 5 张业务表与 2 张参考表的 schema/迁移脚本、每日维护对应阶段已就绪（真实库尚未迁移/未写入）；**脚本就绪不改变当前运行时读取**：真实库仍为 19 张表，`app_*` 仍走现算回退，`index_daily`/`market_breadth`/`ref_*` 仍无运行时读取；即使将来在 staging 迁移并切换，也需另行接入运行时读取才会改变页面/端点行为。
+
+**走本地 DuckDB 历史路径的端点/视图：**
+
+| 范围 | 端点和行为 |
+|---|---|
+| 短线 10 个历史端点 | `cn_shortline_emotion`、`cn_shortline_cycle`、`cn_shortline_daily`、`cn_shortline_settled`、`cn_shortline_facts`、`cn_shortline_themes`、`cn_shortline_firstboard`、`cn_shortline_board_ladder`、`cn_shortline_theme_rotation`、`cn_shortline_structure`；仅在已定稿且目标日在所需表覆盖范围内时走本地；今日 15:05 前、今日 DB 未写入、未来、非交易日、未覆盖走原实时路径（标 `provisional`）；`fresh` 不再绕过 DB；跨三池覆盖起点（2024-01-02）窗口裁剪并标缺口 |
+| 三池/情绪类端点 | `em_zt_pool`、`em_zb_pool`、`em_dt_pool`、`em_yzt_pool`、`em_limit_up_sentiment`：已定稿且覆盖（含今日 15:05 后 DB 已写入）读 DuckDB 三池与日线（通达信口径）；覆盖内空池返回 DB 定稿空结果（计数 0 / `partial` + `degraded`），不回落；未定稿/未覆盖走实时 provisional；`fresh` 不再绕过 DB。端点名仍为 `em_*`，但历史展示主口径是通达信 |
+| 龙虎榜端点 | `em_daily_dragon_tiger`：已定稿且覆盖时读 DuckDB `lhb_events`（不读 `lhb_seats` / `lhb_institution`，这两个表当前没有运行时读取端点）；覆盖内无上榜日返回 DB 空结果（`partial` + `degraded`/说明），`min_net_buy` 过滤为空标“按筛选条件无记录”；未定稿/未覆盖走实时 provisional；`fresh` 不再绕过 DB |
+| 短线视图层 | `shortline_history`、`shortline_verify`、`shortline_samples`、`shortline_structure`、`shortline_weekly` 以及 `review_tiers` 按 `history_policy` 的 settled 判定优先读本地 DuckDB（不逐日 spawn 实时取数）；`refresh`/`fresh` 不再把已定稿日期切回实时；`shortline_weekly` 的龙头后续 K 线仍需 `tx_kline`；覆盖内空池给 DB 定稿空结果/缺口说明，不回落 |
+| 交易日志入场环境 | `journal/environment.ts`：已定稿且覆盖的入场日读 DB（`daily` / `zt_pool` / `zb_pool`），覆盖内空池按定稿空结果处理，不回落；今日 15:05 前、今日 DB 未写入、未覆盖仍走实时/旧规则；DB 不可用/维护锁不阻断盘中实时 |
+
+补充（`review_tiers` 与来源口径）：
+
+- `review_tiers` 历史池读 DB（通达信口径 `zt_pool`）；`ths_hot_reason` 仍走外部同花顺源，`refresh` 只影响外部 `ths_hot_reason` 缓存，不把已定稿的历史池切回实时；覆盖内空池返回空分组 + 缺口说明，不回落。
+- **历史行业来源与实时不同**：历史日行业由 `stock_industry` 按 `valid_from`/`valid_to` 映射（优先级同花顺行业 > 申万一级(新浪) > 证监会月度；缺失为空/未分类），`dt_pool` 自身有 `所属行业` 列时优先；实时日行业来自东财涨停池 `hybk`。历史日不能写成东财行业；`review_tiers` 已按历史/实时动态返回 `source` 与 `provisional`（`TIERS_SOURCE_HISTORY` = 本地历史库（通达信涨停池 + `stock_industry` 行业映射）、`TIERS_SOURCE_LIVE` = 东财涨停池/行业（实时，未定稿）），保留 `TIERS_SOURCE` 作为实时口径兼容别名；前端以服务端 `source` 为准（`tiersSource()`，不再写死东财行业），提示词按历史/实时分别说明行业来源；`stock_industry` 空档、ST 口径、`ths_hot_reason` 外部源均写入 `gaps`/`notes`（见 §6.2、§8）。
+- `stock_industry` 在 **2026-09-25..2026-12-23 无有效期覆盖行**；这些历史日的 `review_tiers` / 短线行业映射会缺行业或显示未分类，属已知缺口，不用当前快照回填。
+
+### 4.2 仍走实时/外部源、尚无 DB 表的页面块与端点
+
+以下每日复盘/页面块**没有对应的 `astock.db` 表**，或当前只能走外部实时源；不能把它们说成“DB 定稿”：
+
+| 页面块 / 端点 | 当前来源与限制 | 缺口说明 |
+|---|---|---|
+| 每日复盘 `breadth`（涨跌分布） | `em_market_breadth`（东财涨跌分布 + 三所家数/成交额，只给当天、不认日期；盘中是此刻快照；东财三所家数失败时成交额改用腾讯行情兜底） | `market_breadth` schema/迁移脚本已就绪、真实库待迁移；历史某日不可复现；当前无运行时读取 `market_breadth` 代码 |
+| 每日复盘 `board_flow`（板块资金流） | `em_board_fund_flow`（只给当日；失败回退 `sina_board_flow`，口径不同） | 无历史板块资金表；历史每日复盘该块缺数 |
+| 每日复盘 `turnover`（成交额榜） | `em_turnover_rank`（只给当日）；主源失败回退 `sina_turnover_rank`（口径不同，新浪不给行业） | 无历史成交额榜表 |
+| 每日复盘 `trend`（主要指数中长线） | `em_market_trend`（腾讯指数为主，北证 50/成交额走东财，成交额备源 baostock；页面按业务日注入 `end` 截断之后 K 线） | `index_daily` schema/迁移脚本已就绪、真实库待迁移（当前无运行时读取代码）；历史区间依赖实时源 |
+| 每日复盘 `margin`（两融余额） | `em_market_margin`（外部源；只按 `days` 取最新窗口，无业务日截断） | 无两融表；历史日可能显示最新值（风险） |
+| 每日复盘 `valuation`（沪深 300 估值） | `index_valuation`（中证指数官网外部源；无业务日参数） | 无指数估值表；历史日可能显示最新值（风险） |
+| 每日复盘 `bond`（国债收益率） | `chinabond_yield_curve`（外部源；默认取最近 30 天窗口，不按业务日截断） | 无国债收益率表；历史日可能显示最新值（风险） |
+| 每日复盘 `reason`（强势股原因） | `ths_hot_reason`（同花顺外部源，接受 `date`；历史日可得性取决于同花顺外部历史） | 无 DB 表；历史日可能缺题材标签，不伪装为 DB 定稿；历史题材可用 `zt_pool.涨停原因` 近似但非同一口径 |
+| 其余未纳入本地历史的短线端点 | `cn_shortline_live`、`cn_shortline_ladder`、`cn_shortline_turnover_top`、`cn_shortline_bigcaps` 保持实时路径 | 方案 §13.9 明确不在此范围；盘中/实时语义 |
+
+补充：
+
+- 每日复盘中的 `sentiment`、`zt_pool`、`yzt`、`dragon` 四个块在已定稿且覆盖（含今日 15:05 后 DB 已写入）时由 DuckDB 返回；`fresh` 不再绕过 DB；未定稿/未覆盖仍走外部源；覆盖内合法空集返回 DB 定稿空结果（`partial`/0 + 说明），不回落。
+- 每日复盘的 `trend`、`valuation`、`margin`、`bond`、`breadth`、`board_flow`、`turnover`、`reason` 缺 DB 表，属于“未统一缺口”，详见 §6；其中 `breadth` 可由已就绪的 `market_breadth` 替代（真实库待迁移、待接入读取）、`trend` 需 `index_daily`（schema/迁移脚本已就绪，真实库待迁移）；`margin`/`valuation`/`bond` 无业务日截断，历史日可能显示最新值（风险）；`turnover` 主源失败有 `sina_turnover_rank` 回退，`breadth` 东财失败有腾讯成交额兜底；`reason` 历史依赖同花顺外部可得性，无 DB 表。
+
+### 4.3 调度现状（orchestrator 调度 vs 每日维护脚本）
+
+- 当前 `orchestrator/src/finance/schedule.ts` 的定时任务：`shortline_premarket` 09:05、`shortline_close_fetch` 15:35、`close_digest` 15:40、`watch_changes` 16:15、`verdict_due` 16:30；另有后台预热/快照刷新逻辑。
+- **`shortline_close_fetch`（15:35，当前已实现）**：对 `cn_shortline_daily`、`cn_shortline_settled`、`cn_shortline_structure`、`cn_shortline_facts`、`cn_shortline_board_ladder` 以 `fresh` 取当日数据，写入 `.local/data.sqlite3` 的 `snapshots` 表（本机快照缓存）；**不写 `astock.db`**。DuckDB 启用且当日尚未写入 DB 时，这些请求按未定稿走实时回退并写 `live` 作用域 provisional 快照（TTL 120 秒 / stale 上限 10 分钟），不会成为长期历史归档；DB 定稿后读 DB。
+- **后台预热（`prewarm.ts`）**：交易时段 09:15–15:05 内约每 120 秒（`VRA_PREWARM_PAGE_INTERVAL_SEC` 默认 120，gate=open）以 `pageQuery refresh:true` 预热 `today` / `review` / `sectors`；`shortline_close_fetch` 成功后 15:35 后台 `prewarmClose` 再取另外 5 个短线端点（`cn_shortline_emotion`、`cn_shortline_cycle`、`cn_shortline_themes`、`cn_shortline_firstboard`、`cn_shortline_theme_rotation`）。`refresh:true` 只绕过快照缓存：已定稿日期仍读 DB，未定稿/未覆盖走实时 provisional。
+- **当前 `orchestrator` 调度没有**写 `astock.db` 的任务；每日维护由独立的 `scripts/astock/daily_update.ts`（CLI）+ `scripts/astock/daily_update_runner.sh`（staging 副本更新 + 原子切换/回滚）+ `deploy/ashare-review-workbench-daily-{update,lhb}.{service,timer}` 模板承担：已实现并离线测试通过，**真实库尚未迁移/尚未执行、timer 未安装/启用**（见 §5）。默认核心阶段不含 lhb；lhb 在 17:20/18:35 单独运行；每张池表/LHB 表（含零行日期）的表级完成水位由 `markTableComplete` 在阶段成功后写入。
+- 旧 `.local/history/pack-20261224-v2`、`derived.sqlite3`、`backfill.sqlite3` 仍是未设置 `ASTOCK_HISTORY_DB` 时的回退路径，保留旧语义（历史日期守卫 `iso < today`、不接入新覆盖水位）；设置后若 DuckDB 不可用/缺必要表，返回分类错误或缺口/`partial`，不静默切回旧来源。旧资产清理/退役尚未完成。
+
+---
+
+## 5. 每日自动维护（脚本/定时器模板已实现；真实库迁移与启用待维护窗口执行）
+
+> **状态（2026-12-30）：脚本与离线测试已就绪，尚未对生产真实库执行/启用。**
+> - **已实现并离线测试通过**：schema 迁移与表级水位 `scripts/astock/astock_schema.ts` / `schema_migrate.ts`；维护 CLI `scripts/astock/daily_update.ts` + `daily_update_pipeline.ts` / `daily_update_stages.ts` / `daily_update_util.ts` / `daily_update_fetch.ts` / `daily_update_fetch.py` / `daily_update_types.ts` + `maintenance_lock.ts`；runner `scripts/astock/daily_update_runner.sh` + `daily_update_runner_json.mjs`；systemd 模板 `deploy/ashare-review-workbench-daily-update.{service,timer}`、`deploy/ashare-review-workbench-daily-lhb.{service,timer}`；测试 `scripts/astock/tests/test_daily_update_fetch.py` / `test_daily_update_runner.py`、`orchestrator/test/daily_update.test.ts` / `schema_migrate.test.ts`。
+> - **尚未发生**：真实 `/mnt/storage/data/astock/astock.db` 仍是 19 张表、数据最新 2026-12-28（2026-12-29/12-30 尚未入库）；5 张新业务表与 2 张参考表尚未迁移/写入；每日维护未对真实库执行；systemd timer 未安装/未启用；`orchestrator` 调度仍只写本机快照。
+> - 2026-12-28 的补录是一次性脚本 `scripts/astock/backfill_20261228.py`，不是每日自动维护。
+> - 每日维护完成后通过 `markTableComplete` 为每张池表/LHB 表（含零行日期）写表级完成水位，详见 §3.1 与 §5.1 第 6 条。
+> - 首次真实上线（需维护窗口批准）：`daily_update_runner.sh --mode check` → `--mode dry-run` → 手动 `--mode core` 验收（再 `--mode lhb`）→ 确认后才安装并 `enable --now` timer。安装、灰度、回滚与恢复步骤见 `deploy/README.md` §9；本节只列状态、入口与阶段行为。
+
+### 5.1 维护窗口与硬约束
+
+1. **停服务再写库（或走 runner 的 staging + 原子切换）**：Web 运行时以只读方式打开 `astock.db`。手工维护必须先停止 Web 服务并确认退出（`systemctl stop ashare-review-workbench.service`，确认非 active 且 5940/8770 无占用）再写；`daily_update_runner.sh` 先在 staging 副本上更新（服务在线，staging 用自己的锁/工作目录，不继承 `ASTOCK_HISTORY_LOCK_FILE`），成功且摘要校验通过后才短暂停止 `ashare-review-workbench.service`，在持有生产维护锁时把旧生产库 rename 为备份、把 staging rename 为生产库并 fsync。**不要在 runner 运行时同时手动写库或运行其他维护脚本**；生产维护锁只在切换阶段短暂持有。
+2. **备份**：CLI 非 dry-run 在首次写库前自动备份到同目录 `<db>.bak-YYYYMMDD`（已存在则复用；`--backup-dir` 可改目录；`--no-backup` 显式跳过并在摘要 `anomalies` 标 `backup_skipped`，不视为完整维护）；自动备份前检查磁盘余量、写临时文件 + fsync + rename。runner 由自己负责备份，调用 CLI 时传 `--no-backup`；切换前把旧生产库 rename 为 `<db>.bak-<YYYYMMDD-HHMMSS>`（不覆盖已有，同名追加 `-<runid>`，0600），默认保留最新 `BACKUP_KEEP_COUNT=7` 份（`BACKUP_KEEP_DAYS>0` 时额外按 mtime 清理；不碰手工/legacy `.bak-YYYYMMDD`）。不要跳过备份，不要覆盖唯一副本。
+3. **维护锁**：统一为 `<db>.maintenance.lock`（0600，原子 `O_CREAT|O_EXCL`，JSON 含 version/pid/host/purpose/started_at/expires_at/token/db_path；`ASTOCK_HISTORY_LOCK_FILE` 可覆盖；放库所在持久目录，不放 `/tmp`）。`maintenance_lock.py` 默认 TTL 240 分钟（`--ttl-minutes` 可调）；`daily_update.ts` 默认 TTL 720 分钟并每 TTL/3 心跳续租（续租失败中止任务），信号退出时终止子进程、关 DB、释放锁；runner 切换阶段用 `maintenance_lock.py acquire`（`SWAP_LOCK_TTL_MIN` 默认 30 分钟，token 经 `ASTOCK_MAINTENANCE_LOCK_TOKEN` 环境变量释放，不出现在命令行）。运行时检查同一把锁，有效锁返回 `maintenance` 分类错误、期间不读历史库；过期锁（`expires_at <= now` 或不可解析且超过 2 小时）可回收，有效锁拒绝抢占（`daily_update.ts` 退出码 2）。`--dry-run` 只读预览、不加锁。
+4. **写入顺序**：固定按 `STAGE_ORDER`：`calendar → daily → auction → pools → index → fund → derived → ref`（默认核心阶段，**不含 lhb**）；`--stages all` / runner `--mode all` 才包含 `lhb`；lhb 默认由独立 timer 在 17:20/18:35 运行。各阶段在事务内替换目标日；失败回滚保留旧数据。写完后统一校验、刷新元数据、释放锁/切换服务并检查 `/health`、`/health/ready`。
+5. **写入权限**：历史库目录/文件归运行用户 `admin:admin`（目录 0700、文件 0600）；非 dry-run 写库由库/目录属主（`admin`）执行。runner 拒绝 root 运行（除测试 `RUNNER_ALLOW_ROOT=1`），并校验库/目录属主、0600/0700 权限、API token 与 TDX key 文件 0600、非符号链接、磁盘余量；手工维护仍按 `deploy/README.md` §5 停服/备份/加锁协议（可由 `admin` 或 root）。
+6. **表级完成水位（定稿判定前置）**：每日维护在写完每张池表/LHB 表（`zt_pool` / `zb_pool` / `dt_pool` / `lhb_events` / `lhb_seats` / `lhb_institution`，以及存在时的 `yzt_pool`）后，必须为该表写入表级完成水位。实现为 `astock_schema.ts` 的 `markTableComplete`：写 `dataset_catalog.date_max`（该表无目录行时先补行）与 `build_info` 的 `<table>_date_max` / `complete_until_<table>`，并写 `<table>_complete_at` / `_complete_batch_id` / `_complete_source` 审计键（不参与覆盖匹配）；值只增不减，**零行日期（零跌停日、无龙虎榜日、空涨停/炸板池等）也可标记完成**。**绝不写**无表名全局键（如 `last_complete_date`）或 `backfill_YYYYMMDD_*` 批次键；它们不会扩展任何池表/LHB 表覆盖。`daily_update.ts` 各阶段在成功（含零行日终确认）后调用它；未写表级水位时，表尾/当日零行只会保持未覆盖并走实时 provisional，不会进入 DB 定稿。该约定已实现并离线测试通过，但**真实库尚未迁移、尚未执行**（见 §3.1、§6）。
+
+### 5.2 已实现的入口、阶段与时间表
+
+| 入口 / 时间（北京时间） | 命令 / 单元 | 模式与阶段 | 行为 | 状态 |
+|---|---|---|---|---|
+| 手动 CLI（维护窗口，任意时间） | `node scripts/astock/daily_update.ts --db <path> [--date D \| --start D1 --end D2] [--stages ...] [--dry-run] [--force] ...` | 默认 `calendar,daily,auction,pools,index,fund,derived,ref`；`--stages all` 含 `lhb` | 直接对 `--db` 指定库执行（先取维护锁、首次写库前备份；`--dry-run` 只读不加锁不取数）；默认日期按本地 `trading_calendar` 推断：今天在日历且北京 ≥15:05 取今天，否则取今天之前最近已完成交易日（日历为空/无已完成交易日则退出 2）；`--start/--end` 补缺窗口（含边界，上限 `--max-window-days` 默认 15 自然日）；`--force` 强制重取（auction 仍不覆盖已有有效竞价）；`--backup-dir` / `--no-backup`；`--fund-codes` / `--fund-codes-file`；`--work-dir`；`--fetch-fixture-dir`（测试/离线）；`--now` 覆盖时间 | 已实现并离线测试通过；**真实库未执行** |
+| 手动 runner | `scripts/astock/daily_update_runner.sh --mode core\|lhb\|all\|dry-run\|check [--no-swap] [--force] [--keep-staging]` | core = 默认核心阶段；lhb = `calendar,lhb`；all = `all`；dry-run/check 只读 | 以 `admin` 运行；只读计划（最近 `BACKFILL_WINDOW_DAYS=7` 天窗口；核心 15:05 前、lhb 17:05 前窗口结束日回退到昨天）→ staging 副本更新（`umask 077`，显式清除 `ASTOCK_HISTORY_LOCK_FILE`）→ 摘要/校验（`validation.status` 只接受 `ok`/`warn`）→ 有实际变更才短暂停服/指纹复核/生产锁/备份 rename/staging rename/权限/fsync/释放锁/启动 → 轮询 `/health`（200 且 `ok:true`）与 `/health/ready`（200、`ok:true`、`status` 为 `ready` 或 `degraded`）→ 任一步失败自动回滚并输出恢复指引；失败不改生产库；`lhb` 模式仅 `not_ready` 时退出 0 等 18:35；`--no-swap` 只验证不切换；`--keep-staging` 保留副本；生产库指纹（`dev:inode:size:mtime`）复核防外部写入被覆盖；runner flock 防并发（lhb 单元 `RUNNER_LOCK_WAIT_SEC=900`）；退出码 0/2/3/1 | 已实现并离线测试通过；**未对真实库执行** |
+| systemd timer（核心维护） | `deploy/ashare-review-workbench-daily-update.timer` → `.service`（ExecStart `daily_update_runner.sh --mode core`） | 默认核心阶段 | Mon..Fri 16:05:00 Asia/Shanghai；`Persistent=true`；`RequiresMountsFor=/mnt/storage /mnt/storage/projects/ashare-review-workbench`；`UPDATE_TIMEOUT_SEC=10800`、`TimeoutStartSec=5h`、`TimeoutStopSec=5min`；service 无 `[Install]`，只 `enable` timer | **模板已就绪；未安装/未启用** |
+| systemd timer（龙虎榜） | `deploy/ashare-review-workbench-daily-lhb.timer` → `.service`（ExecStart `daily_update_runner.sh --mode lhb`） | `calendar,lhb` | Mon..Fri 17:20:00 与 18:35:00 Asia/Shanghai；`Persistent=true`；`RUNNER_LOCK_WAIT_SEC=900`、`UPDATE_TIMEOUT_SEC=3000`、`TimeoutStartSec=2h`、`TimeoutStopSec=5min`；只 `enable` timer | **模板已就绪；未安装/未启用** |
+| 现有 orchestrator 调度 | `orchestrator/src/finance/schedule.ts` | `shortline_premarket` 09:05、`shortline_close_fetch` 15:35、`close_digest` 15:40、`watch_changes` 16:15、`verdict_due` 16:30；后台预热 `prewarm.ts` | 只写 `.local/data.sqlite3` 快照，**不写 `astock.db`**；不承担每日历史维护 | 当前已实现（不变） |
+
+**阶段明细（`daily_update.ts`，按 `STAGE_ORDER` 固定顺序执行；以下行为均已实现并离线测试通过，真实库尚未执行）：**
+
+| 阶段 | 取数 / 计算（已实现） | 写入与表级水位 | 失败 / 缺口语义 |
+|---|---|---|---|
+| `calendar` | `daily_update_fetch.py` 直接调用 `sources.baostock_src.query_trade_dates`（`baostock_direct_queries` 未走 registry，已在 `needs_registration` 声明）；写入 `<=` 北京今天的交易日；补齐本地日历用于推断默认日期 | 事务插入缺失交易日（`source_id=baostock`），逐日 `markTableComplete('trading_calendar')`；已有行缺水位时补写水位 | 取数失败且本地日历未覆盖目标日 → `failed`；非交易日 → 其余阶段 `skipped(non_trading_day)`；dry-run 未覆盖日标 `planned` |
+| `daily` | `baostock` 全市场：`query_all_stock` + `query_stock_basic` + 不复权日 K（`query_history_k_data_plus`）；ST/停牌/换手/估值/复权因子按 baostock + 既有口径；新浪日 K 备源未登记 | 事务内 `DELETE` 目标日 + 批量 `INSERT`（价格不复权，写 `source_id`/`batch_id`/`fetched_at`/`missing_reason`）；成功后 `markTableComplete('daily')` | 已有目标日行、完成水位且无 basic 缺失行 → 跳过；已有行缺水位 → 补水位跳过；`partial`/空结果/构建不完整 → `failed` 保留旧数据、不写水位；个别 basic 失败不阻塞但记 `daily_basic_missing` gap，写保守涨跌停规则 |
+| `auction` | 无可靠竞价源：按 `daily` 目标日网格建行（`source_id=daily_grid`、`derived_from=min1.0930/1500`、`rule_version=auction-v2`），8 个竞价字段 NULL + `flags=source_gap` / `suspended;source_gap`、`missing_reason` | 事务内插入缺失行；**永不覆盖已有有效竞价**（`--force` 也只重写无效/缺行）；成功后 `markTableComplete('auction')`（即使全为 `source_gap`） | `daily` 无目标日网格 → `failed`；已有有效值保留；无缺失行 → `skipped(no_missing_rows)`；竞价缺口仍为已知（§6.2） |
+| `pools` | 通达信 MCP：`tdx_screener(message=涨停/炸板/跌停, rang=AG, pageSize=100, 自动翻页)`；需 `TDX_API_KEY`/`TDX_MCP_API_KEY`；北交所行剔除并记 `change_log`；表内保留 ST；价格按 `daily` 校验/回填，纠正写 `change_log`（按目标日去重追加） | 事务内按目标日替换 `zt_pool`/`zb_pool`/`dt_pool`；成功后分别 `markTableComplete` 三表（含零跌停/空池日期） | 缺 TDX key 直接 `failed`（不伪造）；`partial`/构建错误 → `failed` 保留旧数据；`daily` 无目标日 → `failed`；三表均已带水位完成 → `skipped(already_complete)` |
+| `index` | 10 个指数（`INDEX_SPECS`）；腾讯 `tx_kline` 主、同花顺 `ths_kline` 备；北证 50（899050）`prefer=ths` 只用同花顺；`pre_close` 取返回前一行或库内前收，`pct_chg`/`amplitude` 缺失留 NULL + `missing_reason` | 事务内按目标日/代码替换 `index_daily`；10 只齐全才 `markTableComplete('index_daily')` | 缺任何一只 → `partial`（全缺 `failed`），不写完成水位；历史回填未实现 |
+| `fund` | 基金代码清单来自 `--fund-codes`/`--fund-codes-file`、`ASTOCK_FUND_CODES`/`ASTOCK_FUND_CODES_FILE` 或默认 `~/.config/ashare-review-workbench/fund_codes.txt`；`none` + `qfq` 双口径；腾讯 `tx_kline` 主、同花顺 `ths_kline` 备；腾讯成交量（手）×100 换算为份 | 事务内按目标日×(代码, 复权口径) 替换 `fund_daily`（`status=ok/partial`，缺失字段 `missing_reason`）；全部齐全才 `markTableComplete('fund_daily')` | 未配置基金代码 → `skipped(fund_codes_not_configured)` + gap（不视为失败）；部分缺失 → `partial` 不写水位；错误信息脱敏、不打印基金代码 |
+| `derived` | `market_breadth` 由 `daily` 重算两个 caliber（`hs_a_ex_st` / `hs_a_incl_st`，`rule_version=breadth-v1`，`up_ratio` 分母 0 留 NULL）；`app_daily_readings`/`app_settled_pool` 调用 `history_precompute.ts` 的 `buildShortlinePrecomputed`（`declaredMax` 取 `zt_pool`/`zb_pool` 表级水位，`preserveExistingOk=true`） | 事务内替换目标日 `market_breadth` 并 `markTableComplete('market_breadth')`；app 表仅在 `app_daily_readings.status=ok` 且未被 `preserveExistingOk` 保留时写 `app_daily_readings`/`app_settled_pool` 表级水位 | `daily` 或 `pools` 失败 → `failed` 不写（保留旧值）；池表覆盖不足/预计算未产出目标日 → `market_breadth` 照写，app 已有有效行保留、否则写 `status=partial` NULL 行（不伪造 0），阶段 `partial` 且不标 app 水位；`--force`/上游 dirty 时重算，否则已完成则跳过 |
+| `lhb` | 东财数据中心 4 个报告（`RPT_DAILYBILLBOARD_DETAILSNEW` / `RPT_BILLBOARD_DAILYDETAILSBUY` / `RPT_BILLBOARD_DAILYDETAILSSELL` / `RPT_ORGANIZATION_TRADE_DETAILS`，经现有 `sources.eastmoney` source 函数，未走独立 registry 端点，已在 `needs_registration` 声明）；仅 A 股（B 股/可转债剔除）；重建 `lhb_reason_dim` | 事务内按目标日替换 `lhb_events`/`lhb_seats`/`lhb_institution`，全表聚合更新 `lhb_reason_dim`；成功后分别 `markTableComplete` 三张 LHB 表 | 今日 17:05 前 → `not_ready`（不写）；今日 17:05–`--lhb-finalize-hm`（默认 18:30）源返回空事件 → `not_ready`；日终 18:30 后或历史日空结果 → 确认零行并写三表水位（不写零行）；源空但库内已有该日行 → `failed` 保留旧数据；默认核心不含 lhb，需 `--stages all`/`--stages lhb` 或 runner `--mode lhb` |
+| `ref` | 东财三池 `em_zt_pool`/`em_zb_pool`/`em_dt_pool`（经 `sources.eastmoney`）；`ref_eastmoney_daily` 端点未登记（`eastmoney_daily_kline_ref_endpoint`） | 事务内按目标日×池类型替换 `ref_eastmoney_pool`（保留 `raw_json`/`raw_ref`/`source_id`/`endpoint`/`fetched_at`/`batch_id`/`missing_reason`；`is_st` 按名称含 ST、`market` 按代码前缀推断）；`ref_eastmoney_daily` 不写入并上报 gap | 三池全成功 → `ok`（`ref_eastmoney_daily` 缺口只记 gap，不影响主表/退出码）；池部分/全部失败 → `partial`/`failed`（计入 CLI 退出码 3，runner 不切换）；参考层不参与主表统计/完成水位 |
+| 校验与收尾（pipeline） | `validateTargetDates`：重复主键、未来日期行、期望表级完成水位、`daily` 有行、关键表行数相对上一交易日异常（`row_count_outlier`/`zero_rows_after_nonzero`/`row_count_spike`） | 缺口按 `<date> <stage> 更新缺口` upsert 到 `data_notes`（section=`daily_update`；重跑无缺口时删除本次跑过阶段的旧条目）；成功阶段后 `refreshDatasetCatalog` 刷新 `dataset_catalog` 的 rows/date_min/date_max（池/LHB 等受水位保护表取 max(实际, 水位)，零行不回退）；**不自动改 `field_provenance`，也不更新 `build_info.built_at`** | validation `failed` → CLI 退出码 3；有 `failed`/`partial`/`not_ready` 阶段 → 退出码 3；参数/环境/锁被占用 → 2；致命（schema/IO 等）→ 1；事务失败回滚保留旧数据 |
+
+> 结果摘要为 JSON（stdout，诊断日志写 stderr），包含 `dates`、`stages_requested`、`results`（各阶段 `status`/`rows_written`/`gaps`）、`validation`、`needs_registration`、`backup`、`migration`、`exit_code` 等；`--fetch-fixture-dir` 仅用于离线测试，不联网。
+
+### 5.3 幂等、缺口与失败语义（已实现）
+
+- **幂等**：目标日阶段以事务 `DELETE` 目标日 + 插入（或按日替换）实现；重复执行同一天结果一致；已完成且带表级完成水位的阶段默认跳过（`--force` 强制重取；auction 永不覆盖已有有效竞价）；runner 的窗口/幂等保证机器或服务停机后只补最近缺失交易日（`BACKFILL_WINDOW_DAYS` 默认 7，范围 1..60）。
+- **不填 0**：缺失保持 NULL + `missing_reason`/`flags`/`status=partial`；auction 无源写 `flags=source_gap`；池表覆盖不足时 app 表不伪造 0（已有有效行保留，否则写 `status=partial` 的 NULL 行）；零跌停日无行属正常；未来日期在参数校验阶段直接拒绝（退出 2）。
+- **缺口记录**：阶段失败/缺失/未配置/未登记端点写入结果 `gaps` 并 upsert `data_notes`（section=`daily_update`）；`needs_registration` 在摘要中声明（`baostock_direct_queries`、`sina_daily_kline_endpoint`、`eastmoney_lhb_fullmarket_registry_endpoint`、`eastmoney_daily_kline_ref_endpoint`）；对主表值的纠正写 `change_log`（旧值、新值、来源、规则、时间），不静默覆盖。
+- **参考层隔离**：东财三池进入 `ref_eastmoney_pool`（不参与默认展示统计/完成水位）；`ref_eastmoney_daily` 端点未登记留缺口；主表 `zt_pool`/`zb_pool`/`dt_pool` 不因参考层变化；参考池失败会使 `ref` 阶段 `partial`/`failed` 并计入退出码 3（runner 不切换）。
+- **来源元数据**：每次写入保留 `source_id`、`endpoint`、`fetched_at`、`batch_id`、`raw_ref`（参考表另有 `raw_json`）；维护后刷新 `dataset_catalog`（rows/date_min/date_max）并 upsert `data_notes` 缺口；**不会自动更新** `field_provenance` 或 `build_info.built_at`（元数据同步滞后仍按 §6.2 人工核对）。
+- **表级完成水位**：每张池表/LHB 表（含零行日期）成功后写 `markTableComplete`；零行但不写水位 → 保持实时 provisional（安全但不定稿），不伪造 0；无表名全局键或 `backfill_*` 批次键不扩展覆盖。
+- **备份与切换失败**：CLI 首次写库前备份失败 → 致命退出（不写库）；runner staging 更新失败/校验失败/摘要无法解析 → 不切换，生产库与服务保持原样；切换阶段停服/加锁/指纹不一致/rename/启动/健康检查失败 → 自动回滚到备份并重启校验，回滚失败输出恢复指引；停服后最终未确认服务 active 时不记 `rollback_complete=1` 并标 `service_left_stopped=1`。
+- **频控与抓取纪律**：取数 helper 只调用 data-access 已登记的源函数/统一请求层（`sources.*` + `capture`/`PoliteSession`），不新造 HTTP；按 host 限速/退避；携带 API key 的请求直连；不打印/落日志密钥；fund 代码脱敏；子进程超时由 CLI/runner 管理。
+
+### 5.4 相关脚本（入口与用途）
+
+| 脚本 | 用途 | 与每日维护的关系 |
+|---|---|---|
+| `scripts/astock/astock_schema.ts` / `schema_migrate.ts` | 7 张新表的 DDL、幂等迁移（只 `CREATE TABLE/INDEX IF NOT EXISTS` + 补缺失 `dataset_catalog` 行，不改已有 19 表数据/结构、不写日期水位）、`markTableComplete`；`schema_migrate.ts --db <path> [--dry-run] [--json]` 必须显式 `--db`，非 dry-run 自行获取/释放维护锁（默认 TTL 240 分钟） | 每日维护首次在 staging 上自动迁移；手工迁移须在维护窗口停服/备份后执行，不要对运行中的服务旁真实库直接执行 |
+| `scripts/astock/daily_update.ts` | 每日维护 CLI：9 个阶段（默认核心不含 lhb）、默认日期/窗口、幂等、维护锁 TTL 720 分钟 + 心跳、首次写库前备份、dry-run、退出码 0/2/3/1、`needs_registration` 声明 | 每日维护主入口；runner 在 staging 上调用它（传 `--no-backup`，备份由 runner 负责） |
+| `scripts/astock/daily_update_pipeline.ts` / `daily_update_stages.ts` / `daily_update_util.ts` / `daily_update_fetch.ts` / `daily_update_fetch.py` / `daily_update_types.ts` | 阶段调度/日期推断/校验/元数据刷新；各阶段实现；取数 helper（Python，调 data-access 已登记源函数）；类型与常量 | CLI 的内部实现；不单独作为日常入口 |
+| `scripts/astock/daily_update_runner.sh` / `daily_update_runner_json.mjs` | staging 副本更新 + 短暂停服原子切换 + 健康检查 + 自动回滚 + 备份保留 + 状态/日志；JSON 摘要解析小工具（不依赖 jq，只输出受控 key） | 生产 timer / 手动维护主入口；以 `admin` 运行，拒绝 root |
+| `scripts/astock/maintenance_lock.py` / `maintenance_lock.ts` | 维护锁 `status`/`acquire`/`release`（token 校验、`--force`、过期锁回收、环境变量 token 释放；py 默认 TTL 240 分钟，ts 默认 TTL 720 分钟 + 心跳续租） | 维护窗口统一加锁/释放工具；runner 切换阶段用 py 版本 |
+| `scripts/astock/backfill_20261228.py` | 2026-12-25/2026-12-28 一次性补录（`fetch`/`write`/`verify`/`all`），写入前备份、写入时自动获取维护锁；`write` 仅针对目标日期 | 历史一次性补录，不是每日自动维护 |
+| `scripts/history/build_duckdb_shortline.ts` | 在 DuckDB 副本/维护窗口幂等生成 `app_daily_readings`/`app_settled_pool`（真实库未写入） | 手工/备用生成入口；每日维护 `derived` 阶段已内置 `buildShortlinePrecomputed` |
+| `scripts/history/archive_pack.py`、`backfill_etf.py`、`build_derived.py`、`refresh_history.py`、`check_history.py`、`gap_report.py` | 旧 `.local/history` v2 包/derived/backfill 的归档、补全、体检与缺口评估 | 旧回退资产与历史实施记录，不是当前 DuckDB 主库的每日维护入口 |
+
+### 5.5 首次上线与验收顺序（尚未执行）
+
+1. **只读检查**：`scripts/astock/daily_update_runner.sh --mode check`、`--mode dry-run`（不复制、不停服、不发请求、不写盘）；可选只读预览迁移：`node scripts/astock/schema_migrate.ts --db /mnt/storage/data/astock/astock.db --dry-run`。
+2. **首次真实执行（维护窗口批准后）**：手动 `scripts/astock/daily_update_runner.sh --mode core`（或 `sudo systemctl start ashare-review-workbench-daily-update.service`）。staging 首次运行会自动迁移 7 张新表；成功且校验通过才切换生产库。确认 `status=swapped`、备份存在、`/health` 与 `/health/ready` 正常。
+3. **龙虎榜验收**：17:20 后 `--mode lhb`（或等 18:35 日终）；`not_ready` 退出 0 属约定，18:35 再次执行可确认零行并写水位。
+4. **启用 timer**：按 `deploy/README.md` §9.4 安装并 `enable --now` 两个 timer（只 `enable` timer，service 是 oneshot）；先停 timer 才能回滚/清理/恢复；运行变量、恢复指引与人工回滚步骤见 `deploy/README.md` §9.2/§9.6/§9.7。
+5. **状态更新条件**：真实库迁移/首次维护验收通过并记录后，才可把本文件相关状态改为“真实库已迁移/生产已启用”；在此之前一律保持“脚本已就绪；真实库待迁移/未启用”。
+
+---
+
+## 6. 已知数据缺口（截至 2026-12-30 只读核对）
+
+### 6.1 结构性缺口
+
+1. **5 张新业务表真实库尚未迁移**：`index_daily`、`fund_daily`、`market_breadth`、`app_daily_readings`、`app_settled_pool`。schema/迁移脚本与每日维护对应阶段已就绪并离线测试通过，但真实库仍是 19 张表、未迁移/未写入（迁移只建表/补目录行，`date_min/date_max` 留 NULL，不写日期水位）；`history_store.ts` doctor 将 5 张都列为可选表，缺失报 `warn`。运行时只有 `app_daily_readings` / `app_settled_pool` 有读取与回退现算（表不存在自动禁用并回退 `computeDuckDay` / settled 现算）；`index_daily`、`market_breadth` 当前没有运行时读取代码；`fund_daily` 仅 `history_store.readBackfillKline` 会尝试发现本表，且当前仅测试调用。不能把缺失当 0；`build_duckdb_shortline.ts` 可生成 `app_*`，但未向真实库写入。
+2. **`ref_eastmoney_*` 参考/审计层真实库尚未迁移**：`ref_eastmoney_pool` / `ref_eastmoney_daily` 的 schema/迁移脚本已就绪；`daily_update.ts` `ref` 阶段已实现东财三池参考采集写入 `ref_eastmoney_pool`（`ref_eastmoney_daily` 因东财个股日 K 参考端点未登记留缺口）。真实库无这两张表，东财三池并行参考尚未落表；当前东财只用于盘中实时与 2026-12-25 三池价格兜底（`change_log` 79 行 `eastmoney_kline`），无法在库内审计东财对照值。
+3. **旧 `.local/history` 资产尚未退役**：`pack-20261224-v2`、`derived.sqlite3`、`backfill.sqlite3` 仍是 `ASTOCK_HISTORY_DB` 未设置时的回退；方案 §3.2 的清理尚未完成。
+4. **每日自动维护脚本已实现但尚未执行/启用**：`daily_update.ts` + `daily_update_runner.sh` + `deploy/ashare-review-workbench-daily-{update,lhb}.{service,timer}` 模板与离线测试已就绪；真实库尚未迁移、未跑维护、systemd timer 未安装/未启用。`orchestrator` 调度仍没有写 `astock.db` 的任务（`shortline_close_fetch` 只写本机快照）。真实库最新数据仍是 2026-12-28，**2026-12-29/2026-12-30 尚未入库**（`trading_calendar`/`daily` 最新均为 2026-12-28）。
+5. **真实库全量压测/离线依赖审计未完成**：方案 §13.5 记录的真实库大查询延迟、并发页面负载、维护窗口切换耗时与离线依赖审计仍待执行；当前 256MB / 2 threads 为保守默认值。
+6. **表级完成水位维护约定（已实现，真实库尚未执行）**：定稿判定只认表级完成水位（`dataset_catalog.date_max` 对齐该表，或 `build_info` 的 `<table>_date_max` / `complete_until_<table>` 等表级键）；无表名全局键与 `backfill_YYYYMMDD_*` 批次键不扩展任何池表/LHB 表覆盖。`astock_schema.ts::markTableComplete` 已实现（零行日期可标记、只增不减、附带 `<table>_complete_at`/`_complete_batch_id`/`_complete_source` 审计键），`daily_update.ts` 各阶段成功后调用；但真实库尚未迁移/尚未执行维护，当前库的池/LHB 表表级日期仍是 2026-12-28（来自 12-28 补录）。首次真实维护必须为每张池表/LHB 表（包括零行日期：零跌停日、无龙虎榜日、空涨停/炸板池等）写入表级完成水位，否则表尾/当日零行不会进入 DB 定稿，只会安全地保持实时 provisional（绝不假 0）。另：`build_info.built_at` 为 2026-12-28T15:04:36+08:00，早于同日 22:10 的 `backfill_20261228` 补录批次（`backfill_20261228_at` 为 22:11:08）；`daily_update` 不更新 `built_at`，不能据 `built_at` 判断当日最新补录/维护状态。
+
+### 6.2 数据空值与覆盖缺口
+
+| 缺口 | 核实结果 | 影响与处理 |
+|---|---|---|
+| `auction` 竞价字段缺失 | 2026-08-07 之后无竞价值；**2026-08-10..2026-12-28 共 95 个交易日、495,957 行**（495,246 行 `source_gap` + 711 行 `suspended;source_gap`）全部 8 个竞价字段为 NULL；最后有值日 2026-08-07。`data_notes` id 24 仅点名 12-24/25/28，实际缺口更早更广 | 竞价复盘/历史 09:25 快照不可用；保持 NULL + `flags`/`missing_reason`，不填 0；当前无运行时读取历史竞价路径 |
+| `dt_pool.流通市值` 缺失 | **19,490/19,556 行 NULL**：2024 年 7,790/7,790、2025 年 5,966/5,966、2026 年 5,734/5,800 为空；2026-12-25 有 66 行值；2026-12-28 新增 59 行全 NULL。方案 §11.5 的“59 行 NULL”仅指 12-28 新增行 | 跌停池流通市值相关分析仅个别日期有值；保持 NULL，不填 0 |
+| 真实库最新数据与未迁移状态 | 2026-12-30 只读核对：真实库仍 19 张表（无 `index_daily`/`fund_daily`/`market_breadth`/`app_daily_readings`/`app_settled_pool`/`ref_eastmoney_pool`/`ref_eastmoney_daily`）；`trading_calendar`/`daily`/`auction` 最新 2026-12-28；**2026-12-29/2026-12-30 尚未入库**；`daily_update` 未执行、systemd timer 未安装/启用 | 每日维护还未产生真实增量；不把脚本就绪写成已迁移/已启用；待维护窗口按 §5.5 执行首次迁移与核心维护后再更新状态 |
+| 每日维护取数登记/配置缺口（`needs_registration`） | ① 新浪 A 股日K备源端点未在 `datasources/registry.json` 登记（`sina_daily_kline_endpoint`），`daily` 当前只有 baostock 主源、无备源；② 东财全市场龙虎榜事件/席位/机构报告未登记独立 registry 端点（`eastmoney_lhb_fullmarket_registry_endpoint`，现走已有 source 函数，存在参数/端点漂移不自动暴露的风险）；③ baostock 直连查询未全部走 registry/fetch_endpoint（`baostock_direct_queries`）；④ 东财个股日 K 参考端点未登记（`eastmoney_daily_kline_ref_endpoint`）；⑤ 本机未配置基金代码文件（默认 `~/.config/ashare-review-workbench/fund_codes.txt` 不存在），`fund` 阶段会 `skipped(fund_codes_not_configured)` 并记缺口 | 补齐登记/配置后再放宽依赖；未配置时 `fund` 跳过不算失败；LHB 直连风险与端点漂移风险保留在维护摘要 `needs_registration` 中，不静默忽略 |
+| 19 只股票 `adj_factor` 差异 | 19 只股票截至 2026-12-24 的 `adj_factor` 全为 1.0，但 `baostock` 全历史 `backAdjustFactor > 1`；增量沿用 1.0 以保持连续，未改历史；代码明细见 `data_notes` id 27 | 这些股票的复权/环比在未重算历史因子前可能有偏差；如需修复须单独重算历史复权因子并记录 |
+| 分钟数据缺口 | `min1`/`min5` 覆盖 2020-01-02..2026-08-07；**2026-08-07 之后至少 95 个交易日（2026-08-10..2026-12-28）无分钟数据** | 低优先级、可逐步补录；新浪 1m 仅最近约 4 个交易日、腾讯 1m 仅当日，2026-08-07 后历史 1m 无法用新浪全量回补；不跨源拼接同一交易日不同粒度；全市场每日主源待压测 |
+| 指数/ETF 历史与当前表（schema 已就绪、真实库待迁移） | `index_daily`（旧记录 10 指数、50,590 行）与 `fund_daily`（旧记录 20 代码、18,800 行）的 schema/迁移脚本与 `daily_update.ts` `index`/`fund` 阶段已实现并离线测试通过，但真实库尚未迁移/未写入，**历史导入未实现**；`data_notes` id 25 记录本机旧 `.local/history` 无 `index_cache`/`backfill` | 指数历史、ETF/LOF 历史与每日增量当前仍不可用；每日复盘 `trend` 与持仓 ETF 盈亏依赖外部/旧数据；需在维护窗口迁移并补历史（或重新采集）后再接入运行时读取 |
+| 市场广度/派生表（schema 已就绪、真实库待迁移） | `market_breadth`、`app_daily_readings`、`app_settled_pool` 的 schema/迁移脚本与 `daily_update.ts` `derived` 阶段已实现并离线测试通过，但真实库未建表/未写入；运行时只有 `app_daily_readings` / `app_settled_pool` 有读取与回退现算，`market_breadth` 无运行时读取代码；旧 v2 `meta_daily` 广度字段只覆盖 84/480 天且为乐咕口径，不能冒充新库 | 历史每日复盘广度块当前仍不可由 DB 定稿；`app_*` 现算可工作但首次较慢；迁移/首次维护后才有派生行，且 `market_breadth` 仍需接入运行时读取 |
+| `zt_pool` 字段空值 | `板型` 2025 年 2,525 行、2026 年 6,986 行为 NULL/空（原包缺失）；无“所属行业”列 | 板型统计需保留空值/partial；行业可用 `stock_industry` 映射，不编造 |
+| 个股/行情属性类缺口 | `daily` 估值字段仅 2026-09-28..2026-12-28 有值（`pe_ttm`/`pb` 各 318,667 行）；`total_shares/float_shares/total_mv/float_mv/pe_static` 全 NULL；`boards`/`board_members`/`stock_industry` 当前快照无历史，同花顺成员 16 个板块截断；`stock_basic_attr.city` 全 NULL，7 只境外注册/CDR 无省份 | 估值/市值/历史行业归属不可全量依赖本库；快照字段标注 `snapshot_only=1`；不填 0 |
+| 三池异常行 | `zb_pool` 20240613 `600647` 停牌异常行（名称空、涨跌幅 NULL，价格按日线 close 填）；`dt_pool` 20261225 `002689`/`600807` 为 12-24 停牌股，涨跌幅用 12-24 close 计算；零跌停日无行属正常（27 个交易日） | 按异常说明使用，不做无依据修正；已记 `data_notes`/`change_log` |
+| `stock_industry` 有效期空档 | 证监会月度快照 `valid_from` 最晚到 2026-09-24（`valid_to=2026-09-24`）；当前快照 `valid_from` 为 2026-12-24/25 且 `valid_to` 为 NULL（只覆盖 12-24 起）；**2026-09-25..2026-12-23 无任何满足 `valid_from <= 日期` 且（`valid_to IS NULL` 或 `valid_to >= 日期`）的覆盖行**（只读查询覆盖 2026-09-25 与 2026-11-15 的行数均为 0） | 这些历史日的行业映射缺失，`review_tiers` / 短线行业结构等会缺行业或未分类；不得用当前快照回填历史，标注缺口 |
+| `ths_hot_reason` 历史外部依赖 | 无 DB 表；`review_tiers` 的题材标签仍调用外部同花顺 `ths_hot_reason`（接受 `date`），历史日可得性取决于同花顺外部历史；`refresh` 只影响该外部缓存 | 历史日拿不到题材标签时只按行业分并记缺口，不伪装为 DB 定稿，不编造标签 |
+| `review_tiers` 来源/口径文案（已修正，2026-12-30） | 历史日行业来自 `stock_industry`（按 `valid_from`/`valid_to`，同花顺 > 申万一级 > 证监会月度），实时日来自东财涨停池 `hybk`；已按历史/实时动态返回 `source`/`provisional`（`TIERS_SOURCE_HISTORY` / `TIERS_SOURCE_LIVE`，保留 `TIERS_SOURCE` 兼容别名），前端以服务端 `source` 为准（`tiersSource()`），提示词分别说明历史/实时行业来源；`stock_industry` 空档与 ST 口径/`ths_hot_reason` 外部源写入 `gaps`/`notes` | 文案缺口已修正；残留缺口仅为 `stock_industry` 2026-09-25..2026-12-23 空档（历史行业未分类/提示）与 `ths_hot_reason` 外部历史可得性（见本表相关行） |
+| 龙虎榜席位/机构表无运行时读取 | `lhb_seats` / `lhb_institution` 已入库但当前没有运行时端点读取（`lhb_events` 会被 `em_daily_dragon_tiger` 历史读取；`readLhbSeat` 仅测试调用） | 页面/接口只能看到事件级龙虎榜；席位/机构明细仍仅库内可用，需后续接入并标注范围 |
+| 零行表表级完成水位约定 | 定稿判定只认表级完成水位（`dataset_catalog.date_max` / `build_info` 表级键）；全局键与 `backfill_YYYYMMDD_*` 不扩展覆盖；表存在但 0 行或只有 `declaredMax` 无实际起点时不能判覆盖；`markTableComplete` 与 `daily_update.ts` 已实现并离线测试通过，但真实库尚未执行维护 | 首次真实维护必须为每张池表/LHB 表（包括零行日期：零跌停日、无龙虎榜日、空涨停/炸板池等）写入表级完成水位，否则这些日期保持实时 provisional（安全、不假 0），不会进入 DB 定稿；详见 §3.1、§5 |
+| 元数据表自身滞后 | `dataset_catalog`：`build_info` 13 vs 实际 17、`change_log` 263,211/`date_max=20261225` vs 实际 263,393/20261228、`data_notes` 21 vs 实际 27；`data_notes` id 1/3 仍写 2026-12-25 截止；`build_info.built_at` 为 2026-12-28T15:04:36+08:00，早于同日 22:10 的补录批次（`backfill_20261228_at` 22:11:08） | 查询元数据时以实际 `count(*)`/`min/max` 交叉核对；覆盖判定不依赖 `built_at`，只认表级水位；下次维护/人工同步时修正元数据（`daily_update` 会刷新 `dataset_catalog` 的 rows/date_min/date_max 与 `data_notes` 缺口，但不更新 `built_at`/`field_provenance`） |
+| 历史文档构建快照滞后 | `/mnt/storage/data/astock/README.md` 为构建时快照（写 2020-01-02..2026-12-25、旧行数、`build_astock_db.py` 重建命令；该脚本不在本仓库） | 只读参考，不作为当前库状态依据；以本文件与库内元数据为准 |
+
+---
+
+## 7. 权威记录指针（怎么查）
+
+### 7.1 直接查询库内元数据（只读）
+
+Python（DuckDB 2.x，`read_only=True`）：
+
+```python
+import duckdb
+con = duckdb.connect("/mnt/storage/data/astock/astock.db", read_only=True)
+
+con.execute("SELECT * FROM dataset_catalog ORDER BY table_name").fetchall()
+con.execute("SELECT * FROM field_provenance WHERE table_name = 'daily' ORDER BY field_name").fetchall()
+con.execute("SELECT * FROM data_notes ORDER BY id").fetchall()
+con.execute("SELECT * FROM build_info").fetchall()
+con.execute("SELECT * FROM change_log WHERE table_name = 'zt_pool' AND date = '20261228'").fetchall()
+```
+
+> 2026-12-30 环境核对：本机 `.venv/bin/python` 当前未安装 DuckDB Python 包（`import duckdb` 报 `ModuleNotFoundError`）；未装包时可先安装或直接使用下方 Node 示例（仓库已带 `@duckdb/node-api`）。
+
+Node（仓库内 `orchestrator/node_modules/@duckdb/node-api`；在仓库根目录保存为 `.mjs` 或 `node --input-type=module -e` 运行）：
+
+```js
+import { DuckDBInstance } from "./orchestrator/node_modules/@duckdb/node-api/lib/index.js";
+const inst = await DuckDBInstance.create("/mnt/storage/data/astock/astock.db", { access_mode: "READ_ONLY", threads: "2", memory_limit: "256MB" });
+const conn = await inst.connect();
+const r = await conn.runAndReadAll("SELECT * FROM dataset_catalog ORDER BY table_name");
+console.log(r.getRowObjectsJson());
+```
+
+兜底核对：
+
+- 表是否存在：`SELECT table_name FROM information_schema.tables WHERE table_type='BASE TABLE' ORDER BY table_name`。
+- 行数与日期：对每张表执行 `SELECT COUNT(*)`、按日期列 `MIN/MAX`；不要只信 `dataset_catalog.rows/date_max`（当前部分行滞后）。
+- 字段级：`field_provenance` 覆盖 `fullmarket-2020-2026` 与 `lhb-2020-2026`，**不含三池**；三池字段口径看 `data_notes`、`change_log` 与源包/采集记录。
+- 修改审计：`change_log` 按 `table_name + date + 代码 + column_name` 查旧值/新值/来源/规则/时间；`column_name='__row__'` 是北交所剔除记录。
+
+### 7.2 数据与脚本路径
+
+- 主库：`/mnt/storage/data/astock/astock.db`（DuckDB 2.0.1，19 张表，约 1.3 GiB；2026-12-30 只读核对最新数据 2026-12-28，5 张新业务表 + 2 张 ref 表尚未迁移）。
+- 分钟 Parquet：`/mnt/storage/data/astock/minute/min1/`、`/mnt/storage/data/astock/minute/min5/`（外置，不在主库；读取用 DuckDB `read_parquet` 或 pandas/pyarrow）。
+- 外部说明快照：`/mnt/storage/data/astock/README.md`（只读，构建时快照，部分内容滞后）。
+- 当前仓库内维护/补录脚本：
+  - `scripts/astock/astock_schema.ts` / `schema_migrate.ts`（7 张新表 DDL、幂等迁移、`markTableComplete`；真实库尚未迁移）
+  - `scripts/astock/daily_update.ts` + `daily_update_pipeline.ts` / `daily_update_stages.ts` / `daily_update_util.ts` / `daily_update_fetch.ts` / `daily_update_fetch.py` / `daily_update_types.ts`（每日维护 CLI 与阶段/取数 helper；已实现并离线测试通过，真实库未执行）
+  - `scripts/astock/daily_update_runner.sh` / `daily_update_runner_json.mjs`（staging 副本更新 + 原子切换/回滚 + 健康检查）
+  - `scripts/astock/maintenance_lock.ts` / `maintenance_lock.py`（维护锁）
+  - `scripts/astock/backfill_20261228.py`（2026-12-25/28 一次性补录，含 `fetch`/`write`/`verify`）
+  - `scripts/history/build_duckdb_shortline.ts`（DuckDB 派生表预计算，真实库未写入）
+  - `scripts/history/*`（旧 `.local/history` 归档/补全/派生/体检脚本，历史回退资产，不是当前主库每日维护入口）
+- 运行时读取/健康检查：
+  - `orchestrator/src/finance/history_policy.ts`（定稿日期判定：交易日/15:05 结算时点/端点所需表/覆盖判定，只读）
+  - `orchestrator/src/finance/history_coverage.ts`（按表实际行范围 + 表级完成水位解析，只读）
+  - `orchestrator/src/finance/history_duckdb.ts`（只读连接、超时/中断/负缓存/维护锁）
+  - `orchestrator/src/finance/history_store.ts`（覆盖度、健康检查、表清单、可选表 doctor warn）
+  - `orchestrator/src/finance/history_derived.ts`、`history_batch.ts`、`history_precompute.ts`（派生读取/计算/预计算）
+  - `orchestrator/src/finance/history_endpoints.ts`（历史端点分流：覆盖内空集返回定稿空结果）
+  - `orchestrator/src/finance/shortline_history.ts`（短线本地上下文）
+  - `orchestrator/src/finance/page_queries.ts`（页面块声明）、`prewarm.ts`（后台预热）、`schedule.ts`（调度）
+  - `orchestrator/src/service.ts`（统一 settled 判定、live/provisional 标记与快照作用域）、`orchestrator/src/snapshot.ts`（本机快照，provisional 短 TTL/短 stale）
+  - `orchestrator/src/finance/review_tiers.ts`、`orchestrator/src/finance/journal/environment.ts`（按 settled 规则读 DB）
+- 口径验证：`orchestrator/test/history_settled.test.ts`（定稿日期 + fresh、覆盖内空集、live/provisional 快照、事务/视图/入场环境路径）；`orchestrator/test/review_tiers_history.test.ts`（历史/实时来源与文案、行业缺口/ST 提示）；`orchestrator/test/schema_migrate.test.ts`、`daily_update.test.ts`（迁移/水位/每日维护阶段/幂等/回滚）；`scripts/astock/tests/test_daily_update_fetch.py`、`test_daily_update_runner.py`（取数 helper 与 runner 离线测试）。
+- 取数端点与登记：`.agents/skills/data-access/SKILL.md`、`.agents/skills/data-access/scripts/`、`datasources/CATALOG.md`、`datasources/registry.json`。
+- 运维/部署：`deploy/README.md`（停服/备份/维护窗口/健康检查，以及 §9 每日自动维护的 systemd 模板、灰度、回滚与恢复步骤）。
+- 历史方案与记录（均应在顶部带“历史决策/实施记录”说明，当前口径以本文件为准）：
+  - `docs/fork/统一历史数据源DuckDB方案_2026-12-28.md`（§1–§12 决策，§13 2026-12-29 实施更新）
+  - `docs/fork/历史数据包与交割单导入方案_2026-12-24.md`（旧 v2 包与交割单方案）
+  - `docs/fork/任务执行与验收记录_2026-12-24.md`（2026-12-25 验收记录）
+  - `docs/fork/总任务书_历史数据与交割单与SQLite_2026-12-24.md`（任务书）
+  - `docs/fork/JSON转SQLite详细方案_2026-12-24.md`（应用数据层 SQLite 方案）
+
+---
+
+## 8. 文档冲突与已澄清项
+
+> 原则：旧文档保留原文，不改写历史；以下列出旧表述/常见误读与当前事实的差异，统一以本文件及库内元数据为准。
+
+| 来源文件 / 位置 | 旧表述或易混淆点 | 当前正确解释 | 处理 |
+|---|---|---|---|
+| `docs/fork/统一历史数据源DuckDB方案_2026-12-28.md` §3.3、§11.2 | “统一口径：通达信主口径”容易被理解为全库所有表统一通达信 | 只有三池及由此计算的盘后短线读数是通达信主口径；龙虎榜主口径东财；日 K 历史分段混合；板块/行业/基础属性各有来源；指数/ETF/广度 schema/迁移脚本已就绪但真实库未迁移 | 本文件 §2、§3 逐表明确；旧文档保留原文 |
+| 同上 §2、§11.5、§13.5；`data_notes` id 24 | `auction` 竞价字段只写 2026-12-25/12-28（或 12-24）全 NULL、`flags=source_gap` | 实际从 **2026-08-10 到 2026-12-28 共 95 个交易日**全部竞价字段为 NULL；最后有值日 2026-08-07；`data_notes` 仅点名近期补录日 | 以本文件 §2/§6 为准；后续需补充 `data_notes` 并同步目录 |
+| 同上 §11.5、§13.5；`data_notes` id 26 | `dt_pool.流通市值` 只写 2026-12-28 的 59 行 NULL | 真实库 `dt_pool` 共 19,490/19,556 行 NULL，2024/2025 全空，2026 年 5,734/5,800 为空；12-25 有 66 行值、12-28 59 行 NULL | 以本文件 §6 为准；“59 行”仅指 12-28 新增行 |
+| 同上 §13.10、§13.5 | `app_daily_readings` / `app_settled_pool` 容易被理解为已建表 | `history_precompute.ts`、`build_duckdb_shortline.ts` 与 `astock_schema.ts`/`schema_migrate.ts`、`daily_update.ts` `derived` 阶段已实现并离线测试通过；但真实 `astock.db` 未迁移/未写入；运行时回退 `computeDuckDay` 现算 | 状态为 **脚本已就绪（真实库待迁移/未写入）**，不得写成已建表/已完成 |
+| 同上 §10.4、§11.2、§13.1；`data_notes` id 25 | 东财三池“继续采集作参考/审计”容易被理解为已有参考表或仍未实现 | `ref_eastmoney_pool` / `ref_eastmoney_daily` 的 schema/迁移脚本已就绪（真实库未迁移）；`daily_update.ts` `ref` 阶段已实现东财三池参考采集写入 `ref_eastmoney_pool`；`ref_eastmoney_daily` 因东财个股日 K 参考端点未登记留缺口；当前东财仅盘中实时与 2026-12-25 三池价格兜底（`change_log` 79 行 `eastmoney_kline`） | 状态为 **脚本已就绪（真实库待迁移/未写入）**；`ref_eastmoney_daily` 仍是已知缺口 |
+| `docs/fork/历史数据包与交割单导入方案_2026-12-24.md` §2.1.1；`总任务书` §2.2 | “2026-01-05 起 `zt_daily` 主源为东财” | 这是旧 v2 数据包 `zt_daily` 的历史情况，**不等于**当前 `astock.db` 的 `zt_pool`；当前 `zt_pool` 是通达信口径（2025~2026-12-24 来自 `tdx_package_20261224`，与问小达核对一致；2024、2026-12-25/28 为问小达直采） | 历史 v2 文档保留为历史决策；当前以 `zt_pool` 通达信为准 |
+| `历史数据包与交割单导入方案_2026-12-24.md` §3.1；`任务执行与验收记录_2026-12-24.md` | 历史数据放 `.local/history/*.sqlite3`（`derived.sqlite3` / `backfill.sqlite3`） | 2026-12-29 起运行时优先使用 DuckDB `/mnt/storage/data/astock/astock.db`（`ASTOCK_HISTORY_DB`）；旧 `.local/history` 仅在未设置环境变量时回退，尚未退役 | 旧记录保留；当前路径以本文件 §1/§4 为准 |
+| `历史数据包与交割单导入方案_2026-12-24.md` §1、§2.3；`任务执行与验收记录` §2 H-06 | “原始包无跌停池 / 无 `em_dt_pool`” | 这是旧 v2 包的缺口；当前 `astock.db` 已有 `dt_pool`（通达信问小达口径，2024-01-02..2026-12-28，19,556 行） | 以当前库为准；v2 历史记录不变 |
+| `docs/fork/任务执行与验收记录_2026-12-24.md` §2、§3 | 记录的是 2026-12-25 v2 包/derived/backfill 验收、测试数与迁移结果 | 这是历史验收记录，不是当前 DuckDB 运行时/真实库状态；后续 2026-12-28 补录、2026-12-29 DuckDB 接入另见 `统一历史数据源DuckDB方案` §13 与本文 | 作为历史证据保留；当前状态以本文和库内元数据为准 |
+| `/mnt/storage/data/astock/README.md` §2、§5、§6 | 写 19 表行数/覆盖到 2026-12-25、旧 `daily/auction` 8,098,501 行、重建命令 `scripts/astock/build_astock_db.py` | 当前库已补录至 2026-12-28（`daily/auction` 8,108,951 行等），且本仓库没有 `build_astock_db.py`；该 README 是构建时快照 | 只读参考，不据此判断当前库状态；以本文与库内元数据为准 |
+| 库内 `dataset_catalog` | 记录 `build_info` 13、`change_log` 263,211/`date_max=20261225`、`data_notes` 21 行 | 实际为 `build_info` 17、`change_log` 263,393/`date_max=20261228`、`data_notes` 27；`data_notes` id 1/3 也停在 12-25 | 属元数据同步滞后（§6.2）；查询时以实际表统计为准，下次维护窗口修正 |
+| 页面快照旧口径（`.local/snapshots` 目录） | 容易把 `.local/snapshots` 当作历史库或现行快照落盘位置 | 现行 `snapshot.ts` 写入 `.local/data.sqlite3` 的 `snapshots` 表（SQLite 迁移后）；`.local/snapshots/` 为历史遗留目录；两者都不写 `astock.db`，都不是历史权威库 | 以本文件 §3/§4 为准；不把快照当定稿 |
+| 2026-12-29 口径改造前的读取描述（旧 `DATA_SOURCES.md` / 方案“今日、未覆盖或 `fresh` 请求走实时”） | 容易以为 `fresh` 会把已定稿日期切回实时，或今日收盘后仍只能走实时 | 2026-12-29 定稿规则取代：已定稿日期（含今日 ≥ 15:05、交易日、DB 当天已写入且所需表覆盖）即使 `fresh` 也读 DB；`fresh`/`refresh` 只绕过快照缓存；未定稿/未覆盖走实时并标 `provisional`（live 作用域，120s / 10min），不写 `duckdb-v2` 历史快照；覆盖内合法空集返回 DB 定稿空结果 | 旧记录保留；以本文件 §3.1、§4 为准 |
+| 旧 `DATA_SOURCES.md` “`em_daily_dragon_tiger` 读 `lhb_events`/`lhb_seats` 映射” | 容易以为席位表和机构表也有运行时历史读取 | 运行时历史 `em_daily_dragon_tiger` 只读 `lhb_events`；`lhb_seats` / `lhb_institution` 只有入库/元数据、doctor 统计（`lhb_seats`）与只读函数（`readLhbSeat` 仅测试调用），当前没有运行时端点读取 | 以本文件 §2、§4.1 为准 |
+| 旧 `DATA_SOURCES.md` “缺可选表按缺口/`partial` 回退现算” | 容易以为 5 张待建表都有运行时读取/回退逻辑 | 只有 `app_daily_readings` / `app_settled_pool` 有运行时读取/回退现算；`index_daily` / `market_breadth` 无运行时读取代码；`fund_daily` 仅 `history_store` 的 `readBackfillKline`（当前仅测试调用）；doctor 对 5 张缺失都报 `warn` | 以本文件 §4.1、§6 为准 |
+| 旧文档“零跌停日无行属正常 / 表尾无行”与覆盖水位 | 容易把表尾/当日无行直接当 0，或以为有全局 `backfill_*`/`last_complete_date` 就能扩展覆盖 | 覆盖判定按表：实际行 MIN/MAX + 表级完成水位；只有 `dataset_catalog.date_max` 或 `build_info` 明确带表名的键可扩展批量池/LHB 表覆盖；无表名全局键与 `backfill_YYYYMMDD_*` 不扩展；表 0 行或有 `declaredMax` 无实际起点不算覆盖；无表级水位时表尾/零行保持未覆盖 → 实时 provisional，绝不假 0 | 以本文件 §3.1 为准；`markTableComplete` + `daily_update.ts` 已实现并离线测试通过（真实库尚未迁移/执行），首次真实维护须为各池/LHB 表（含零行日期）写表级水位 |
+| 旧 `review_tiers` 描述“按东财行业归类” | 历史日的行业并非东财 `hybk`，而是 `stock_industry` 映射；且 `stock_industry` 在 2026-09-25..2026-12-23 无有效期覆盖行 | 实时日行业来自东财 `hybk`；历史日行业来自 `stock_industry`（按 `valid_from`/`valid_to`，同花顺 > 申万一级 > 证监会月度）；`stock_industry` 空档期会缺行业/未分类。**已修正（2026-12-30）**：`TIERS_SOURCE_HISTORY` / `TIERS_SOURCE_LIVE` 按历史/实时动态返回 `source`/`provisional`（`TIERS_SOURCE` 保留为实时口径兼容别名），前端以服务端 `source` 为准（`tiersSource()`），提示词与缺口/ST 提示按历史/实时区分 | 以本文件 §2、§4.1、§6.2 为准；文案缺口已修正，残留仅 `stock_industry` 空档与 `ths_hot_reason` 外部历史依赖 |
+| `build_info.built_at` / `backfill_20261228_*` 的“最新”误读 | 容易把 `built_at`（2026-12-28T15:04:36+08:00）当作库内最新状态，或把 `backfill_20261228_*` 批次键当覆盖水位 | `built_at` 早于 12-28 22:10 补录批次；`backfill_20261228_*` 与无表名全局键不作为表级完成水位、不扩展覆盖；`daily_update` 也不更新 `built_at`；以实际表统计与表级 `dataset_catalog.date_max` 为准 | 以本文件 §3.1、§6 为准；表级水位由 `markTableComplete` 写入，`built_at` 需另在维护/人工同步时更新 |
+| “5 张新表/2 张参考表 schema 与迁移脚本已就绪”的误读 | 容易把 `astock_schema.ts`/`schema_migrate.ts` 与 `daily_update.ts` 阶段已实现理解为真实库已建表/已上线 | 真实 `/mnt/storage/data/astock/astock.db` 仍是 19 张表，7 张新表未迁移/未写入；`daily_update` 未对真实库执行、systemd timer 未安装/启用；脚本就绪不改变当前运行时读取（`app_*` 仍回退现算，`index_daily`/`market_breadth`/`ref_*` 无运行时读取） | 状态统一写 **脚本已就绪（真实库待迁移/未写入）**；首次维护窗口按 §5.5 执行后再更新状态 |
+| “每日维护管道/runner/timer 模板已实现”的误读 | 容易把离线测试通过当作生产已启用或真实库已更新 | 模板未安装/未启用，真实库未迁移、未跑维护；真实库最新数据仍是 2026-12-28（2026-12-29/12-30 未入库） | 以本文件 §5 为准；按 `deploy/README.md` §9 做 check → dry-run → 手动 core 验收后再 `enable --now` timer |
+
+---
+
+## 9. 维护约定
+
+1. **改数据源或口径必须同步本文档与库内 `dataset_catalog`。** 涉及字段级含义/来源变化时同时更新 `field_provenance`；涉及缺口/异常/补录时更新 `data_notes`；涉及构建/补录批次时更新 `build_info`；纠正主表值时写 `change_log`。不允许只改代码/脚本而不改文档与元数据。
+2. **状态和日期可追溯。** 每条新增/修改需写明日期、来源、状态（`当前已实现` / `脚本已就绪（真实库待迁移/未写入）` / `历史决策记录` / `计划待实现` / `已知缺口`）与核实依据；不要把计划写成已完成，不要把“脚本已就绪/离线测试通过”写成“已迁移/已上线/已启用”，不要把估算/参考值写成主口径定稿。
+3. **文档冲突处理。** 旧 `docs/fork/` 文档保留原文与历史状态提示；发现与当前事实冲突时，在本文 §8 记录“来源文件 + 正确解释 + 处理”，不直接改写旧记录正文。
+4. **缺口不填 0。** 任何缺失、未采集、停牌、零跌停日、源端空值都保持 NULL/`partial`/`flags`/`missing_reason` 并记录；运行时不显示成 0（如 `dt_pool` 零跌停日无行、竞价 `source_gap`）。**覆盖内合法空集**只在表级覆盖与完成水位确认后由 DB 返回 0/空分组 + 缺口说明，不回落实时；无表级水位时保持未覆盖 → 实时 provisional，绝不假 0。
+5. **并行参考隔离。** 东财等参考源必须带来源/时间/raw 引用进入参考层或归档，不默认参与展示统计；纠错走 `change_log`，不静默覆盖。
+6. **隐私与凭据。** 个人台账/持仓/交易/交割单明细不进入 `astock.db`、文档或测试夹具；API key/凭据只通过环境变量或本机私有配置注入，不写入文档、仓库、日志；本文件不记录本机私有账号、密钥、持仓或外部构建机绝对路径。
+7. **维护窗口纪律。** 写真实库必须走维护窗口协议：手工路径先停服务、备份、获取维护锁、按依赖顺序写入、校验后重启并检查 `/health`、`/health/ready`；或走 `daily_update_runner.sh`（staging 副本更新 → 成功且校验通过才短暂停服 → 生产锁/指纹复核/备份 rename/staging rename → 启动 → 健康检查 → 失败自动回滚），以 `admin` 运行（runner 拒绝 root）；两者不可同时进行。运行时始终以只读方式打开 `astock.db`。
+8. **核对方式。** 文档中的行数/日期/缺口应能在只读查询中复现；更新本文件时同步刷新文档日期与核对基准，并复核表格中的数字与 `dataset_catalog`/实际表统计是否一致；同时核对“真实库已迁移/未迁移、维护是否已执行、timer 是否已安装/启用”的实际状态。
+9. **表级完成水位是定稿前置（已实现，真实库尚未执行）。** 每次写池表/LHB 表（`zt_pool` / `zb_pool` / `dt_pool` / `lhb_events` / `lhb_seats` / `lhb_institution`，以及存在时的 `yzt_pool`）后，必须为该表（包括零行日期）写入表级完成水位：通过 `scripts/astock/astock_schema.ts` 的 `markTableComplete`（写 `dataset_catalog.date_max` 与 `build_info` 的 `<table>_date_max` / `complete_until_<table>`，可带 `_complete_at`/`_complete_batch_id`/`_complete_source` 审计键），或等价的 `dataset_catalog.date_max` / `build_info` 表级键；**入口是 `scripts/astock/daily_update.ts`（定时由 `daily_update_runner.sh` + `deploy/ashare-review-workbench-daily-*.{service,timer}` 模板触发，模板尚未安装/启用）**。**不可用**无表名全局键（如 `last_complete_date`）或 `backfill_YYYYMMDD_*` 批次键扩展覆盖；零行日期同样必须写水位。未写水位时表尾/当日零行日期保持实时 provisional，不进入 DB 定稿（见 §3.1、§5、§6）。
+10. **真实库/生产状态只按验收后的事实更新。** 真实库迁移、首次每日维护、timer 安装/启用都属于待维护窗口执行的事项；完成验收并记录后，才把本文件 §2/§5/§6/§8 的状态从“脚本已就绪（真实库待迁移/未写入）”“模板未安装/未启用”改为“真实库已迁移/生产已启用”，并同步刷新核对基准日期。

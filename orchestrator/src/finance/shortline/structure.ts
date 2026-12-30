@@ -19,7 +19,8 @@ import { fetchEndpoint, ledgerList, ServiceError, type ServiceContext } from "..
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
 import { consistencyFor, median, noteOf, retentionFloor, roundTo, tradeWindow, validDate } from "./history.ts";
 import { preloadHistoryDays } from "../history_derived.ts";
-import { readHistoryStructureEnvelope, useLocalHistoryDay, viewHistoryEligibility } from "../history_batch.ts";
+import { readHistoryStructureEnvelope, viewHistoryEligibility } from "../history_batch.ts";
+import type { HistoryTableName } from "../history_policy.ts";
 
 export const RECENT = 10;
 export const PRIOR = 20;
@@ -31,7 +32,7 @@ export const SHIFT_ABS = 0.1;
 export const MIN_DAYS = 5;
 const CONCURRENCY = 3;
 export const LEDGER_KIND = "regime_event";
-export const STRUCTURE_SOURCE = "东财涨停 / 炸板 / 跌停 / 昨日涨停池(每天一次 cn_shortline_structure,已收盘的日子读缓存)+ 台账里人工登记的制度事件";
+export const STRUCTURE_SOURCE = "涨停 / 炸板 / 跌停 / 昨日涨停池(历史定稿日读本地历史库通达信口径,实时读东财;每天一次 cn_shortline_structure,已收盘的日子读缓存)+ 台账里人工登记的制度事件";
 
 export type MetricKind = "count" | "share";
 export const STRUCTURE_METRICS: { key: string; label: string; kind: MetricKind; field: string }[] = [
@@ -206,17 +207,24 @@ export async function shortlineStructure(ctx: ServiceContext, query: Record<stri
   const { window, gap } = await tradeWindow(ctx, date, RECENT + PRIOR, signal);
   if (gap) gaps.push(gap);
   const hist = await viewHistoryEligibility(ctx.dataRoot, now, signal);
-  const localDates = new Set(
-    window.filter((d) => useLocalHistoryDay(d, date, hist.today, refresh, hist.covers)),
-  );
+  const localTables: HistoryTableName[] = ["daily", "zt_pool", "zb_pool", "dt_pool"];
+  const localDates = new Set(window.filter((d) => hist.useLocal(d, localTables)));
   if (localDates.size) {
-    await preloadHistoryDays(ctx.dataRoot, [...localDates], { needStructure: true, query: { signal } });
+    await preloadHistoryDays(ctx.dataRoot, [...localDates], { needStructure: true, query: { signal, referenceNow: now } });
   }
+  const uncoveredWindow = hist.duck
+    ? window.filter((d) => {
+        if (d >= hist.today || localDates.has(d)) return false;
+        const reason = hist.policy?.decision(d, localTables).reason;
+        return reason === "uncovered" || reason === "not_trading_day";
+      })
+    : [];
   const oldest = retentionFloor(now);
   const fetched = await pool(window, CONCURRENCY, async (d) => {
     if (localDates.has(d)) {
-      const local = await readHistoryStructureEnvelope(ctx.dataRoot, d, { signal });
+      const local = await readHistoryStructureEnvelope(ctx.dataRoot, d, { signal, referenceNow: now });
       if (local) return { d, day: structureOf(d, local.envelope), settled: local.settled, note: "" };
+      return { d, day: null, settled: false, note: "本地历史库该日结构不可用" };
     }
     try {
       const r = await fetchEndpoint(ctx, { endpoint: "cn_shortline_structure", args: { date: d }, consistency: consistencyFor(d, oldest, refresh && d === date), signal });
@@ -239,7 +247,10 @@ export async function shortlineStructure(ctx: ServiceContext, query: Record<stri
   const target = fetched.find((f) => f.d === date);
   if (target && !target.day) gaps.push(`${date} 的涨停结构没取到${target.note ? `(${target.note})` : ""}`);
   const older = missing.filter((d) => d !== date);
-  if (older.length) gaps.push(`${older.length} 个交易日的涨停结构没取到(东财只留最近一个月左右,更早又没缓存过的日子取不到),已剔除`);
+  if (older.length) gaps.push(`${older.length} 个交易日的涨停结构没取到(历史库未覆盖或实时东财池只留最近一个月左右,更早又没缓存过的日子取不到),已剔除`);
+  if (uncoveredWindow.length) {
+    gaps.push(`${uncoveredWindow.length} 个交易日在本地历史库覆盖范围外:${uncoveredWindow.slice(0, 5).join("、")}${uncoveredWindow.length > 5 ? " 等" : ""}`);
+  }
   for (const d of unsettled) gaps.push(`${d} 还没收盘,不进比较`);
 
   const recentDates = window.slice(-RECENT), priorDates = window.slice(0, -RECENT);

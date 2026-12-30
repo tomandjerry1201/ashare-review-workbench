@@ -353,6 +353,8 @@ function staleSnapshotResult(
 const HISTORY_DATE_ARG_KEYS = ["date", "trade_date", "date_compact"] as const;
 const HISTORY_DUCKDB_NAMESPACE = "duckdb-v2";
 const HISTORY_DUCKDB_SOURCE = "history_duckdb";
+const HISTORY_LIVE_NAMESPACE = "live";
+const HISTORY_LIVE_SOURCE = "realtime";
 
 function hasHistoryDateArg(args: Record<string, unknown>): boolean {
   return HISTORY_DATE_ARG_KEYS.some(
@@ -374,16 +376,108 @@ async function historyDuckDbScope(): Promise<SnapshotScope | null> {
   }
 }
 
-/** 历史日期请求在 DuckDB 启用时使用独立快照作用域;旧 .local 回退保持无作用域(兼容旧快照)。 */
-async function historyScopeForRequest(endpoint: string, args: Record<string, unknown>): Promise<SnapshotScope | null> {
-  if (!hasHistoryDateArg(args)) return null;
+function historyLiveScope(): SnapshotScope {
+  return { namespace: HISTORY_LIVE_NAMESPACE, source: HISTORY_LIVE_SOURCE };
+}
+
+type HistoryRequestMode = "none" | "legacy" | "duck-settled" | "duck-live" | "duck-error";
+
+interface HistoryRequestResolution {
+  mode: HistoryRequestMode;
+  capable: boolean;
+  isShortlineLocal: boolean;
+  scope: SnapshotScope | null;
+  error?: { code: string; message: string };
+}
+
+/**
+ * 统一历史分流判定(仅垂类历史端点 + 日期参数):
+ * - DuckDB 已定稿且覆盖 ⇒ duck-settled(读 DB;fresh 也读 DB);否则 duck-live(实时 provisional,live 作用域)
+ * - DuckDB 不可用/缺表 ⇒ duck-error(保留快照兜底,随后按历史库错误分类抛出)
+ * - 未配置 DuckDB(旧 .local 回退) ⇒ legacy(保持旧行为)
+ */
+async function resolveHistoryRequest(
+  endpoint: string,
+  args: Record<string, unknown>,
+  now: Date,
+  signal?: AbortSignal,
+): Promise<HistoryRequestResolution> {
+  const none: HistoryRequestResolution = { mode: "none", capable: false, isShortlineLocal: false, scope: null };
+  if (!hasHistoryDateArg(args)) return none;
+  let isShortlineLocal = false;
   try {
-    const m = await import("./finance/history_endpoints.ts");
-    if (!m.isHistoryEndpoint(endpoint)) return null;
-  } catch {
-    return null;
+    const policyMod = await import("./finance/history_policy.ts");
+    const tables = policyMod.historyRequiredTablesForEndpoint(endpoint);
+    if (!tables) return none;
+    isShortlineLocal = policyMod.isShortlineLocalEndpoint(endpoint);
+    const duck = await import("./finance/history_duckdb.ts");
+    if (!duck.isDuckDbHistoryEnabled()) {
+      return { mode: "legacy", capable: true, isShortlineLocal, scope: null };
+    }
+    if (signal?.aborted) {
+      return {
+        mode: "duck-error",
+        capable: true,
+        isShortlineLocal,
+        scope: null,
+        error: { code: "aborted", message: "历史数据库查询已取消" },
+      };
+    }
+    const iso = policyMod.historyDateArg(args);
+    const policy = await policyMod.loadHistoryPolicy(tables, now, signal ? { signal } : {});
+    if (signal?.aborted) {
+      return {
+        mode: "duck-error",
+        capable: true,
+        isShortlineLocal,
+        scope: null,
+        error: { code: "aborted", message: "历史数据库查询已取消" },
+      };
+    }
+    const decision = policy.decision(iso, tables);
+    if (decision.error_code) {
+      return {
+        mode: "duck-error",
+        capable: true,
+        isShortlineLocal,
+        scope: await historyDuckDbScope(),
+        error: { code: decision.error_code, message: decision.error_message ?? "历史数据库不可用" },
+      };
+    }
+    if (decision.settled) {
+      return {
+        mode: "duck-settled",
+        capable: true,
+        isShortlineLocal,
+        scope: await historyDuckDbScope(),
+      };
+    }
+    return { mode: "duck-live", capable: true, isShortlineLocal, scope: historyLiveScope() };
+  } catch (e) {
+    // 取消/中断不能误走 legacy(legacy 会继续尝试本地/实时取数)。
+    const err = e as { name?: unknown; code?: unknown; message?: unknown } | null;
+    if (err && (err.name === "AbortError" || err.code === "aborted")) {
+      return {
+        mode: "duck-error",
+        capable: true,
+        isShortlineLocal,
+        scope: null,
+        error: { code: "aborted", message: typeof err.message === "string" ? err.message : "历史数据库查询已取消" },
+      };
+    }
+    // 判定阶段出错不阻塞:按 live 处理并保持旧行为(真正的库错误会在后续历史读取分类)
+    return { mode: "legacy", capable: true, isShortlineLocal, scope: null };
   }
-  return await historyDuckDbScope();
+}
+
+/** 给实时回退结果打上 provisional 标记(未定稿/实时源不能冒充历史定稿,也不写不可变历史快照)。 */
+function markProvisionalLive<T extends FetchResult>(result: T): T {
+  const env = result.envelope;
+  if (!env || typeof env !== "object" || Array.isArray(env)) return result;
+  const extra = (env as { extra?: unknown }).extra;
+  const base = extra && typeof extra === "object" && !Array.isArray(extra) ? (extra as Record<string, unknown>) : {};
+  (env as { extra?: unknown }).extra = { ...base, provisional: true };
+  return result;
 }
 
 function historyRawBindingOf(result: FetchResult): string {
@@ -413,6 +507,7 @@ async function snapshotKeyForRequest(
   endpoint: string,
   req: { symbol?: string; args?: Record<string, unknown> },
   consistency: Consistency = DEFAULT_CONSISTENCY,
+  now: Date = new Date(),
 ): Promise<{ key: string; epMaxAge: number | null } | null> {
   try {
     const ep = endpointDef(ctx, endpoint);
@@ -424,7 +519,7 @@ async function snapshotKeyForRequest(
     }
     const args = assertArgs(ep, req.args);
     const epMaxAge = typeof ep.cache_max_age_sec === "number" ? ep.cache_max_age_sec * 1000 : null;
-    const scope = consistency.mode !== "fresh" ? await historyScopeForRequest(ep.id, args) : null;
+    const scope = (await resolveHistoryRequest(ep.id, args, now)).scope;
     return { key: snapshotKey(ep.id, symbol, args, scope ?? undefined), epMaxAge };
   } catch {
     return null;
@@ -457,7 +552,7 @@ function startBackgroundRevalidate(
       ...(req.symbol !== undefined ? { symbol: req.symbol } : {}),
       ...(req.args !== undefined ? { args: req.args } : {}),
       ...(req.session !== undefined ? { session: req.session } : {}),
-      // max_age_ms=0 强制绕过常规快照命中,但不改 fresh 语义(历史本地上下文等仍按原路径处理)
+      // max_age_ms=0 强制绕过常规快照命中,但不改 fresh 语义(已定稿日期仍读 DB 主口径)
       consistency: { mode: "prefer_cache", max_age_ms: 0 },
       timeout_ms: swrRefreshTimeoutMs(),
     });
@@ -528,9 +623,14 @@ export async function fetchEndpoint(
   // 产出里含"按此刻算出来"的字段时,缓存住就会被永久冻结(上午算的状态晚上还在读)。
   const epMaxAge = typeof ep.cache_max_age_sec === "number" ? ep.cache_max_age_sec * 1000 : null;
   const hasHistoryDate = hasHistoryDateArg(args);
-  let historyScope = consistency.mode !== "fresh" && hasHistoryDate ? await historyScopeForRequest(ep.id, args) : null;
+  const fetchNow = req.now ?? new Date();
+  // 统一 settled/DB-first 判定:定稿日期(含当日定稿时点后且 DB 已写入)读 DB;其余实时走 live/provisional。
+  const historyReq = await resolveHistoryRequest(ep.id, args, fetchNow, req.signal);
+  let settledDb = historyReq.mode === "duck-settled";
+  let usedDuckPath = false;
+  let historyScope = historyReq.scope;
   // 快照键在**参数校验之后**算:用校验过的 args,免得同一份查询因为写法不同算出两把键。
-  // DuckDB 历史来源带独立作用域,旧 .local 回退保持无作用域(旧快照兼容)。
+  // DuckDB 历史来源带独立作用域;实时回退用 live 作用域;旧 .local 回退保持无作用域(兼容旧快照)。
   let snapKey = snapshotKey(ep.id, symbol, args, historyScope ?? undefined);
   const hit = readSnapshot<FetchResult>(ctx.dataRoot, snapKey);
   if (snapshotUsable(hit, consistency, epMaxAge)) {
@@ -557,9 +657,9 @@ export async function fetchEndpoint(
       return swrStale;
     }
   }
-  // 历史日期(已过去且在本地只读派生数据覆盖范围内):直接由本地派生数据返回端点结果,
-  // 不联网、不写 raw/fetch;DuckDB 命中写入带作用域的快照,旧 .local 回退不写快照。
-  // 今日/未来/未覆盖/无数据返回 null 走原路径。显式 fresh 保持原行为。
+  // 历史日期(已定稿且有本地 DB 覆盖):直接由本地只读历史库返回端点结果,不联网;
+  // DuckDB 命中写入带 duckdb-v2 作用域的快照;实时回退使用 live 作用域并标 provisional。
+  // 当日未定稿/未覆盖/非交易时段返回 null 走原实时路径。fresh 只绕过快照缓存,定稿日期仍读 DB。
   // 日期参数名因端点而异:`em_daily_dragon_tiger` 用 `trade_date`,三池/情绪用 `date`;
   // `pageQuery` 会先按块的 injectAs 把上下文里的 `date` / `date_compact` 改名成端点认的参数名再传进来。
   // 按需加载垂类历史适配层,避免 Core 静态依赖垂类包。
@@ -570,18 +670,29 @@ export async function fetchEndpoint(
   const staleFallback = (reason: string): FetchResult | null =>
     staleSnapshotResult(ctx, snapKey, epMaxAge, reason, staleMaxAgeMs, callerMaxAgeMs);
   let breakerKey = breakerKeyOf(ctx.dataRoot, snapKey);
-  if (consistency.mode !== "fresh" && hasHistoryDate) {
+  if (historyReq.mode === "duck-error" && historyReq.error) {
+    const h = historyReq.error;
+    if (h.code === "aborted") throw new ServiceError("cancelled", "取数已取消");
+    const why = `历史库 ${h.code}: ${h.message}`;
+    breakerRecordFailure(breakerKey, why);
+    if (allowStale) {
+      const stale = staleFallback(why);
+      if (stale) return stale;
+    }
+    throw new ServiceError(`history_${h.code}`, h.message);
+  }
+  const attemptHistory = hasHistoryDate && historyReq.capable &&
+    (settledDb || (historyReq.mode === "legacy" && consistency.mode !== "fresh"));
+  if (attemptHistory) {
     const { historyEndpointResult } = await import("./finance/history_endpoints.ts");
-    const { isShortlineLocalEndpoint } = await import("./finance/shortline_history.ts");
     try {
       // 短线历史端点走下面的子进程本地上下文注入路径(保留 single-flight / 熔断 / 快照策略);
       // 直接调用方(冒烟 / 测试)仍可调 historyEndpointResult 拿到同样结果。
-      const fetchNow = req.now ?? new Date();
-      const historical = isShortlineLocalEndpoint(ep.id)
+      const historical = historyReq.isShortlineLocal
         ? null
         : await historyEndpointResult(ctx, ep.id, args, fetchNow, req.signal);
       if (historical) {
-        if (historyScope) {
+        if (historyScope && settledDb) {
           // 首次查询会打开只读连接并推进代次:写快照前按查询后的代次重算作用域键。
           const refreshed = await historyDuckDbScope();
           if (refreshed) {
@@ -605,7 +716,18 @@ export async function fetchEndpoint(
         }
         return historical;
       }
-      if (historyScope) {
+      if (settledDb && !historyReq.isShortlineLocal) {
+        // 判定为定稿但适配层返回 null(边界/端点特殊条件):回落实时,切回 live 作用域,不冒充定稿。
+        settledDb = false;
+        historyScope = historyLiveScope();
+        snapKey = snapshotKey(ep.id, symbol, args, historyScope);
+        breakerKey = breakerKeyOf(ctx.dataRoot, snapKey);
+        const liveHit = readSnapshot<FetchResult>(ctx.dataRoot, snapKey);
+        if (snapshotUsable(liveHit, consistency, epMaxAge)) {
+          recordFetchCacheHit();
+          return { ...(liveHit as NonNullable<typeof liveHit>).payload, cached: true, fetched_at: (liveHit as NonNullable<typeof liveHit>).fetched_at };
+        }
+      } else if (historyScope) {
         const refreshed = await historyDuckDbScope();
         if (refreshed) {
           historyScope = refreshed;
@@ -652,15 +774,18 @@ export async function fetchEndpoint(
         argv.push("--args", JSON.stringify(args));
       }
       // 短线历史端点:用本地 DuckDB 组装的上下文驱动现有 Python 计算逻辑,不访问网络。
-      // 只对已结束的历史日期、非 fresh 请求注入;当天/未覆盖/非有效日期返回 null 走原路径。
+      // 定稿日期(含当日定稿时点后且 DB 已写入)即使 fresh 也读 DB;未定稿/未覆盖/非交易时段返回 null 走原路径。
       let localContextPath: string | null = null;
       let localContextEnvKey: string | null = null;
-      if (consistency.mode !== "fresh" && hasHistoryDate) {
+      const attemptLocalContext = hasHistoryDate && historyReq.capable && historyReq.isShortlineLocal &&
+        (settledDb || (historyReq.mode === "legacy" && consistency.mode !== "fresh"));
+      if (attemptLocalContext) {
         const shortlineMod = await import("./finance/shortline_history.ts");
-        if (shortlineMod.isShortlineLocalEndpoint(ep.id)) {
-          localContextPath = await shortlineMod.buildShortlineLocalContext(ctx.dataRoot, ep.id, args, req.now ?? new Date(), controller.signal);
-          localContextEnvKey = shortlineMod.SHORTLINE_LOCAL_CONTEXT_ENV;
-          if (localContextPath && historyScope) {
+        localContextPath = await shortlineMod.buildShortlineLocalContext(ctx.dataRoot, ep.id, args, fetchNow, controller.signal);
+        localContextEnvKey = shortlineMod.SHORTLINE_LOCAL_CONTEXT_ENV;
+        if (localContextPath) {
+          usedDuckPath = true;
+          if (historyScope) {
             // 首次查询会打开只读连接并推进代次:写快照前按查询后的代次重算作用域键。
             const refreshed = await historyDuckDbScope();
             if (refreshed) {
@@ -669,6 +794,12 @@ export async function fetchEndpoint(
               breakerKey = breakerKeyOf(ctx.dataRoot, snapKey);
             }
           }
+        } else if (settledDb) {
+          // 判定为定稿但本地上下文构建返回 null:回落实时,切回 live 作用域,不写 duckdb 历史快照。
+          settledDb = false;
+          historyScope = historyLiveScope();
+          snapKey = snapshotKey(ep.id, symbol, args, historyScope);
+          breakerKey = breakerKeyOf(ctx.dataRoot, snapKey);
         }
       }
       // 取数进程:最小环境 + 该端点声明的 auth_env(只此一个;垂类声明过的另认设置页保存的)+ 用户显式的 TLS 降级开关
@@ -690,6 +821,7 @@ export async function fetchEndpoint(
       try { envelope = JSON.parse(p.stdout) as Record<string, unknown>; }
       catch { throw new ServiceError("bad_envelope", `取数器未输出合法 JSON(退出码 ${p.status}):${redact(p.stderr || "", 200)}`); }
       const result: FetchResult = { envelope, exit_code: p.status, out_dir: rel(ctx, outDir), duration_ms: dur, stderr_tail: redact(p.stderr || "", 300), cached: false, fetched_at: nowIso() };
+      if (hasHistoryDate && historyReq.capable && !usedDuckPath) markProvisionalLive(result);
       const env = envelope as { status?: unknown; evidence?: unknown };
       const status = typeof env.status === "string" ? env.status : "";
       const hasEvidence = Array.isArray(env.evidence) && env.evidence.length > 0;
@@ -704,6 +836,10 @@ export async function fetchEndpoint(
       breakerClear(breakerKey);
       // 🔴 只有"真取到了"才写快照:ok 与有证据的 partial 可以写(partial 带短 TTL / 短 stale 上限);
       //    failed 或一条证据都没有就不写 —— 一次网络抖动不该被记住,更不能覆盖上次可用数据。
+      const extraForSnap = envelope.extra && typeof envelope.extra === "object" && !Array.isArray(envelope.extra)
+        ? envelope.extra as { provisional?: unknown }
+        : null;
+      const provisionalSnap = extraForSnap?.provisional === true;
       const snap = writeSnapshot(ctx.dataRoot, snapKey, { endpoint: ep.id, symbol, ...(historyScope ? scopeMeta(historyScope) : {}) }, result, (r) => {
         const e = r.envelope as { status?: unknown; evidence?: unknown; extra?: unknown };
         const st = typeof e.status === "string" ? e.status : "";
@@ -712,7 +848,9 @@ export async function fetchEndpoint(
         const extra = e.extra && typeof e.extra === "object" ? e.extra as { settled?: unknown } : null;
         if (extra?.settled === false) return false;
         return exitOk && (st === "ok" || st === "partial") && Array.isArray(e.evidence) && e.evidence.length > 0;
-      }, status === "partial" ? { partial: true } : undefined);
+      }, status === "partial" || provisionalSnap
+        ? { ...(status === "partial" ? { partial: true } : {}), ...(provisionalSnap ? { provisional: true } : {}) }
+        : undefined);
       return snap ? { ...result, fetched_at: snap.fetched_at } : result;
     } catch (e) {
       const hist = historyFailureOf(e);
@@ -806,7 +944,7 @@ export function startResearch(ctx: ServiceContext, req: { symbol: string; compan
   try { executionMode = assertExecutionMode(req.executionMode); }
   catch (error) { throw new ServiceError(error instanceof RuntimeProviderError ? error.code : "bad_execution_mode", error instanceof Error ? error.message : String(error)); }
   if (executionMode === "direct") {
-    throw new ServiceError("agent_required", "六阶段深度研究要调用工具：请先接入 AI；接口调用时 executionMode 要用 agent");
+    throw new ServiceError("agent_required", "六阶段深度研究要调用工具：请先到设置；接口调用时 executionMode 要用 agent");
   }
   const requestLlm = checkLlmShape(req.llm);
   const runtimeLlm = internal.runtimeLlm ?? requestLlm;
@@ -1448,6 +1586,7 @@ export async function pageQuery(
   } = {},
 ): Promise<PageResult> {
   const pageStart = Date.now();
+  const requestNow = new Date(pageStart);
   const fetch = deps.fetch ?? fetchEndpoint;
   const defs = currentPlugin().pageQueries ?? {};
   const name = String(req.query ?? "");
@@ -1518,6 +1657,7 @@ export async function pageQuery(
       const effectiveConsistency = (opts.consistency as Consistency | undefined) ?? consistency;
       const p = fetch(ctx, {
         stale_while_revalidate: effectiveConsistency.mode === "prefer_cache",
+        now: requestNow,
         ...opts,
         endpoint,
         timeout_ms: budget,
@@ -1648,7 +1788,7 @@ export async function pageQuery(
       args: Record<string, unknown>,
       reason: string,
     ): Promise<FetchResult | null> => {
-      const info = await snapshotKeyForRequest(ctx, endpoint, { ...(sym ? { symbol: sym } : {}), args }, consistency);
+      const info = await snapshotKeyForRequest(ctx, endpoint, { ...(sym ? { symbol: sym } : {}), args }, consistency, requestNow);
       if (!info) return null;
       breakerRecordFailure(breakerKeyOf(ctx.dataRoot, info.key), reason);
       return staleSnapshotResult(ctx, info.key, info.epMaxAge, reason, snapshotStaleMaxAgeMs(), callerMaxAgeOf(consistency));
@@ -1953,7 +2093,7 @@ export async function debateStart(ctx: ServiceContext, req: { symbol: string; se
   let mode: "agent" | "direct";
   try { mode = assertExecutionMode(req.executionMode); }
   catch (error) { throw new ServiceError(error instanceof RuntimeProviderError ? error.code : "bad_execution_mode", error instanceof Error ? error.message : String(error)); }
-  if (mode === "direct") throw new ServiceError("agent_required", "多空辩论要调用工具：请先接入 AI；接口调用时 executionMode 要用 agent");
+  if (mode === "direct") throw new ServiceError("agent_required", "多空辩论要调用工具：请先到设置；接口调用时 executionMode 要用 agent");
   const llm = checkLlmShape(req.llm);
   assertAgentRuntime(ctx, llm);
   const sourceFingerprint = sourceFingerprintOf(ctx, llm);
@@ -1995,7 +2135,7 @@ export async function debateAdvance(ctx: ServiceContext, req: { id: string; llm?
   let mode: "agent" | "direct";
   try { mode = assertExecutionMode(req.executionMode); }
   catch (error) { throw new ServiceError(error instanceof RuntimeProviderError ? error.code : "bad_execution_mode", error instanceof Error ? error.message : String(error)); }
-  if (mode === "direct") throw new ServiceError("agent_required", "多空辩论要调用工具：请先接入 AI；接口调用时 executionMode 要用 agent");
+  if (mode === "direct") throw new ServiceError("agent_required", "多空辩论要调用工具：请先到设置；接口调用时 executionMode 要用 agent");
   const llm = checkLlmShape(req.llm);
   assertAgentRuntime(ctx, llm);
   const sourceFingerprint = sourceFingerprintOf(ctx, llm);
@@ -2025,7 +2165,7 @@ export function agentTurnFor(ctx: ServiceContext, req: { llm?: unknown; executio
   let mode: "agent" | "direct";
   try { mode = assertExecutionMode(req.executionMode); }
   catch (error) { throw new ServiceError(error instanceof RuntimeProviderError ? error.code : "bad_execution_mode", error instanceof Error ? error.message : String(error)); }
-  if (mode === "direct") throw new ServiceError("agent_required", "这一步要调用 AI：请先接入 AI；接口调用时 executionMode 要用 agent");
+  if (mode === "direct") throw new ServiceError("agent_required", "这一步要调用 AI：请先到设置；接口调用时 executionMode 要用 agent");
   const llm = checkLlmShape(req.llm);
   assertAgentRuntime(ctx, llm);
   const fingerprint = sourceFingerprintOf(ctx, llm);
@@ -2323,7 +2463,7 @@ export function confirmChatResearch(ctx: ServiceContext, req: { id?: unknown; ll
   let mode: "agent" | "direct";
   try { mode = assertExecutionMode(req.executionMode); }
   catch (error) { throw new ServiceError(error instanceof RuntimeProviderError ? error.code : "bad_execution_mode", "执行模式无效：executionMode 只能是 agent 或 direct"); }
-  if (mode !== "agent") throw new ServiceError("agent_required", "确认研究要调用工具：请先接入 AI；接口调用时 executionMode 要用 agent");
+  if (mode !== "agent") throw new ServiceError("agent_required", "确认研究要调用工具：请先到设置；接口调用时 executionMode 要用 agent");
   const llm = checkLlmShape(req.llm);
   const key = String(req.id ?? "");
   const item = researchProposals.get(key);
@@ -2499,8 +2639,8 @@ export async function chatSend(
         if (error instanceof DirectTransportError) {
           const msg = error.code === "cancelled" ? "直连请求已取消"
             : error.code === "timeout" ? "直连模型请求超时"
-              : error.code === "redirect" ? "直连模型地址返回了跳转（未跟随），请到「接入 AI」把 Base URL 改成服务商文档里给出的最终地址"
-                : error.code === "forbidden_address" ? "直连模型地址解析到了本机或内网地址，远程访问模式下不允许连接，请到「接入 AI」改用服务商的公网地址"
+              : error.code === "redirect" ? "直连模型地址返回了跳转（未跟随），请到「设置」把 Base URL 改成服务商文档里给出的最终地址"
+                : error.code === "forbidden_address" ? "直连模型地址解析到了本机或内网地址，远程访问模式下不允许连接，请到「设置」改用服务商的公网地址"
                 : error.status !== null ? `直连模型返回 ${error.status}` : "无法连接直连模型";
           throw new ServiceError(error.code, msg);
         }
@@ -2643,8 +2783,8 @@ export async function translateHeadlines(
     if (e instanceof ChatError || e instanceof RuntimeProviderError) throw new ServiceError(e.code, e.message);
     if (e instanceof DirectTransportError) {
       const message = e.code === "cancelled" ? "直连翻译已取消" : e.code === "timeout" ? "直连翻译超时"
-        : e.code === "redirect" ? "直连翻译失败：模型地址返回了跳转（未跟随），请到「接入 AI」把 Base URL 改成最终地址"
-          : e.code === "forbidden_address" ? "直连翻译失败：模型地址解析到了本机或内网地址，远程访问模式下不允许连接，请到「接入 AI」改用服务商的公网地址" : "直连翻译失败";
+        : e.code === "redirect" ? "直连翻译失败：模型地址返回了跳转（未跟随），请到「设置」把 Base URL 改成最终地址"
+          : e.code === "forbidden_address" ? "直连翻译失败：模型地址解析到了本机或内网地址，远程访问模式下不允许连接，请到「设置」改用服务商的公网地址" : "直连翻译失败";
       throw new ServiceError(e.code, message);
     }
     throw e;
@@ -2686,7 +2826,7 @@ export async function ingestFiles(ctx: ServiceContext, req: { kind: string; file
   let executionMode: "agent" | "direct";
   try { executionMode = assertExecutionMode(req.executionMode); }
   catch (error) { throw new ServiceError(error instanceof RuntimeProviderError ? error.code : "bad_execution_mode", error instanceof Error ? error.message : String(error)); }
-  if (executionMode === "direct") throw new ServiceError("agent_required", "资料转写要调用工具读取文件：请先接入 AI；接口调用时 executionMode 要用 agent");
+  if (executionMode === "direct") throw new ServiceError("agent_required", "资料转写要调用工具读取文件：请先到设置；接口调用时 executionMode 要用 agent");
   const llm = checkLlmShape(req.llm);
   assertAgentRuntime(ctx, llm);
   // 与台账同一把尺子:kind 先过 guard(白名单 + safePath),再进转写
@@ -2779,7 +2919,7 @@ export async function runToolRequest(
   if (!spec) throw new ServiceError("not_found", `没有这个工具:${name}`);
   if (spec.requiresAgent !== false) {
     if (mode === "direct") {
-      throw new ServiceError("agent_required", "这个工具要用 AI：请先接入 AI；接口调用时 executionMode 要用 agent");
+      throw new ServiceError("agent_required", "这个工具要用 AI：请先到设置；接口调用时 executionMode 要用 agent");
     }
     assertAgentRuntime(ctx, llm);
   }
@@ -2806,7 +2946,7 @@ export async function guidedToolTurn(
   try { mode = assertExecutionMode(req.executionMode); }
   catch (error) { throw new ServiceError(error instanceof RuntimeProviderError ? error.code : "bad_execution_mode", error instanceof Error ? error.message : String(error)); }
   if (mode === "direct") {
-    throw new ServiceError("agent_required", "这个功能要调用工具并保持任务状态：请先接入 AI；接口调用时 executionMode 要用 agent");
+    throw new ServiceError("agent_required", "这个功能要调用工具并保持任务状态：请先到设置；接口调用时 executionMode 要用 agent");
   }
   const llm = checkLlmShape(req.llm);
   assertAgentRuntime(ctx, llm);

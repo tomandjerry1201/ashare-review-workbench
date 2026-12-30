@@ -6,7 +6,7 @@
  *
  * 约定:
  * - 只读、不联网;DuckDB 未配置时返回 null(保持旧实时路径);
- * - 今日 / 未来 / 非交易日 / 池覆盖范围外返回 null(不误路由);
+ * - 未定稿(今日盘中/DB 未写入) / 未来 / 非交易日 / 池覆盖范围外返回 null(不误路由);
  * - 上下文文件内容寻址写进 dataRoot/state/shortline-local/(0600,原子 rename),不把路径写进响应/日志;
  * - 池子默认排除 ST(与 history_derived.loadDuckPool 口径一致);缺行情不补 0;
  * - 来源/口径差异由 Python mapper 在 extra / 证据 note 标明。
@@ -18,27 +18,32 @@ import { fileURLToPath } from "node:url";
 
 import { fetchEnv } from "../config.ts";
 import { fetchProcessEnvOverrides, runFetchProcess } from "../fetch_process.ts";
-import { localClock } from "../notify.ts";
 import { redact } from "../service_redact.ts";
 import type { FetchResult } from "../service.ts";
-import { SCHEDULE_TZ } from "./schedule.ts";
 import {
   HistoryDbError,
   duckQuery,
-  duckTables,
   duckDbGeneration,
   duckHasTable,
   isDuckDbHistoryEnabled,
-  sanitizeHistoryError,
-  type DuckQueryOptions,
   type DuckRow,
 } from "./history_duckdb.ts";
+import {
+  coverageReferenceDay,
+  type HistoryReadOptions,
+} from "./history_coverage.ts";
 import {
   compactHistoryDate,
   finiteNumber,
   normalizeHistoryDate,
   roundTo,
 } from "./history_store.ts";
+import {
+  historyRequiredTablesForEndpoint,
+  isShortlineLocalEndpoint as isPolicyShortlineLocalEndpoint,
+  loadHistoryPolicy,
+  type HistoryTableName,
+} from "./history_policy.ts";
 import {
   boardsNorm,
   loadDuckPoolCoverage,
@@ -54,21 +59,8 @@ import {
 
 export const SHORTLINE_LOCAL_CONTEXT_ENV = "ASTOCK_SHORTLINE_LOCAL_CONTEXT";
 
-const SHORTLINE_LOCAL_ENDPOINTS = new Set([
-  "cn_shortline_emotion",
-  "cn_shortline_cycle",
-  "cn_shortline_daily",
-  "cn_shortline_settled",
-  "cn_shortline_facts",
-  "cn_shortline_themes",
-  "cn_shortline_firstboard",
-  "cn_shortline_board_ladder",
-  "cn_shortline_theme_rotation",
-  "cn_shortline_structure",
-]);
-
 export function isShortlineLocalEndpoint(endpoint: string): boolean {
-  return SHORTLINE_LOCAL_ENDPOINTS.has(endpoint);
+  return isPolicyShortlineLocalEndpoint(endpoint);
 }
 
 type PoolKind = "zt" | "zb" | "dt";
@@ -91,7 +83,6 @@ interface PoolDayEntry {
 }
 
 let poolDayCache: { gen: string; map: Map<string, PoolDayEntry> } = { gen: "", map: new Map() };
-let calendarCache: { gen: string; dates: string[] } | null = null;
 let columnsCache: { gen: string; map: Map<string, string[]> } = { gen: "", map: new Map() };
 let quotesCache: { gen: string; map: Map<string, Map<string, { close: number | null; adjFactor: number | null }>> } = {
   gen: "",
@@ -119,25 +110,7 @@ function storePoolDay(table: DuckPoolTable, iso: string, entry: PoolDayEntry, va
   poolDayCache.map.set(`${table}|${iso}|${variant}`, entry);
 }
 
-/** 交易日历(升序)。按代次缓存;整表 1600+ 行只查一次。 */
-async function loadCalendarDates(opts: DuckQueryOptions): Promise<string[]> {
-  if (!(await duckHasTable("trading_calendar", opts))) {
-    throw new HistoryDbError("unavailable", "历史数据库缺少表 trading_calendar");
-  }
-  const gen = cacheGen();
-  if (calendarCache && calendarCache.gen === gen) return calendarCache.dates;
-  const rows = await duckQuery(
-    "SELECT strftime(trade_date, '%Y-%m-%d') AS d FROM trading_calendar ORDER BY trade_date",
-    [],
-    opts,
-  );
-  const dates = rows.map((r) => normalizeHistoryDate(r.d === undefined || r.d === null ? null : String(r.d))).filter((x): x is string => x !== null);
-  if (!dates.length) throw new HistoryDbError("unavailable", "历史交易日历为空");
-  calendarCache = { gen: cacheGen(), dates };
-  return dates;
-}
-
-async function tableColumns(table: string, opts: DuckQueryOptions): Promise<string[]> {
+async function tableColumns(table: string, opts: HistoryReadOptions): Promise<string[]> {
   const gen = cacheGen();
   if (columnsCache.gen !== gen) columnsCache = { gen, map: new Map() };
   const hit = columnsCache.map.get(table);
@@ -155,7 +128,7 @@ async function tableColumns(table: string, opts: DuckQueryOptions): Promise<stri
 }
 
 /** 批量取若干交易日的 ST 代码集合(daily.is_st=1);按代次 + 日期缓存。 */
-async function loadDailyStCodes(isos: string[], opts: DuckQueryOptions): Promise<Map<string, Set<string>>> {
+async function loadDailyStCodes(isos: string[], opts: HistoryReadOptions): Promise<Map<string, Set<string>>> {
   const out = new Map<string, Set<string>>();
   const uniq = [...new Set(isos.filter((d) => normalizeHistoryDate(d) !== null))];
   if (!uniq.length) return out;
@@ -206,16 +179,18 @@ async function loadDailyStCodes(isos: string[], opts: DuckQueryOptions): Promise
 async function loadPoolDays(
   table: DuckPoolTable,
   isos: string[],
-  opts: DuckQueryOptions,
+  opts: HistoryReadOptions,
   selectColumns?: string,
   variant = "full",
 ): Promise<Map<string, PoolDayEntry>> {
   const out = new Map<string, PoolDayEntry>();
   const uniq = [...new Set(isos.filter((d) => normalizeHistoryDate(d) !== null))];
   if (!uniq.length) return out;
+  // 覆盖上限随 referenceNow(今日/历史高水位)变化,缓存键带参考日避免前后收盘串用。
+  const cacheVariant = `${variant}|${coverageReferenceDay(opts)}`;
   const missing: string[] = [];
   for (const iso of uniq) {
-    const hit = lookupPoolDay(table, iso, variant);
+    const hit = lookupPoolDay(table, iso, cacheVariant);
     if (hit) out.set(iso, hit);
     else missing.push(iso);
   }
@@ -229,7 +204,7 @@ async function loadPoolDays(
     const covered = Boolean(minDate && maxDate && iso >= minDate && iso <= maxDate);
     if (!covered) {
       const entry: PoolDayEntry = { exists: true, covered: false, minDate, maxDate, allRows: [], rows: [], excludedSt: 0 };
-      storePoolDay(table, iso, entry, variant);
+      storePoolDay(table, iso, entry, cacheVariant);
       out.set(iso, entry);
     } else {
       inRange.push(iso);
@@ -273,7 +248,7 @@ async function loadPoolDays(
         rows: filtered,
         excludedSt: allRows.length - filtered.length,
       };
-      storePoolDay(table, iso, entry, variant);
+      storePoolDay(table, iso, entry, cacheVariant);
       out.set(iso, entry);
     }
   }
@@ -284,7 +259,7 @@ async function loadPoolDays(
 async function loadDailyQuotes(
   iso: string,
   codes: string[],
-  opts: DuckQueryOptions,
+  opts: HistoryReadOptions,
 ): Promise<Map<string, { close: number | null; adjFactor: number | null }>> {
   const uniq = [...new Set(codes.filter(Boolean))].sort();
   const out = new Map<string, { close: number | null; adjFactor: number | null }>();
@@ -453,7 +428,7 @@ function rawDateArg(args: Record<string, unknown>): string | null {
 
 /**
  * 为一次短线历史请求构建本地上下文文件;返回绝对路径。
- * 不适用(未配置 DuckDB / 今日或未来 / 非交易日 / 池覆盖范围外)返回 null。
+ * 不适用(未配置 DuckDB / 未定稿(今日盘中或 DB 未写入) / 未来 / 非交易日 / 池覆盖范围外)返回 null。
  * DuckDB 不可用 / 维护锁 / 锁冲突等抛 HistoryDbError(由 service 做成 history_<code> 错误)。
  */
 export async function buildShortlineLocalContext(
@@ -470,9 +445,7 @@ export async function buildShortlineLocalContext(
   const iso = normalizeHistoryDate(rawDate);
   if (!iso) return null;
   if (!isDuckDbHistoryEnabled()) return null;
-  const today = localClock(now, SCHEDULE_TZ).day;
-  if (iso >= today) return null; // 今日 / 未来保持原实时路径
-  const opts: DuckQueryOptions = signal ? { signal } : {};
+  const opts: HistoryReadOptions = { ...(signal ? { signal } : {}), referenceNow: now };
   if (signal?.aborted) throw new HistoryDbError("aborted", "历史数据库查询已取消");
 
   // 端点依赖:池子表 / 日期集合 / 原因日期 / 是否需要昨日涨停表现
@@ -480,60 +453,28 @@ export async function buildShortlineLocalContext(
     "cn_shortline_emotion", "cn_shortline_daily", "cn_shortline_settled", "cn_shortline_facts",
     "cn_shortline_board_ladder", "cn_shortline_structure",
   ]).has(endpoint);
-  const requiredTables = new Set<string>(["trading_calendar", "daily"]);
-  const addPools = (kinds: PoolKind[]) => { for (const k of kinds) requiredTables.add(POOL_TABLE[k]); };
-  switch (endpoint) {
-    case "cn_shortline_emotion":
-      addPools(["zt"]);
-      break;
-    case "cn_shortline_daily":
-      addPools(["zt", "zb"]);
-      break;
-    case "cn_shortline_settled":
-      addPools(["zt"]);
-      break;
-    case "cn_shortline_facts":
-    case "cn_shortline_themes":
-    case "cn_shortline_board_ladder":
-    case "cn_shortline_structure":
-      addPools(["zt", "zb", "dt"]);
-      break;
-    case "cn_shortline_cycle":
-      addPools(["zt", "zb"]);
-      break;
-    case "cn_shortline_firstboard":
-    case "cn_shortline_theme_rotation":
-      addPools(["zt"]);
-      break;
-    default:
-      break;
-  }
+  const requiredTables: HistoryTableName[] = (historyRequiredTablesForEndpoint(endpoint) ?? ["daily", "zt_pool"]).filter(
+    (t): t is HistoryTableName => t !== "trading_calendar",
+  );
 
-  let tables: Set<string>;
-  try {
-    tables = await duckTables(opts);
-  } catch (e) {
-    if (e instanceof HistoryDbError) throw e;
-    throw new HistoryDbError("unavailable", `读取历史数据库失败: ${sanitizeHistoryError(e)}`);
+  // 统一 settled / 覆盖判定:已定稿日期(含今天收盘后且 DB 已写入)读 DB;今日盘中/未覆盖/非交易日走实时。
+  const policy = await loadHistoryPolicy(requiredTables, now, opts);
+  const decision = policy.decision(iso, requiredTables);
+  if (decision.error_code) {
+    throw new HistoryDbError(decision.error_code, decision.error_message ?? "历史数据库不可用");
   }
-  for (const t of requiredTables) {
-    if (!tables.has(t)) throw new HistoryDbError("unavailable", `历史数据库缺少表 ${t}`);
-  }
+  if (!decision.settled) return null;
 
-  const calendar = await loadCalendarDates(opts);
-  if (!calendar.includes(iso)) return null; // 非交易日或不在历史交易日历覆盖范围
+  const calendar = [...policy.calendar.dates].sort();
+  if (!calendar.includes(iso)) return null;
 
-  // 目标日必须在所需的每张池表覆盖范围内(池表从 2024-01-02 起)
-  const ranges = new Map<DuckPoolTable, { minDate: string | null; maxDate: string | null }>();
-  for (const t of requiredTables) {
-    if (!t.endsWith("_pool")) continue;
-    const table = t as DuckPoolTable;
-    const range = await loadDuckPoolCoverage(table, opts);
-    ranges.set(table, range);
-    if (!range.minDate || !range.maxDate || iso < range.minDate || iso > range.maxDate) return null;
-  }
-
-  const tradeDates = calendar.filter((d) => d <= iso).slice(-200);
+  const poolTables = requiredTables.filter((t): t is DuckPoolTable => t.endsWith("_pool"));
+  const range = policy.range(requiredTables);
+  if (!range.available || !range.minDate || !range.maxDate) return null;
+  const coverageMin = range.minDate;
+  if (iso < coverageMin) return null;
+  // 池表覆盖起点(2024-01-02)之前的日期不属于本地定稿范围:窗口裁剪到覆盖区间内(不先判定本地再失败回退)
+  const tradeDates = calendar.filter((d) => d <= iso && d >= coverageMin).slice(-200);
   if (!tradeDates.length || tradeDates[tradeDates.length - 1] !== iso) return null;
   const prevIso = (() => {
     const earlier = tradeDates.filter((d) => d < iso);
@@ -706,6 +647,7 @@ export async function buildShortlineLocalContext(
       if (!poolDates[kind].includes(isoDay)) continue;
       const dayData = loaded[kind].get(isoDay);
       if (!dayData || !dayData.covered) {
+        // 未覆盖/缺失写 null;覆盖内空池(空数组)写成 [](已知为空),两者在上下文中可区分。
         entry[kind] = null;
         continue;
       }
@@ -772,7 +714,6 @@ export async function buildShortlineLocalContext(
 /** 测试/诊断用:清空进程内缓存(连接重置时代次已自动失效,仅显式重置时调用)。 */
 export function clearShortlineHistoryCaches(): void {
   poolDayCache = { gen: "", map: new Map() };
-  calendarCache = null;
   columnsCache = { gen: "", map: new Map() };
   quotesCache = { gen: "", map: new Map() };
   stCodesCache = { gen: "", map: new Map() };
@@ -802,7 +743,7 @@ function defaultPython(repoRoot: string): string {
 /**
  * 直接调用方(冒烟/测试/`historyEndpointResult`)用:构建本地上下文并跑现有 Python 计算器,
  * 返回与 `FetchResult` 兼容的对象(不含 raw/fetch 落盘,不联网)。
- * 不适用(今日 / 未覆盖 / 非交易日 / 未配置 DuckDB)返回 null;DuckDB 错误按 HistoryDbError 抛出。
+ * 不适用(未定稿今日/未覆盖/非交易日/未配置 DuckDB)返回 null;DuckDB 错误按 HistoryDbError 抛出。
  */
 export async function runShortlineLocalEndpoint(
   arg: string | { dataRoot: string; repoRoot?: string; python?: string },

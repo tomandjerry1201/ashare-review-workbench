@@ -5,6 +5,8 @@
 - 关联文档：`docs/fork/历史数据包与交割单导入方案_2026-12-24.md`
 - 技术选型：Node 内置 `node:sqlite`（`DatabaseSync`），库文件 `<dataRoot>/data.sqlite3`
 
+> 文档状态：**历史决策/实施记录**（2026-12-24 应用数据层 JSON → SQLite 方案）。本文针对 `.local/data.sqlite3` 应用数据层，不是历史行情库口径；当前行情数据源、逐表口径与维护计划以 [`DATA_SOURCES.md`](../DATA_SOURCES.md) 为准。
+
 ## 1. 目标与非目标
 
 ### 1.1 目标

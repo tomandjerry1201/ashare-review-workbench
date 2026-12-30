@@ -1,0 +1,39 @@
+# Ashare Review Workbench 龙虎榜维护（17:20 首抓 + 18:35 日终兜底；staging 更新 + 原子切换）。
+# 模板，不会自动安装。安装/启用见 deploy/README.md「9. 每日自动维护（systemd timer）」。
+#
+# 说明:
+# - 与核心维护共用 runner；17:20 若东财尚无空事件，CLI 返回 not_ready，runner 不改生产库并以 0 退出；
+#   18:35 再次执行（默认 18:30 日终确认）可落表级完成水位并切换；
+# - 以 admin:admin 运行；停/启 ashare-review-workbench.service 需要 sudo -n systemctl 或 SYSTEMCTL_BIN；
+#   本单元不能设置 NoNewPrivileges=true；
+# - 不要在此处写密钥。
+
+[Unit]
+Description=Ashare Review Workbench astock.db LHB maintenance (calendar+lhb stages)
+Documentation=file:///mnt/storage/projects/ashare-review-workbench/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/storage /mnt/storage/projects/ashare-review-workbench
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=admin
+Group=admin
+WorkingDirectory=/mnt/storage/projects/ashare-review-workbench
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=NODE_ENV=production
+Environment=ASTOCK_HISTORY_DB=/mnt/storage/data/astock/astock.db
+Environment=VRA_STATE_DIR=/mnt/storage/projects/ashare-review-workbench/.local/state
+Environment=VRA_FETCH_CONCURRENCY=4
+Environment=VRA_FETCH_QUEUE_TIMEOUT_MS=30000
+Environment=VRA_FETCH_MAX_BUFFER_MB=12
+Environment=VRA_EM_LOCK_TIMEOUT_SEC=45
+Environment=VRA_HTTP_CROSS_PROCESS_THROTTLE=1
+Environment=UPDATE_TIMEOUT_SEC=3000
+Environment=RUNNER_LOCK_WAIT_SEC=900
+TimeoutStartSec=2h
+TimeoutStopSec=5min
+ExecStart=/mnt/storage/projects/ashare-review-workbench/scripts/astock/daily_update_runner.sh --mode lhb
+
+# 只 enable timer（timer 的 [Install] WantedBy=timers.target）；本 oneshot 服务不单独 enable。

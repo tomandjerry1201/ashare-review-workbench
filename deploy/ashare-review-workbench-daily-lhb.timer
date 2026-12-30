@@ -1,0 +1,18 @@
+# Ashare Review Workbench 龙虎榜维护定时器：交易日 Mon..Fri 17:20 首抓、18:35 日终兜底（北京时间）。
+# 同一个 timer 多条 OnCalendar 触发同一个 oneshot service；runner 内部 flock 防重叠，
+# 17:20 已成功切换的 18:35 会因计划 noop 直接退出（不停服、不切换）。
+
+[Unit]
+Description=Ashare Review Workbench LHB maintenance timer (17:20 & 18:35 Asia/Shanghai)
+
+RequiresMountsFor=/mnt/storage /mnt/storage/projects/ashare-review-workbench
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 17:20:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 18:35:00 Asia/Shanghai
+Persistent=true
+AccuracySec=1min
+Unit=ashare-review-workbench-daily-lhb.service
+
+[Install]
+WantedBy=timers.target

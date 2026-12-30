@@ -75,7 +75,7 @@ export function TodayTab({ day, panels }: { day: string | null; panels: TodayPan
       )}
       {e?.settled === false && (
         <p role="status" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-[12px] text-warning">
-          这一天还没收盘(或东财还没定稿):下面的数字收盘前还会变,也不会存成快照。
+          这一天还没收盘(或数据源还没定稿):下面的数字收盘前还会变,也不会存成快照。
         </p>
       )}
 

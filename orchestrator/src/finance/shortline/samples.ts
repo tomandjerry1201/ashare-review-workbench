@@ -22,7 +22,8 @@ import { fetchEndpoint, ServiceError, type ServiceContext } from "../../service.
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
 import { consistencyFor, dailySeries, median, noteOf, retentionFloor, roundTo, validDate, type DayRow } from "./history.ts";
 import { preloadHistoryDays, readHistorySettled } from "../history_derived.ts";
-import { useLocalHistoryDay, viewHistoryEligibility } from "../history_batch.ts";
+import { viewHistoryEligibility } from "../history_batch.ts";
+import type { HistoryTableName } from "../history_policy.ts";
 
 export const SAMPLE_DAYS_DEFAULT = 30;
 export const SAMPLE_DAYS_MIN = 10;
@@ -36,7 +37,7 @@ const CONCURRENCY = 3;
 export const EARLY_SEAL = "100000";
 export const LATE_SEAL = "143000";
 const MAIN_SECTOR_TOP = 2;
-export const SAMPLES_SOURCE = "东财昨日涨停池(每天一次 cn_shortline_settled)+ 入场日情绪读数(cn_shortline_daily),已收盘的日子读缓存";
+export const SAMPLES_SOURCE = "昨日涨停池(历史定稿日读本地历史库通达信口径,实时为东财;每天一次 cn_shortline_settled)+ 入场日情绪读数(cn_shortline_daily),已收盘的日子读缓存";
 export const SAMPLE_CAVEAT = "样本 = 前一天收盘还封在涨停板上的票(事后名单)。包含一字板等未必买得进的票,没排除排队买不到的情况;冲板没封住的不在样本里。"
   + "收益按前一天收盘到当天收盘、等权计算,没有成交模拟,不能推出真实收益或打法期望。这是市场现象统计,不是策略回测。";
 
@@ -49,7 +50,7 @@ export interface SampleRow {
   prev_boards: number;
   /** 前一天的最后封板时间(HHMMSS);缺失 = "" */
   seal_time: string;
-  /** 东财行业(不是题材);缺失 = "" */
+  /** 行业(历史为 stock_industry 映射,实时为东财 hybk;不是题材);缺失 = "" */
   sector: string;
   /** 当天收盘是否在涨停价;判不了 = null */
   limit_up: boolean | null;
@@ -260,19 +261,32 @@ export async function shortlineSamples(ctx: ServiceContext, query: Record<string
   const entryOf = new Map(series.slice(1).map((s, i) => [s.date, series[i]!] as const));
 
   const hist = await viewHistoryEligibility(ctx.dataRoot, now, signal);
-  const localDates = new Set(
-    window.filter((d) => useLocalHistoryDay(d, date, hist.today, refresh, hist.covers)),
-  );
+  const localTables: HistoryTableName[] = ["daily", "zt_pool", "zb_pool"];
+  const localDates = new Set(window.filter((d) => hist.useLocal(d, localTables)));
   if (localDates.size) {
-    await preloadHistoryDays(ctx.dataRoot, [...localDates], { needSettled: true, query: { signal } });
+    await preloadHistoryDays(ctx.dataRoot, [...localDates], { needSettled: true, query: { signal, referenceNow: now } });
   }
+  const uncoveredWindow = hist.duck
+    ? window.filter((d) => {
+        if (d >= hist.today || localDates.has(d)) return false;
+        const reason = hist.policy?.decision(d, localTables).reason;
+        return reason === "uncovered" || reason === "not_trading_day";
+      })
+    : [];
   const oldest = retentionFloor(now);
   const fetched = await pool(window, CONCURRENCY, async (d) => {
     if (localDates.has(d)) {
-      const s = await readHistorySettled(ctx.dataRoot, d, { signal });
-      if (s.available && s.rows.length) {
-        return { d, rows: s.rows.map((r) => ({ ...r, ret: r.ret as number })), settled: true, note: "" };
+      const s = await readHistorySettled(ctx.dataRoot, d, { signal, referenceNow: now });
+      if (s.available) {
+        const note = s.partial ? `定稿明细不完整(${s.sample}/${s.expected_sample})` : "";
+        return { d, rows: s.rows.map((r) => ({ ...r, ret: r.ret as number })), settled: true, note };
       }
+      if (s.covered) {
+        // 覆盖内空集(如当日无昨日涨停样本/首日无前一交易日):DB 定稿空结果,不回落实时。
+        return { d, rows: [] as SampleRow[], settled: true, note: s.reason ?? "" };
+      }
+      // 覆盖内但读取失败/缺表:如实报缺口,不回落实时
+      if (s.error_code) return { d, rows: null, settled: false, note: s.reason ?? "历史库读取失败" };
     }
     try {
       const r = await fetchEndpoint(ctx, { endpoint: "cn_shortline_settled", args: { date: d }, consistency: consistencyFor(d, oldest, refresh && d === date), signal });
@@ -295,8 +309,13 @@ export async function shortlineSamples(ctx: ServiceContext, query: Record<string
   }
   const target = fetched.find((f) => f.d === date);
   if (target && !target.rows) gaps.push(`${date} 的涨停样本没取到${target.note ? `(${target.note})` : ""}`);
+  const detailNotes = fetched.filter((f) => f.rows && f.note).map((f) => `${f.d}:${f.note}`);
+  if (detailNotes.length) gaps.push(`涨停样本明细说明:${detailNotes.slice(0, 5).join("; ")}${detailNotes.length > 5 ? " 等" : ""}`);
   const older = missing.filter((d) => d !== date);
-  if (older.length) gaps.push(`${older.length} 个交易日的涨停样本没取到(东财只留最近一个月左右,更早又没缓存过的日子取不到),已剔除`);
+  if (older.length) gaps.push(`${older.length} 个交易日的涨停样本没取到(历史库未覆盖或实时东财池只留最近一个月左右,更早又没缓存过的日子取不到),已剔除`);
+  if (uncoveredWindow.length) {
+    gaps.push(`${uncoveredWindow.length} 个交易日在本地历史库覆盖范围外:${uncoveredWindow.slice(0, 5).join("、")}${uncoveredWindow.length > 5 ? " 等" : ""}`);
+  }
   for (const d of unsettled) gaps.push(`${d} 还没收盘,不进统计`);
 
   const used = [...perDay.keys()].sort();

@@ -342,7 +342,7 @@ test("historyEndpointResult 直接调用:返回本地结果;今日 / 非交易�
   }
 });
 
-test("fetchEndpoint 历史日期注入本地上下文:10 个端点走本地、不联网;快照按 DuckDB scope 缓存;fresh/今日/非交易日/未覆盖走实时", async () => {
+test("fetchEndpoint 历史日期注入本地上下文:10 个端点走本地、不联网;快照按 DuckDB scope 缓存;fresh 仍读 DB;今日/非交易日/未覆盖走实时", async () => {
   const fx = await makeDuckFixture();
   const live = fakeFetchRepo();
   try {
@@ -377,12 +377,13 @@ test("fetchEndpoint 历史日期注入本地上下文:10 个端点走本地、�
     assert.equal((again.envelope as { extra?: Record<string, unknown> }).extra?.history_source, "local_duckdb");
     assert.equal(live.calls().length, before, "命中快照不 spawn");
 
-    // fresh 保持实时路径(不注入上下文)
+    // fresh 只绕过快照缓存重新读取来源:已定稿日期仍读 DB 主口径(不注入实时取数)
     const fresh = await fetchEndpoint(live.ctx, { endpoint: "cn_shortline_daily", args: { date: "2026-12-28" }, consistency: { mode: "fresh" } });
-    assert.equal((fresh.envelope as { extra?: Record<string, unknown> }).extra?.live_fake, true);
-    const liveCall = live.calls()[live.calls().length - 1]!;
-    assert.equal(liveCall.ep, "cn_shortline_daily");
-    assert.equal(liveCall.ctx, false);
+    assert.equal((fresh.envelope as { extra?: Record<string, unknown> }).extra?.history_source, "local_duckdb");
+    assert.equal((fresh.envelope as { extra?: Record<string, unknown> }).extra?.live_fake, undefined);
+    const freshCall = live.calls()[live.calls().length - 1]!;
+    assert.equal(freshCall.ep, "cn_shortline_daily");
+    assert.equal(freshCall.ctx, true);
 
     // 非交易日 / 未覆盖 / 今日 走实时
     for (const date of ["2026-12-26", "2026-12-22"]) {

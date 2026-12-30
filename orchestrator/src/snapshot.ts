@@ -37,6 +37,9 @@ const MEM_TTL_MS = 60_000;
  */
 export const PARTIAL_CACHE_TTL_MS = 120_000;
 export const PARTIAL_MAX_STALE_MS = 10 * 60_000;
+/** 实时/未定稿(provisional)快照同样只能短缓存,不能按端点长 TTL(如 86400s)长期命中。 */
+export const PROVISIONAL_CACHE_TTL_MS = 120_000;
+export const PROVISIONAL_MAX_STALE_MS = 10 * 60_000;
 /** 普通快照在上游失败时允许作为 stale 兜底的最大年龄(默认 6 小时)。 */
 export const SNAPSHOT_STALE_MAX_AGE_MS = 6 * 60 * 60_000;
 /** 服务端可用环境变量覆盖 stale 兜底上限(0 = 关闭过期快照兜底)。 */
@@ -84,6 +87,8 @@ export interface Snapshot<T = unknown> {
   version?: string | number;
   /** true = 这份快照来自上游的 partial 结果(只取到一部分);读取时按短 TTL / 短 stale 上限处理 */
   partial?: boolean;
+  /** true = 来自实时/未定稿回退的 provisional 快照:即使键带历史日期也不当作不可变历史快照长期命中 */
+  provisional?: boolean;
   payload: T;
 }
 
@@ -97,6 +102,11 @@ export interface SnapshotScope {
 export interface SnapshotMeta extends SnapshotScope {
   endpoint: string;
   symbol: string;
+}
+
+/** 判断快照是否为实时/未定稿的 provisional 快照。 */
+export function isProvisionalSnapshot(snap: Snapshot | null | undefined): boolean {
+  return snap?.provisional === true;
 }
 
 /** 判断快照是否为 partial(兼容新旧:新快照有 partial 标记,旧快照退回看信封 status)。 */
@@ -263,6 +273,7 @@ function parseSnapshot<T>(row: SnapshotRow): Snapshot<T> | null {
   const s = raw as Record<string, unknown>;
   if (s.schema !== SNAPSHOT_SCHEMA || typeof s.fetched_at !== "string") return null;
   if (s.partial !== undefined && typeof s.partial !== "boolean") return null;
+  if (s.provisional !== undefined && typeof s.provisional !== "boolean") return null;
   for (const k of ["namespace", "source", "version"] as const) {
     if (s[k] !== undefined && typeof s[k] !== "string" && typeof s[k] !== "number") return null;
   }
@@ -279,8 +290,13 @@ function dbOrNull(dataRoot: string, where: string) {
   }
 }
 
+/** 实时/未定稿作用域名:带这些作用域的快照即使键带历史日期也不能当不可变历史快照。 */
+const LIVE_NAMESPACES = new Set(["live", "realtime"]);
+
 /** 键对应的日期早于今天(UTC 日历日)⇒ 它指向的过去某天数据,可按历史不可变数据处理。 */
 function isHistoricalSnapshot(snap: Snapshot, nowMs: number): boolean {
+  if (snap.provisional === true) return false;
+  if (snap.namespace !== undefined && LIVE_NAMESPACES.has(String(snap.namespace))) return false;
   const d = snapshotKeyDate(snap.key);
   if (!d) return false;
   return d < new Date(nowMs).toISOString().slice(0, 10);
@@ -300,8 +316,9 @@ export function snapshotUsable(snap: Snapshot | null, c: Consistency, endpointMa
   if (!Number.isFinite(fetched)) return false;
   const callerMax = c.mode === "cache_only" ? c.max_age_ms : c.mode === "prefer_cache" ? c.max_age_ms : undefined;
   const limits: number[] = [];
-  // partial 结果只允许很短的缓存窗口,不能被当成完整数据长期命中
+  // partial / provisional(实时未定稿)结果只允许很短的缓存窗口,不能被当成完整数据长期命中
   if (isPartialSnapshot(snap)) limits.push(PARTIAL_CACHE_TTL_MS);
+  if (isProvisionalSnapshot(snap)) limits.push(PROVISIONAL_CACHE_TTL_MS);
   if (typeof callerMax === "number") limits.push(callerMax);
   if (!isHistoricalSnapshot(snap, nowMs)) {
     // 端点声明的上限**永远生效**,调用方放宽不了 —— 它是数据本身的性质(如 session_phase 随分钟变)
@@ -342,9 +359,10 @@ export function snapshotStaleUsable(snap: Snapshot | null, opts: StaleSnapshotOp
     opts.maxAgeMs ?? snapshotStaleMaxAgeMs(),
     typeof opts.callerMaxAgeMs === "number" ? opts.callerMaxAgeMs : Number.POSITIVE_INFINITY,
   );
-  if (isPartialSnapshot(snap)) {
+  if (isPartialSnapshot(snap) || isProvisionalSnapshot(snap)) {
     const partialCap = opts.partialMaxAgeMs ?? PARTIAL_MAX_STALE_MS;
-    return age <= Math.min(baseMax, partialCap, PARTIAL_MAX_STALE_MS);
+    const hardCap = isProvisionalSnapshot(snap) ? PROVISIONAL_MAX_STALE_MS : PARTIAL_MAX_STALE_MS;
+    return age <= Math.min(baseMax, partialCap, hardCap);
   }
   return age <= baseMax;
 }
@@ -383,10 +401,14 @@ export function writeSnapshot<T>(
   meta: SnapshotMeta,
   payload: T,
   valid: (p: T) => boolean,
-  opts?: { partial?: boolean },
+  opts?: { partial?: boolean; provisional?: boolean },
 ): Snapshot<T> | null {
   if (!valid(payload)) return null;
   assertKey(dataRoot, key);
+  // 信封自己标了 provisional(实时回退)时也必须按 provisional 存储,防止调用方忘了传 opts。
+  const payloadProvisional =
+    (payload as { envelope?: { extra?: { provisional?: unknown } } } | null | undefined)?.envelope?.extra?.provisional === true;
+  const provisional = opts?.provisional === true || payloadProvisional;
   const snap: Snapshot<T> = {
     schema: SNAPSHOT_SCHEMA,
     key,
@@ -397,6 +419,7 @@ export function writeSnapshot<T>(
     ...(meta.source !== undefined ? { source: meta.source } : {}),
     ...(meta.version !== undefined ? { version: meta.version } : {}),
     ...(opts?.partial ? { partial: true } : {}),
+    ...(provisional ? { provisional: true } : {}),
     payload,
   };
   const payloadText = JSON.stringify(snap);

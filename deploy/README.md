@@ -181,6 +181,8 @@ cp -a /mnt/storage/data/astock/astock.db /mnt/storage/data/astock/astock.db.bak-
 
 `status` 退出码 `0 = active`、`1 = free`；`acquire` 遇到有效锁返回 `2`；过期锁会自动回收。只有确认没有其他维护进程时才用 `--force` 释放。
 
+`maintenance_lock.py release` 也支持用环境变量 `ASTOCK_MAINTENANCE_LOCK_TOKEN` 代替 `--token`（避免 token 出现在进程命令行参数中；runner 自动使用该方式）。
+
 4. **校验与缺口**：`verify` 检查写入结果；真实库仍缺 `fund_daily`、`index_daily`、`market_breadth`、`app_daily_readings`、`app_settled_pool` 等表，相关读取按缺口或 `partial` 返回，不把缺失填成 0。`auction` 竞价字段等已有缺口见 [`docs/fork/统一历史数据源DuckDB方案_2026-12-28.md`](../docs/fork/统一历史数据源DuckDB方案_2026-12-28.md) §11.5 / §13。历史库目录/文件归运行用户 `admin:admin` 所有（0700/0600），维护写入可由 `admin`（或 root）执行；不要在运行中的服务旁直接写库。
 
 5. **重启并检查**：
@@ -239,3 +241,185 @@ sh scripts/security-audit
 ```
 
   该脚本对 `orchestrator` / `desktop` 执行 `npm audit --omit=dev --audit-level=high`，并用 `pip-audit` 检查 `.agents/skills/data-access/scripts/requirements.txt`；需要联网查询漏洞库，离线失败**不算通过**。CI 的 `dependency-audit` job 与 `.github/dependabot.yml` 已配置；本机离线环境尚未实际执行真实漏洞扫描，不要在文档或发布说明中声称已通过。
+
+## 9. 每日自动维护（staging 副本 + systemd timer）
+
+> 模板与脚本已就绪，**未在本机安装/启用 timer**。首次上线前在批准的维护窗口验收：先 `--mode check` / `--mode dry-run`，再手动跑一次 `--mode core` 观察日志与健康检查，确认无误后再 `enable --now` 定时器。
+>
+> 原 §5 的「停服务 → 备份 → 加锁 → 写入 → 重启」维护协议仍然有效。本节的 runner 把同一协议自动化：更新在 **staging 副本** 上完成（服务全程在线），成功后才短暂停服做同目录原子 rename 切换。**不要**在 runner 运行时同时手动写库或运行另一个维护脚本；生产维护锁只在切换阶段短暂持有。
+
+### 9.1 文件与职责
+
+| 文件 | 用途 |
+|---|---|
+| `scripts/astock/daily_update_runner.sh` | 主入口：只读计划 → staging 更新 → 校验 → 短暂停服/指纹复核/维护锁/备份/rename 切换 → 启动 → 健康检查 → 失败自动回滚；含 runner flock、磁盘/权限/属主检查、备份保留与过期 staging 清理 |
+| `scripts/astock/daily_update_runner_json.mjs` | runner 使用的 JSON 解析小工具（不依赖 jq；除内部 `lock-token` 外不输出 token；只输出受控 key 的 readiness 摘要） |
+| `deploy/ashare-review-workbench-daily-update.service` / `.timer` | 核心阶段（`calendar,daily,auction,pools,index,fund,derived,ref`），Mon..Fri 16:05 Asia/Shanghai |
+| `deploy/ashare-review-workbench-daily-lhb.service` / `.timer` | `calendar,lhb` 阶段：Mon..Fri 17:20 首抓、18:35 日终兜底，均 Asia/Shanghai |
+| `scripts/astock/tests/test_daily_update_runner.py` | 离线测试：临时 DB + fake `systemctl`/`curl`/`df`/`cp`/CLI，不触碰真实库和服务 |
+
+每次执行流程：
+
+1. **前置检查**：拒绝 root 运行（除测试环境显式 `RUNNER_ALLOW_ROOT=1`）；当前 uid 必须等于生产库及其目录的所属 uid（生产为 `admin:admin`）；数据库存在、非符号链接、文件 0600/目录 0700；API token 文件与将被读取的 TDX key 文件也必须 0600 且非符号链接；可用磁盘充足；生产维护锁不是 active。只读计划用 `daily_update.ts --dry-run`（**不改生产库、不加锁、不取数**）。
+2. **只读计划**：对最近 `BACKFILL_WINDOW_DAYS`（默认 7）天窗口做 dry-run 计划。已完成/非交易日/无需变更时直接 `status=noop` 退出 0，**不复制、不停服、不切换**。北京时间 15:05 前核心模式、17:05 前 lhb 模式的窗口结束日自动回退到昨天。
+   - `lhb` 模式的 stages 是 `calendar,lhb`：本地日历不覆盖时 staging 会先补日历，再判定是否交易日；节假日判为非交易日 → noop 0，不会提前 exit 3；核心维护失败次日的 lhb 也能自行补上日历。
+   - dry-run 计划即使出现 `calendar_uncovered` 也会进入 staging 让 calendar 阶段判定，不在 runner 侧提前失败。
+3. **staging 更新**：复制前记录并核对生产库指纹（`dev:inode:size:mtime`），复制为同目录 `astock.db.staging-<runid>`（0600，`umask 077`），再执行 `daily_update.ts --db <staging> --no-backup --work-dir <run>/work --stages ...`。staging 使用自己的 `<staging>.maintenance.lock` 和工作目录，调用时显式 `env -u ASTOCK_HISTORY_LOCK_FILE`；**不会**让在线页面看到生产 `maintenance` 错误，也不会写生产库。备份由 runner 负责，因此 CLI 传 `--no-backup`。
+   - 摘要校验：`validation.status` 只接受 `ok` / `warn`（缺失、`failed`、未知状态均按失败）；`changed` 计入 `ok`/`partial`/`rows_written>0`/`marker_refreshed`（含日历补完成水位的 `already_present_marker_refreshed`）/marker-refresh 类 skip reason/migration 新建表与目录行；`derived` 的 dry-run 与实际重算条件（三派生表完成 + `market_breadth` 行数 ≥2 + 上游 dirty）已对齐。
+   - 非交易日跳过：窗口结束日为非交易日且变更只来自 calendar 阶段/日历补水位（或 `dates=0` 且存在非交易日），即使 calendar 阶段在 staging 写入了日历行 → `status=noop` 退出 0，不切换；若窗口内历史交易日有实际 lhb/数据写入则正常切换。
+4. **更新失败不切换**：CLI 退出非 0 / validation failed / summary 无法解析时，生产库和服务保持原样，退出非零；保留日志与摘要，默认清理 staging 副本（`--keep-staging` 或 `DAILY_UPDATE_KEEP_FAILED_STAGING=1` 可保留，swap 失败路径同样生效）。`lhb` 模式如果只是 `not_ready`（17:20 东财尚无事件、未到 18:30 日终确认），不改生产库并退出 **0**（约定状态），18:35 再次执行。
+5. **切换（仅当摘要显示有实际变更）**：不直接写生产库。顺序：
+   1. 停止 `ashare-review-workbench.service` 并确认 `is-active` 非 active；停服超时会输出恢复指引并尝试重启/安全收尾；
+   2. `maintenance_lock.py acquire` 获取 `<db>.maintenance.lock`（`ASTOCK_HISTORY_LOCK_FILE` 设置时尊重该路径并告警记录；TTL 默认 30 分钟；token 只存内存/锁文件）；
+   3. 停止后、rename 前再次比较生产库指纹（`dev:inode:size:mtime`）与 staging 复制时记录值；不一致立即中止、不替换生产库、尽力重启服务并给出指引；
+   4. 旧生产库 rename 为 `astock.db.bak-<YYYYMMDD-HHMMSS>`（不覆盖已有备份）→ staging rename 为生产库 → 保持 0600/目录 0700 → fsync 文件与目录；
+   5. 释放维护锁（token 通过 `ASTOCK_MAINTENANCE_LOCK_TOKEN` 环境变量传给 `maintenance_lock.py release`，不出现在命令行参数）→ 启动服务。
+6. **健康检查**：轮询 `HEALTH_URL`（默认 `http://127.0.0.1:8770/health`）与 `READY_URL`（默认 `http://127.0.0.1:8770/health/ready`）；`/health` 需 HTTP 200 且 `ok:true`，`/health/ready` 需 HTTP 200、`ok:true`、`status` 为 `ready` **或 `degraded`**（`degraded` 表示非关键项 warn，不触发回滚）。日志记录 `ready_status` 与 `ready_fails`/`ready_warns`（仅受控 check 名，不含路径/值）。Bearer token 从 `VRA_API_TOKEN` 或 `HEALTH_TOKEN_FILE`（默认 `.local/api.token`，0600）读取；仅写入本次 run 目录下 0600 的 curl 配置文件（退出即删除），**不打印、不进日志/摘要**。
+7. **自动回滚**：停服/加锁/rename/启动/健康检查任一步失败：停服 → 获取维护锁（若只是切换锁被占用且生产库未变：按 `ROLLBACK_LOCK_WAIT_SEC` 等待/重试对方释放锁后再尝试重启服务）→ 把已替换的新生产库移为 `astock.db.rolledback-<runid>`（保留排查，默认 24h 后由下次运行清理）→ 备份 rename 回生产库（0600）→ fsync → 释放维护锁 → 启动服务并再次健康检查 → 退出 1。
+   - 只要曾成功停止服务且最终未确认 `active`：不记录 `rollback_complete=1`，状态额外写 `service_left_stopped=1` 并输出恢复指引；若生产维护锁仍被占用导致不能启动，指引明确要求确认锁释放后再启动。健康检查未通过不会宣称完成。
+8. **收尾**：成功后仅清理 runner 自己创建的旧备份（默认保留最新 7 份，只匹配 `astock.db.bak-<YYYYMMDD-HHMMSS>` 普通文件；**不碰** legacy/manual 的 `.bak-YYYYMMDD` 或其他文件）；只在只读生产锁检查通过后清理过期 staging/rolledback（含 `.wal`/`.maintenance.lock` 伴生文件，`STAGING_MAX_AGE_HOURS` 默认 24h）与旧 run/日志；写 `status.json`/`last-status.json` 与日志（`skipped_locked` 也走 `finish` 写状态）。
+
+### 9.2 权限、密钥与配置约定
+
+- 运行用户：`admin:admin`（单元已指定），与 `astock.db`、目录、`.local` 属主一致。root 直接运行会在创建任何状态目录/锁文件之前被拒绝（避免误用 sudo 留下 root 所有的 `STATE_DIR`/`logs`/`runner.lock`）；`/mnt/storage/data/astock` 目录保持 **0700**，`astock.db` 与所有备份 **0600**；token/tdx-key 文件必须 **0600**；新 staging/备份/日志/摘要均 `umask 077` 创建并显式 chmod。
+- 停/启主服务权限：service 以 `admin` 运行，`systemctl stop/start ashare-review-workbench.service` 需要授权。本机 `admin` 有 `NOPASSWD: ALL` sudo，runner 在非 root 且 `sudo -n systemctl --version` 可用时自动使用 `sudo -n systemctl ...`。因此维护单元**不能设置 `NoNewPrivileges=true`**（否则 sudo 无法提权）；如改用 polkit 或包装脚本，设置 `SYSTEMCTL_BIN=/path/to/wrapper`。
+- 密钥：unit 不写任何 key/token。`TDX_API_KEY`/`TDX_MCP_API_KEY` 环境变量优先；都没有时 runner 读 `TDX_KEY_FILE`（默认 `$VRA_DATA_ROOT/tdx-api-key.json`，0600）的 `apiKey`，仅以环境变量传给取数子进程，不打印/不落日志。API token 仅用于健康检查 curl 配置（见上）。`maintenance_lock.py release` 支持环境变量 `ASTOCK_MAINTENANCE_LOCK_TOKEN`，runner 不再把锁 token 放到命令行参数。
+- 生产锁路径：默认 `<db>.maintenance.lock`；若环境设置 `ASTOCK_HISTORY_LOCK_FILE`，swap 阶段尊重该路径并记录 `prod_lock_file_override`；staging CLI 始终清除该环境变量。
+- fund 代码只由 `daily_update.ts` 从 `ASTOCK_FUND_CODES` / `ASTOCK_FUND_CODES_FILE` 或默认 `~/.config/ashare-review-workbench/fund_codes.txt` 读取；runner 不打印、不复制。未配置时 `fund` 阶段跳过并记缺口（不算失败）。本机目前没有默认基金文件，按需创建（0600）或设置 `ASTOCK_FUND_CODES_FILE`（不要把代码写进仓库/日志）。
+- staging CLI 环境：显式清除 `ASTOCK_HISTORY_LOCK_FILE`；沿用与 `ashare-review-workbench.service` 一致的环境变量（unit 已设置 `ASTOCK_HISTORY_DB`、`VRA_STATE_DIR`、`VRA_FETCH_CONCURRENCY=4`、`VRA_FETCH_QUEUE_TIMEOUT_MS=30000`、`VRA_FETCH_MAX_BUFFER_MB=12`、`VRA_EM_LOCK_TIMEOUT_SEC=45`、`VRA_HTTP_CROSS_PROCESS_THROTTLE=1`）。手动以 admin 运行时未设置的变量由 runner 按相同默认值导出（`VRA_STATE_DIR` 默认 `$REPO/.local/state`）。
+- 调度时区：timer 的 `OnCalendar` 显式带 `Asia/Shanghai`（本机 systemd 257 已验证；旧版若不支持该后缀，改写为等价 UTC：16:05→08:05、17:20→09:20、18:35→10:35）。`Persistent=true` 与 runner 的窗口/幂等保证机器或服务停机后补最近缺失交易日（最多 `BACKFILL_WINDOW_DAYS` 天，默认 7，范围 1..60），不会无限回补。
+- systemd 单元：两个 service 与两个 timer 均加 `RequiresMountsFor=/mnt/storage /mnt/storage/projects/ashare-review-workbench`；service 不写 `[Install] WantedBy`（只 `enable` timer）。
+
+### 9.3 首次部署与 schema 迁移
+
+- `daily_update.ts` 首次在 staging 上运行会自动执行幂等 `migrateSchema`（创建 `index_daily`/`fund_daily`/`market_breadth`/`app_daily_readings`/`app_settled_pool`/`ref_eastmoney_*` 及 `dataset_catalog` 行），**只改 staging**，成功后随原子切换进入生产库；失败则不切换，生产库保持原状。不要在运行中的服务旁直接运行 `schema_migrate.ts --db /mnt/storage/data/astock/astock.db`。
+- 如需只读预览将创建哪些表（不写盘、不加锁）：
+
+```bash
+node scripts/astock/schema_migrate.ts --db /mnt/storage/data/astock/astock.db --dry-run
+```
+
+- 首次验收建议顺序（需维护窗口批准）：
+  1. `scripts/astock/daily_update_runner.sh --mode check`（只读环境检查）
+  2. `scripts/astock/daily_update_runner.sh --mode dry-run`（只读计划，确认 `would_update`/`noop` 与窗口日期）
+  3. `sudo systemctl start ashare-review-workbench-daily-update.service`（等价 `--mode core`；观察 `journalctl -u ...` 与 `.local/state/daily-update/last-status.json`，确认 `status=swapped`、`/health` 与 `/health/ready` 正常、`astock.db` 已更新且备份存在）
+  4. 再安装并 `enable --now` 两个 timer（见 9.4）。
+
+### 9.4 安装、启用与超时余量（上线时人工执行；开发环境未安装）
+
+```bash
+cd /mnt/storage/projects/ashare-review-workbench
+sudo cp deploy/ashare-review-workbench-daily-update.service /etc/systemd/system/
+sudo cp deploy/ashare-review-workbench-daily-update.timer /etc/systemd/system/
+sudo cp deploy/ashare-review-workbench-daily-lhb.service /etc/systemd/system/
+sudo cp deploy/ashare-review-workbench-daily-lhb.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now ashare-review-workbench-daily-update.timer ashare-review-workbench-daily-lhb.timer
+systemctl list-timers 'ashare-review-workbench-*'
+systemd-analyze calendar 'Mon..Fri *-*-* 16:05:00 Asia/Shanghai' 'Mon..Fri *-*-* 17:20:00 Asia/Shanghai' 'Mon..Fri *-*-* 18:35:00 Asia/Shanghai'
+```
+
+- 两个 service 是 oneshot，不带 `[Install]`，只 `enable` timer（`WantedBy=timers.target`）。
+- 超时余量约定：`TimeoutStartSec > UPDATE_TIMEOUT_SEC + RUNNER_LOCK_WAIT_SEC + 复制/回滚/健康检查/清理余量`；`TimeoutStopSec=5min`。
+  | 单元 | `UPDATE_TIMEOUT_SEC` | `RUNNER_LOCK_WAIT_SEC` | `TimeoutStartSec` | `TimeoutStopSec` |
+  |---|---|---|---|---|
+  | core（16:05） | 10800（3h） | 0 | 5h | 5min |
+  | lhb（17:20/18:35） | 3000（50m） | 900（15m） | 2h | 5min |
+- 查看状态/日志：`systemctl status ashare-review-workbench-daily-update.timer ashare-review-workbench-daily-lhb.timer`、`journalctl -u ashare-review-workbench-daily-update.service -u ashare-review-workbench-daily-lhb.service -f`。
+- 手动触发（等价 timer 到点）：`sudo systemctl start ashare-review-workbench-daily-update.service` / `sudo systemctl start ashare-review-workbench-daily-lhb.service`。不要用 `restart` 制造并发。
+- **lhb 与 core 长耗时重叠**：两者共用 runner flock。16:05 核心维护若仍在运行，17:20/18:35 的 lhb 会等待最多 900 秒；仍拿不到锁则以 `status=skipped_locked`（退出 0，写 status.json/last-status.json）跳过。若核心维护拖过 18:35，当天龙虎榜会在下一个工作日 lhb timer 的 7 天窗口内作为历史交易日补抓/定稿（历史日不受 18:30 日终限制），也可手动 `sudo systemctl start ashare-review-workbench-daily-lhb.service` 或 `--mode lhb` 补抓；core 模式本身不包含 lhb，不要依赖 core 补龙虎榜。
+- 暂停调度（不删模板）：`sudo systemctl stop ashare-review-workbench-daily-update.timer ashare-review-workbench-daily-lhb.timer`；回滚/清理前先停 timer。
+
+### 9.5 手动命令与只读演练
+
+```bash
+cd /mnt/storage/projects/ashare-review-workbench
+# 只读环境检查 / 只读计划（不复制、不停服、不发请求）
+scripts/astock/daily_update_runner.sh --mode check
+scripts/astock/daily_update_runner.sh --mode dry-run
+
+# 手动核心维护 / 龙虎榜（按当前北京时间窗口补缺失交易日；all 含 lhb，建议 17:05 后）
+scripts/astock/daily_update_runner.sh --mode core
+scripts/astock/daily_update_runner.sh --mode lhb
+scripts/astock/daily_update_runner.sh --mode all
+
+# 只更新 staging 不切换（验证/排查，不碰服务）
+scripts/astock/daily_update_runner.sh --mode core --no-swap
+# 强制重取目标日（手动显式使用；timer 不传）
+scripts/astock/daily_update_runner.sh --mode core --force
+# 失败时保留 staging 副本排查（默认清理；swap 失败路径同样生效）
+scripts/astock/daily_update_runner.sh --mode core --keep-staging
+```
+
+- 以 `admin` 身份执行（例如 `sudo -u admin -H bash -c 'cd /mnt/storage/projects/ashare-review-workbench && scripts/astock/daily_update_runner.sh --mode check'`），不要用 root 直接跑生产路径。
+- 结构化事件写入 stdout/journal 与 `.local/state/daily-update/logs/<runid>.log`；每次运行摘要写入 `.local/state/daily-update/runs/<runid>/{plan.json,plan.stderr,update.json,update.stderr,status.json}` 与 `last-status.json`（目录 0700、文件 0600；`update.json` 可能含缺口/表名/日期，不含 token/key，只留本机 `.local`）。
+- 退出码：`0` 成功/无需变更/`lhb_not_ready`/`no_swap`/`skipped_locked`/`skipped_maintenance_lock`/只读模式；`2` 参数或环境前置条件（root/属主/权限不安全、token/key 0600 校验失败、磁盘不足等）；`3` 更新失败或校验失败；`1` 致命错误/切换或回滚失败。具体看 `status`/`last-status.json` 与日志 `status=`（`swapped`、`noop`、`lhb_not_ready`、`lhb_waiting`、`skipped_maintenance_lock`、`skipped_locked`、`update_failed`、`update_validation_failed`、`update_timeout`、`disk_insufficient`、`rolled_back`、`rollback_failed` 等）以及 `service_left_stopped=1` 字段。
+
+### 9.6 备份保留、回滚与恢复
+
+- 备份文件名：`/mnt/storage/data/astock/astock.db.bak-<YYYYMMDD-HHMMSS>`（0600，`admin:admin`）；同名冲突追加 `-<runid>`，**不覆盖已有文件**。默认保留最新 `BACKUP_KEEP_COUNT=7` 份（按文件名时间戳排序，最新必留；`BACKUP_KEEP_DAYS>0` 时额外按 mtime 清理更旧备份）。手工/legacy 命名的 `.bak-YYYYMMDD` 不会被 runner 自动删除。
+- 切换失败自动回滚：runner 把被替换的新库留为 `astock.db.rolledback-<runid>`（下一次运行超过 `STAGING_MAX_AGE_HOURS` 后清理），生产库由备份原子恢复。切换锁被占用但生产库未变时，先等待/重试锁释放再尝试重启服务；停服超时/健康失败/锁仍被占等情况下若服务最终未确认 active，不记 `rollback_complete=1`，状态带 `service_left_stopped=1` 并输出「恢复指引」。手工恢复原则同 §6：
+  1. `systemctl stop ashare-review-workbench.service`（必要时 `sudo -n systemctl`）并确认不是 active；
+  2. 检查维护锁：`maintenance_lock.py status --db ... --lock-file ...`，确认无其他维护进程后用 token（可用环境变量 `ASTOCK_MAINTENANCE_LOCK_TOKEN`）或 `--force` 释放；锁仍被占用时不要启动服务；
+  3. 把损坏/新库移走（0600），把最近的 `astock.db.bak-*` rename 回 `astock.db`（属主 `admin:admin`、目录 0700、文件 0600）；
+  4. `systemctl start ashare-review-workbench.service`，按 §4 检查 `/health`、`/health/ready`，确认无遗留 `.wal`。
+- 生产库在 staging 更新期间被外部修改/替换（复制前/复制后/切换前指纹不一致）：runner 中止更新或切换，不替换生产库，清理本次 staging，并输出指引。
+- 手工回退到之前某次成功切换的版本：先停两个 timer，再按 §5/§6 停服务、加锁、备份当前库、恢复目标 `.bak-*`、启动检查；不要直接覆盖运行中的库。
+
+### 9.7 可调环境变量（默认值即生产安全值）
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `DAILY_UPDATE_DB_PATH` | `${ASTOCK_HISTORY_DB:-/mnt/storage/data/astock/astock.db}` | 生产 DuckDB 路径（须与主服务 `ASTOCK_HISTORY_DB` 一致） |
+| `DAILY_UPDATE_SERVICE` | `ashare-review-workbench.service` | 停/启的服务名 |
+| `SYSTEMCTL_BIN` | 自动：root 用 `systemctl`；非 root 且 `sudo -n` 可用时用 `sudo -n systemctl`；否则 `systemctl` | 可指向自定义包装脚本 |
+| `NODE_BIN` / `PYTHON_BIN` | `node` / 仓库 `.venv/bin/python`（不存在时 `python3`） | 解释器 |
+| `DAILY_UPDATE_CLI` / `DAILY_UPDATE_JSON_HELPER` | `scripts/astock/daily_update.ts` / `scripts/astock/daily_update_runner_json.mjs` | 测试可替换 |
+| `VRA_STATE_DIR` | `$REPO/.local/state` | 与主服务一致；下方目录默认在其下 |
+| `DAILY_UPDATE_STATE_DIR` / `DAILY_UPDATE_LOG_DIR` | `$VRA_STATE_DIR/daily-update` / `<state>/logs` | run/日志/锁/摘要目录（0700/0600） |
+| `VRA_DATA_ROOT` | `$REPO/.local` | `api.token`、`tdx-api-key.json` 默认根 |
+| `HEALTH_TOKEN_FILE` / `VRA_API_TOKEN` | `$VRA_DATA_ROOT/api.token` / 未设置 | 健康检查 Bearer token 来源；不打印；文件须 0600 |
+| `TDX_KEY_FILE` | `$VRA_DATA_ROOT/tdx-api-key.json` | 环境变量 `TDX_API_KEY`/`TDX_MCP_API_KEY` 未设时读取 `apiKey`；不打印；文件须 0600 |
+| `HEALTH_URL` / `READY_URL`（或 `DAILY_UPDATE_HEALTH_URL`/`DAILY_UPDATE_READY_URL`） | `http://127.0.0.1:8770/health` / `/health/ready` | 健康检查端点 |
+| `HEALTH_TIMEOUT_SEC` / `HEALTH_INTERVAL_SEC` / `HEALTH_REQUEST_TIMEOUT_SEC` | `90` / `2`（≥1）/ `5`（≥1） | 启动后轮询健康检查；接受 ready/degraded |
+| `SERVICE_STOP_TIMEOUT_SEC` / `SERVICE_START_TIMEOUT_SEC` | `45` / `30` | systemd 状态等待 |
+| `BACKFILL_WINDOW_DAYS` | `7` | 自然日窗口（1..60），透传 `--max-window-days`；已有完成水位/非交易日幂等跳过 |
+| `BACKUP_KEEP_COUNT` / `BACKUP_KEEP_DAYS` | `7` / `0`（关闭） | runner 备份保留份数/额外保留天数（至少保留最新 1 份） |
+| `DISK_GROWTH_PERCENT` / `DISK_MARGIN_MB` / `WORK_MIN_FREE_MB` | `20` / `512` / `512` | 复制前磁盘余量检查（DB 目录与 state/work 目录） |
+| `UPDATE_TIMEOUT_SEC` / `PLAN_TIMEOUT_SEC` | `10800`（3h） / `120` | 更新/计划子进程超时（0 关闭）；超时不切换 |
+| `RUNNER_LOCK_WAIT_SEC` | `0`（lhb 单元为 900） | runner flock 等待秒数；等不到则 `skipped_locked` 退出 0 并写状态 |
+| `ROLLBACK_LOCK_WAIT_SEC` / `ROLLBACK_LOCK_POLL_SEC` | `15` / `1`（≥1） | 加锁失败且 DB 未变时等待对方释放锁的秒数/轮询间隔 |
+| `STAGING_MAX_AGE_HOURS` | `24` | 清理过期 `.staging-*`/`.rolledback-*`（含伴生 `.wal`/`.maintenance.lock`） |
+| `RUN_KEEP_DAYS` / `LOG_KEEP_DAYS` | `14` / `30` | 清理旧 run 目录/日志 |
+| `SWAP_LOCK_TTL_MIN` | `30`（≥1） | 切换阶段生产维护锁 TTL |
+| `ASTOCK_HISTORY_LOCK_FILE` | 未设置 | 设置时 swap 阶段使用该生产维护锁路径（staging CLI 仍清除）；日志记录 override |
+| `CURL_BIN` / `DF_BIN` / `CP_BIN` | `curl` / `df` / `cp` | 依赖注入（测试/自定义环境） |
+| `RUNNER_NOW` | 未设置 | 仅测试/复现：ISO 8601 带时区时间，覆盖“北京今天/窗口”与 CLI `--now`（支持 `Z` 等非 +08 写法） |
+| `DAILY_UPDATE_KEEP_FAILED_STAGING` / `DAILY_UPDATE_KEEP_WORK` | `0` | 失败保留 staging / 保留 work 目录（排查用） |
+| `RUNNER_ALLOW_ROOT` / `RUNNER_ALLOW_OWNER_MISMATCH` / `RUNNER_ALLOW_INSECURE_PERMS` | `0` | 仅测试/特殊运维，**生产不要设置**（root 默认被拒绝） |
+
+### 9.8 测试与本地验证
+
+离线测试不触碰真实 `/mnt/storage/data/astock/astock.db`、真实 `systemctl` 或生产 service：
+
+```bash
+.venv/bin/python -m pytest scripts/astock/tests/test_daily_update_runner.py -q
+bash -n scripts/astock/daily_update_runner.sh
+shellcheck -S warning scripts/astock/daily_update_runner.sh
+node --check scripts/astock/daily_update_runner_json.mjs
+systemd-analyze verify deploy/ashare-review-workbench-daily-update.service deploy/ashare-review-workbench-daily-update.timer \
+  deploy/ashare-review-workbench-daily-lhb.service deploy/ashare-review-workbench-daily-lhb.timer
+systemd-analyze calendar 'Mon..Fri *-*-* 16:05:00 Asia/Shanghai' \
+  'Mon..Fri *-*-* 17:20:00 Asia/Shanghai' 'Mon..Fri *-*-* 18:35:00 Asia/Shanghai'
+```
+
+测试覆盖：成功才停服切换且备份/权限/保留份数正确；CLI 非 0/partial/validation failed/缺失或非法 validation 状态/摘要损坏不切换且不碰服务；健康检查 `ready` 与 `degraded` 成功、`not_ready`/503 与健康超时触发回滚；回滚健康仍失败输出恢复指引；加锁失败（锁持续占用时 `service_left_stopped=1`＋指引；等待期间释放则恢复服务）与停服超时（不误报 `rollback_complete=1`＋指引）；生产库指纹在复制期间/切换前变化中止且不替换；`--no-swap`/`--force`/`--mode all`/`--keep-staging`（含 swap 失败路径）；`lhb` not_ready 退出 0；工作日节假日＋本地日历过期时 lhb noop 0（含 calendar-only 变更在非交易日跳过）；dry-run/check 只读；非交易日/已完成 noop 提前跳过；磁盘不足；runner flock 等待与 `skipped_locked` 状态写入；更新超时；marker refresh（含日历补水位与 dry-run planned）与 migration 计入 changed；derived dry-run 与实际重算条件一致；`BACKUP_KEEP_DAYS`；staging copy 失败/大小不一致/复制期间生产库变化；`RUNNER_NOW` 非 +08 时区与 15:05 边界；stale staging 及伴生文件清理；root 拒绝/token/key 0600/非法超时配置；`maintenance_lock.py` 环境变量 token 释放；失败路径/健康检查/回滚路径密钥不泄漏且 staging CLI 不带 `ASTOCK_HISTORY_LOCK_FILE`；root 拒绝发生在创建状态目录/runner.lock 之前；`--keep-staging` 覆盖 summary 不可解析与 token 失败；停服超时后 rollback 成功不重复输出恢复指引；非交易日窗口内 lhb 有真实历史写入时仍正常切换。
+
+### 9.9 上线前风险/未完成项
+
+- 本机 systemd timer 尚未安装/启用（需仓库主人在维护窗口执行 §9.4）。
+- 首次真实运行会迁移 7 张新表并写入首个交易日数据，耗时取决于 baostock/通达信/东财网络；建议先 `--mode dry-run` 并在维护窗口观察 `update.stderr`/`update.json`。
+- `daily` 阶段全市场抓取可能持续数十分钟；16:05 核心任务与 17:20/18:35 龙虎榜共用 runner flock：lhb 会等最多 900s；若核心拖过 18:35，当天龙虎榜由后续交易日 lhb 窗口补抓或手动触发（core 不补 lhb）。
+- 生产 `admin` 依赖 `sudo -n systemctl` 停启主服务（当前主机已核实 `NOPASSWD: ALL`）；以后若收紧 sudo 权限，需配置 polkit 或 `SYSTEMCTL_BIN` 包装，否则 stop 失败会保持生产库/服务原样并记录错误。
+- `~/.config/ashare-review-workbench/fund_codes.txt` 当前不存在，`fund` 阶段会跳过并记录缺口；需要基金数据时按 §9.2 配置（不要提交到仓库）。
+- 生产库/目录权限或属主、token/key 0600 若被改动，runner 会按 §9.2 拒绝执行；先修正权限再运行。

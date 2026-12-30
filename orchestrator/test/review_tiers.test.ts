@@ -12,7 +12,7 @@ import { detectPython } from "../src/init.ts";
 import { ServiceError, type ServiceContext } from "../src/service.ts";
 import { listViews } from "../src/views.ts";
 import { snapshotKey } from "../src/snapshot.ts";
-import { TIERS, TIERS_SOURCE, buildTiers, parsePool, parseReasons, reviewTiers, sealTime, tierOf, type ZtStock } from "../src/finance/review_tiers.ts";
+import { TIERS, TIERS_SOURCE_LIVE, buildTiers, parsePool, parseReasons, reviewTiers, sealTime, tierOf, type ZtStock } from "../src/finance/review_tiers.ts";
 import { TIERS as UI_TIERS } from "../../desktop/src/verticals/finance/lib/reviewTiers.ts";
 import { cleanupDataRoot, resetStorage, seedSnapshot } from "./helpers/storage.ts";
 
@@ -193,7 +193,10 @@ test("涨停分档:当天和前两个交易日的池、同花顺标签;收盘后
     });
     const NOW = "2026-01-08T08:00:00Z";
     const r = await run(ctx, { date: D }, NOW);
-    assert.deepEqual([r.date, r.prev_dates, r.total, r.gaps, r.cached, r.source], [D, ["2026-01-07", "2026-01-06"], 14, [], false, TIERS_SOURCE]);
+    assert.deepEqual([r.date, r.prev_dates, r.total, r.gaps, r.cached, r.source], [D, ["2026-01-07", "2026-01-06"], 14, [], false, TIERS_SOURCE_LIVE]);
+    assert.equal(r.provisional, true);
+    assert.ok(r.notes?.some((n) => n.includes("实时东财口径") && n.includes("未排除 ST") && n.includes("未定稿")), JSON.stringify(r.notes));
+    assert.ok(r.source.includes("未排除 ST") && r.source.includes("未定稿"), "实时来源标明未排除 ST / 未定稿");
     assert.deepEqual(r.groups.map((g) => [g.industry, g.tier, g.today, g.prev]), [
       ["半导体", "mainline", 4, [2, 3]],
       ["光伏设备", "today", 3, [0, 2]],

@@ -15,6 +15,8 @@
 import { localClock } from "../../notify.ts";
 import { fetchEndpoint, type ServiceContext } from "../../service.ts";
 import { readHistoryDaily, readHistoryPools, type HistoryDailyResult } from "../history_derived.ts";
+import { isDuckDbHistoryEnabled } from "../history_duckdb.ts";
+import { loadHistoryPolicy, type HistoryPolicy, type HistoryTableName } from "../history_policy.ts";
 import { readRawDoc } from "../candidates.ts";
 import { UNCLASSIFIED, parsePool, type ZtStock } from "../review_tiers.ts";
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
@@ -145,36 +147,53 @@ interface HistoryPoolChoice {
 }
 
 /** 历史派生包里的当日涨停池 / 炸板池(只读);未收录时给缺口说明提示,由调用方决定是否回落原路径 */
-async function poolFromHistory(ctx: ServiceContext, endpoint: "em_zt_pool" | "em_zb_pool", day: string): Promise<HistoryPoolChoice> {
-  const h = await readHistoryPools(ctx.dataRoot, day);
-  const uncoveredHint = !h.available && h.reason === "该日无历史涨停池记录" ? HISTORY_UNCOVERED_HINT : "";
-  if (!h.available || !h.zt) {
+async function poolFromHistory(ctx: ServiceContext, endpoint: "em_zt_pool" | "em_zb_pool", day: string, now: Date): Promise<HistoryPoolChoice> {
+  const h = await readHistoryPools(ctx.dataRoot, day, { referenceNow: now });
+  const covered = h.covered === true;
+  const uncoveredHint = !covered && !h.available && h.reason === "该日无历史涨停池记录" ? HISTORY_UNCOVERED_HINT : "";
+  if (!covered) {
     return { covered: false, stocks: null, note: h.note || "", detail: "", uncoveredHint };
   }
   if (endpoint === "em_zt_pool") {
-    return { covered: true, stocks: h.zt, note: HISTORY_BASE_NOTE, detail: "", uncoveredHint: "" };
+    if (h.zt) return { covered: true, stocks: h.zt, note: HISTORY_BASE_NOTE, detail: "", uncoveredHint: "" };
+    // 覆盖内空池(定稿):返回空数组(已知无涨停),不回落实时
+    return { covered: true, stocks: [], note: joinNote(HISTORY_BASE_NOTE, h.note || "涨停池为空(定稿)"), detail: "", uncoveredHint: "" };
   }
   if (h.zb) {
     const detail = h.zb_source === "tdx_zb_daily" ? h.note : "";
     return { covered: true, stocks: h.zb, note: joinNote(HISTORY_BASE_NOTE, detail), detail, uncoveredHint: "" };
   }
-  // 历史库明确覆盖该日但没有炸板池记录:按现有「空池=没取到」规则处理,不伪装成空池
+  if (h.zb_covered === true) {
+    // 覆盖内空炸板池(定稿):已知没有炸板,返回空数组
+    return { covered: true, stocks: [], note: joinNote(HISTORY_BASE_NOTE, h.note || "炸板池为空(定稿)"), detail: "", uncoveredHint: "" };
+  }
+  // 历史库明确覆盖该日但炸板池未覆盖:沿用「空池=没取到」显式说明,不伪装成空池
   const detail = h.note || "炸板池为空或未收录";
   return { covered: true, stocks: null, note: joinNote(HISTORY_BASE_NOTE, detail), detail, uncoveredHint: "" };
 }
 
-async function poolOf(ctx: ServiceContext, endpoint: "em_zt_pool" | "em_zb_pool", day: string, oldest: string, signal: AbortSignal): Promise<{ stocks: ZtStock[] | null; note: string; archive?: boolean }> {
-  const historical = day < oldest;
+async function poolOf(ctx: ServiceContext, endpoint: "em_zt_pool" | "em_zb_pool", day: string, oldest: string, signal: AbortSignal, policy: HistoryPolicy | null, tables: HistoryTableName[], now: Date): Promise<{ stocks: ZtStock[] | null; note: string; archive?: boolean }> {
+  const dec = policy ? policy.decision(day, tables) : null;
+  // 已定稿且覆盖:读 DB 定稿(覆盖内空池给空数组,不回落实时);fresh/refresh 不再切回实时。
+  if (dec?.settled) {
+    const h = await poolFromHistory(ctx, endpoint, day, now);
+    if (h.covered) return { stocks: h.stocks, note: h.note, archive: true };
+    return { stocks: null, note: h.note || "本地历史库该日无池数据", archive: true };
+  }
+  const historical = policy ? false : day < oldest;
   let uncoveredHint = "";
+  if (policy && day < policy.today && (dec?.reason === "uncovered" || dec?.reason === "not_trading_day")) {
+    uncoveredHint = HISTORY_UNCOVERED_HINT;
+  }
   if (historical) {
-    const h = await poolFromHistory(ctx, endpoint, day);
+    const h = await poolFromHistory(ctx, endpoint, day, now);
     if (h.covered) return { stocks: h.stocks, note: h.note, archive: true };
     uncoveredHint = h.uncoveredHint;
   }
   const withHint = (note: string) => joinNote(note, uncoveredHint);
   const fallback = async (): Promise<{ stocks: ZtStock[]; note: string; archive: true } | null> => {
-    if (historical) return null;
-    const h = await poolFromHistory(ctx, endpoint, day);
+    if (historical || policy) return null;
+    const h = await poolFromHistory(ctx, endpoint, day, now);
     if (!h.covered || !h.stocks) return null;
     return { stocks: h.stocks, note: joinNote(HISTORY_FALLBACK_NOTE, h.detail), archive: true };
   };
@@ -240,18 +259,28 @@ function emotionFromHistory(h: HistoryDailyResult, fallback: boolean): { score: 
   return { score, money_effect: v.money_effect ?? null, note, archive: true };
 }
 
-async function emotionOf(ctx: ServiceContext, day: string, oldest: string, signal: AbortSignal): Promise<{ score: number | null; money_effect: number | null; note: string; archive?: boolean }> {
-  const historical = day < oldest;
+async function emotionOf(ctx: ServiceContext, day: string, oldest: string, signal: AbortSignal, policy: HistoryPolicy | null, tables: HistoryTableName[], now: Date): Promise<{ score: number | null; money_effect: number | null; note: string; archive?: boolean }> {
+  const dec = policy ? policy.decision(day, tables) : null;
+  // 已定稿且覆盖:读 DB 定稿(含今天收盘后且 DB 已写入);refresh 不再切回实时。
+  if (dec?.settled) {
+    const h = await readHistoryDaily(ctx.dataRoot, day, { referenceNow: now });
+    if (h.available && h.envelope) return emotionFromHistory(h, false);
+    return { score: null, money_effect: null, note: joinNote(HISTORY_BASE_NOTE, h.reason ?? "本地历史库该日无读数"), archive: true };
+  }
+  const historical = policy ? false : day < oldest;
   let uncoveredHint = "";
+  if (policy && day < policy.today && (dec?.reason === "uncovered" || dec?.reason === "not_trading_day")) {
+    uncoveredHint = HISTORY_UNCOVERED_HINT;
+  }
   if (historical) {
-    const h = await readHistoryDaily(ctx.dataRoot, day);
+    const h = await readHistoryDaily(ctx.dataRoot, day, { referenceNow: now });
     if (h.available && h.envelope) return emotionFromHistory(h, false);
     uncoveredHint = historyDailyUncovered(h);
   }
   const withHint = (note: string) => joinNote(note, uncoveredHint);
   const fallback = async (): Promise<{ score: number | null; money_effect: number | null; note: string; archive: true } | null> => {
-    if (historical) return null;
-    const h = await readHistoryDaily(ctx.dataRoot, day);
+    if (historical || policy) return null;
+    const h = await readHistoryDaily(ctx.dataRoot, day, { referenceNow: now });
     if (!h.available || !h.envelope) return null;
     return emotionFromHistory(h, true);
   };
@@ -296,12 +325,18 @@ export async function journalEnvironment(ctx: ServiceContext, _query: Record<str
   const recent = rows.slice(0, ENV_LIMIT);
   const oldest = retentionFloor(now);
   const today = localClock(now, SCHEDULE_TZ).day;
-  const dates = [...new Set(recent.map((r) => r.date))].filter((x) => x <= today && settledDay(x, now)).sort();
+  const envTables: HistoryTableName[] = ["daily", "zt_pool", "zb_pool"];
+  const policy = isDuckDbHistoryEnabled()
+    ? await loadHistoryPolicy(envTables, now, { ...(signal ? { signal } : {}), referenceNow: now })
+    : null;
+  const dates = [...new Set(recent.map((r) => r.date))]
+    .filter((x) => x <= today && (Boolean(policy?.decision(x, envTables).settled) || settledDay(x, now)))
+    .sort();
   const fetched = await pool(dates, CONCURRENCY, async (day) => {
-    const emo = await emotionOf(ctx, day, oldest, signal);
-    const zt = await poolOf(ctx, "em_zt_pool", day, oldest, signal);
+    const emo = await emotionOf(ctx, day, oldest, signal, policy, envTables, now);
+    const zt = await poolOf(ctx, "em_zt_pool", day, oldest, signal, policy, envTables, now);
     // 涨停池没取到,板位整天都是「没取到」,炸板池不必再取(少一次东财请求)
-    const zb = zt.stocks ? await poolOf(ctx, "em_zb_pool", day, oldest, signal) : { stocks: null, note: "", archive: false };
+    const zb = zt.stocks ? await poolOf(ctx, "em_zb_pool", day, oldest, signal, policy, envTables, now) : { stocks: null, note: "", archive: false };
     return { day, env: { score: emo.score, money_effect: emo.money_effect, emotion_note: emo.note, zt: zt.stocks, zb: zb.stocks, pool_note: zt.note } satisfies DayEnv, zbNote: zb.note, archive: Boolean(emo.archive || zt.archive || zb.archive) };
   });
   const days = new Map(fetched.map((f) => [f.day, f.env] as const));
@@ -312,7 +347,7 @@ export async function journalEnvironment(ctx: ServiceContext, _query: Record<str
   if (c.regime_cuts.low === null) gaps.push(`取到情绪读数的交易日只有 ${c.scored_days} 天,不足 ${MIN_REGIME_DAYS} 天,不分强中弱`);
   gaps.push(...gapLines(fetched.filter((f) => !f.env.zt).map((f) => ({ day: f.day, note: f.env.pool_note })), "涨停池"));
   gaps.push(...gapLines(fetched.filter((f) => f.env.zt && !f.env.zb).map((f) => ({ day: f.day, note: f.zbNote })), "炸板池"));
-  const baseSource = "东财涨停池 / 炸板池(em_zt_pool / em_zb_pool)+ 每日情绪读数(cn_shortline_daily);东财只留约一个月,更早的日子只读本机缓存";
+  const baseSource = "涨停池 / 炸板池(历史定稿日为本地历史库通达信口径,实时为东财 em_zt_pool / em_zb_pool)+ 每日情绪读数(cn_shortline_daily);实时东财池只留约一个月,更早的日子只读本机缓存";
   const usedHistory = fetched.some((f) => f.archive);
   return {
     available: true as const,

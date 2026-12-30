@@ -34,9 +34,13 @@ export interface BuildPrecomputedOptions {
   /** 仅重建该日期范围(YYYY-MM-DD,含边界);省略时按历史库池表覆盖与交易日历全量重建 */
   start?: string;
   end?: string;
-  /** 只计算不写表(用于预览/校验) */
+  /** 仅计算不写表(用于预览/校验) */
   dryRun?: boolean;
   log?: (message: string) => void;
+  /** 表级完成水位(零行日期合法空集);由维护脚本从 dataset_catalog/build_info 读取后传入 */
+  declaredMax?: { zt_pool?: string | null; zb_pool?: string | null };
+  /** 若现有 app_daily_readings 目标日已是 status=ok，则新计算结果为 partial 时保留旧 ok 行（含 app_settled_pool） */
+  preserveExistingOk?: boolean;
 }
 
 export interface BuildPrecomputedResult {
@@ -45,6 +49,8 @@ export interface BuildPrecomputedResult {
   settled_rows: number;
   range_start: string | null;
   range_end: string | null;
+  /** preserveExistingOk 下因新结果为 partial 而未覆盖的旧 ok 日期 */
+  preserved_ok_dates?: string[];
 }
 
 const ZT_COLUMNS =
@@ -278,18 +284,28 @@ export async function buildShortlinePrecomputed(
   const ztMax = normalizeHistoryDate(textOrNull(ztRangeRow?.ma));
   const zbMin = normalizeHistoryDate(textOrNull(zbRangeRow?.mi));
   const zbMax = normalizeHistoryDate(textOrNull(zbRangeRow?.ma));
+  const maxIso = (a: string | null, b: string | null): string | null => {
+    if (!a) return b;
+    if (!b) return a;
+    return a >= b ? a : b;
+  };
+  const ztDeclared = normalizeHistoryDate(textOrNull(options.declaredMax?.zt_pool));
+  const zbDeclared = normalizeHistoryDate(textOrNull(options.declaredMax?.zb_pool));
+  const ztEffMax = maxIso(ztMax, ztDeclared);
+  const zbEffMax = maxIso(zbMax, zbDeclared);
 
   const covMin = [ztMin, zbMin].filter((x): x is string => x !== null).sort().at(-1) ?? null;
-  const covMax = [ztMax, zbMax].filter((x): x is string => x !== null).sort()[0] ?? null;
+  const covMax = [ztEffMax, zbEffMax].filter((x): x is string => x !== null).sort()[0] ?? null;
+  // 显式 start/end 只按区间裁剪，不再被池表实际 MAX 截断(零行日按 completion watermark 判定覆盖)
   let targetDates = calDates.filter((d) => {
-    if (startIso) if (d < startIso) return false;
-    else if (covMin && d < covMin) return false;
-    if (endIso) if (d > endIso) return false;
-    else if (covMax && d > covMax) return false;
+    if (startIso && d < startIso) return false;
+    if (endIso && d > endIso) return false;
+    if (!startIso && covMin && d < covMin) return false;
+    if (!endIso && covMax && d > covMax) return false;
     return true;
   });
   if (!targetDates.length) {
-    return { dates: 0, daily_rows: 0, settled_rows: 0, range_start: null, range_end: null };
+    return { dates: 0, daily_rows: 0, settled_rows: 0, range_start: null, range_end: null, preserved_ok_dates: [] };
   }
   const firstIdx = calDates.indexOf(targetDates[0]!);
   const loadStart = firstIdx > 0 ? calDates[firstIdx - 1]! : targetDates[0]!;
@@ -349,8 +365,8 @@ export async function buildShortlinePrecomputed(
   for (const d of targetDates) {
     const idx = calDates.indexOf(d);
     const prevDate = idx > 0 ? calDates[idx - 1]! : null;
-    const ztCovered = Boolean(ztMin && ztMax && d >= ztMin && d <= ztMax);
-    const zbCovered = Boolean(zbMin && zbMax && d >= zbMin && d <= zbMax);
+    const ztCovered = Boolean(ztMin && ztEffMax && d >= ztMin && d <= ztEffMax);
+    const zbCovered = Boolean(zbMin && zbEffMax && d >= zbMin && d <= zbEffMax);
     const ztSnap = snapOf(d);
     const ztFiltered = ztCovered
       ? filterPoolRows("zt_pool", ztByDate.get(d) ?? [], ztSnap)
@@ -361,7 +377,7 @@ export async function buildShortlinePrecomputed(
 
     let prevZt: { covered: boolean; minDate: string | null; rows: DuckPoolRow[] } | null = null;
     if (prevDate) {
-      const prevCovered = Boolean(ztMin && ztMax && prevDate >= ztMin && prevDate <= ztMax);
+      const prevCovered = Boolean(ztMin && ztEffMax && prevDate >= ztMin && prevDate <= ztEffMax);
       const prevRows = prevCovered
         ? filterPoolRows("zt_pool", ztByDate.get(prevDate) ?? [], snapOf(prevDate)).rows
         : [];
@@ -432,28 +448,57 @@ export async function buildShortlinePrecomputed(
     }
   }
 
+  let preservedOkDates: string[] = [];
+  if (options.preserveExistingOk && tables.has("app_daily_readings")) {
+    try {
+      const lo0 = targetDates[0]!;
+      const hi0 = targetDates[targetDates.length - 1]!;
+      const okRows = await conn.query(
+        `SELECT DISTINCT CAST(date AS VARCHAR) AS d FROM app_daily_readings WHERE CAST(date AS VARCHAR) BETWEEN ${sqlLit(lo0)} AND ${sqlLit(hi0)} AND status = 'ok'`,
+      );
+      const existingOk = new Set(
+        okRows.map((r) => normalizeDuckDate(r.d)).filter((x): x is string => Boolean(x)),
+      );
+      const kept: string[] = [];
+      for (const row of dailyOut) {
+        const d = String(row.date);
+        if (existingOk.has(d) && String(row.status) !== "ok") kept.push(d);
+      }
+      preservedOkDates = [...new Set(kept)].sort();
+    } catch {
+      preservedOkDates = [];
+    }
+  }
+  const preservedSet = new Set(preservedOkDates);
+  const dailyOutWrite = preservedSet.size ? dailyOut.filter((r) => !preservedSet.has(String(r.date))) : dailyOut;
+  const settledOutWrite = preservedSet.size ? settledOut.filter((r) => !preservedSet.has(String(r.date))) : settledOut;
+
   if (options.dryRun) {
-    log(`[dry-run] 将写入 app_daily_readings ${dailyOut.length} 行、app_settled_pool ${settledOut.length} 行(不落盘)`);
+    log(`[dry-run] 将写入 app_daily_readings ${dailyOutWrite.length} 行、app_settled_pool ${settledOutWrite.length} 行(不落盘)`);
     return {
       dates: targetDates.length,
-      daily_rows: dailyOut.length,
-      settled_rows: settledOut.length,
+      daily_rows: dailyOutWrite.length,
+      settled_rows: settledOutWrite.length,
       range_start: targetDates[0] ?? null,
       range_end: targetDates[targetDates.length - 1] ?? null,
+      preserved_ok_dates: preservedOkDates,
     };
   }
-  log(`写入 app_daily_readings ${dailyOut.length} 行、app_settled_pool ${settledOut.length} 行…`);
+  log(`写入 app_daily_readings ${dailyOutWrite.length} 行、app_settled_pool ${settledOutWrite.length} 行…`);
   await conn.run(DDL_DAILY);
   await conn.run(DDL_SETTLED);
   const lo = targetDates[0]!;
   const hi = targetDates[targetDates.length - 1]!;
+  const preservedClause = preservedOkDates.length
+    ? ` AND CAST(date AS VARCHAR) NOT IN (${preservedOkDates.map((d) => sqlLit(d)).join(",")})`
+    : "";
   await conn.run("BEGIN TRANSACTION");
   try {
-    await conn.run(`DELETE FROM app_daily_readings WHERE CAST(date AS VARCHAR) BETWEEN ${sqlLit(lo)} AND ${sqlLit(hi)}`);
-    await conn.run(`DELETE FROM app_settled_pool WHERE CAST(date AS VARCHAR) BETWEEN ${sqlLit(lo)} AND ${sqlLit(hi)}`);
+    await conn.run(`DELETE FROM app_daily_readings WHERE CAST(date AS VARCHAR) BETWEEN ${sqlLit(lo)} AND ${sqlLit(hi)}${preservedClause}`);
+    await conn.run(`DELETE FROM app_settled_pool WHERE CAST(date AS VARCHAR) BETWEEN ${sqlLit(lo)} AND ${sqlLit(hi)}${preservedClause}`);
     const BATCH = 200;
-    for (let i = 0; i < dailyOut.length; i += BATCH) {
-      const rows = dailyOut.slice(i, i + BATCH).map((r) =>
+    for (let i = 0; i < dailyOutWrite.length; i += BATCH) {
+      const rows = dailyOutWrite.slice(i, i + BATCH).map((r) =>
         `(${sqlDate(r.date as string)}, ${sqlDate(r.prev_date as string | null)}, ${sqlLit(r.limit_up as number | null)}, ` +
         `${sqlLit(r.highest_board as number | null)}, ${sqlLit(r.broken_rate as number | null)}, ` +
         `${sqlLit(r.money_effect_median as number | null)}, ${sqlLit(r.loss_deep5_count as number | null)}, ` +
@@ -469,8 +514,8 @@ export async function buildShortlinePrecomputed(
         `source_date, computed_at, status, note) VALUES ${rows.join(",")}`,
       );
     }
-    for (let i = 0; i < settledOut.length; i += BATCH) {
-      const rows = settledOut.slice(i, i + BATCH).map((r) =>
+    for (let i = 0; i < settledOutWrite.length; i += BATCH) {
+      const rows = settledOutWrite.slice(i, i + BATCH).map((r) =>
         `(${sqlDate(r.date as string)}, ${sqlDate(r.prev_date as string | null)}, ${sqlLit(r.code as string)}, ` +
         `${sqlLit(r.name as string)}, ${sqlLit(r.ret as number | null)}, ${sqlLit(r.prev_boards as number)}, ` +
         `${sqlLit(r.seal_time as string)}, ${sqlLit(r.sector as string)}, ${sqlLit(r.limit_up as boolean | null)})`,
@@ -487,9 +532,10 @@ export async function buildShortlinePrecomputed(
   }
   return {
     dates: targetDates.length,
-    daily_rows: dailyOut.length,
-    settled_rows: settledOut.length,
+    daily_rows: dailyOutWrite.length,
+    settled_rows: settledOutWrite.length,
     range_start: lo,
     range_end: hi,
+    preserved_ok_dates: preservedOkDates,
   };
 }

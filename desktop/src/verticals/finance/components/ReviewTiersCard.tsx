@@ -34,10 +34,16 @@ export function ReviewTiersCard({ data, loading, error, bizDay, onRefresh }: {
     {loading && !data && bizDay && <p role="status" className="py-3 text-sm text-muted-foreground">正在取 {bizDay} 和前两个交易日的涨停池…</p>}
 
     {data && <>
-      <p className="mb-3 text-[11px] text-muted-foreground">
+      <p className="mb-1 text-[11px] text-muted-foreground">
         {data.date} · 涨停 {data.total ?? "—"} 只 · 对比 {data.prev_dates.map((d) => d ?? "没找到").join("、")}
         {data.fetched_at && <> · 取于 {shortTime(data.fetched_at)}(北京时间){data.cached ? ",用的是缓存" : ""}</>}
       </p>
+      <p className="mb-2 text-[11px] text-muted-foreground">
+        来源:{data.source}{data.provisional ? "（实时口径，未定稿）" : ""}
+      </p>
+      {(data.notes?.length ?? 0) > 0 && <ul className="mb-3 space-y-0.5 text-[11px] text-warning">
+        {data.notes!.map((n) => <li key={n}>{n}</li>)}
+      </ul>}
 
       {data.groups.length > 0 && <div className="mb-3 flex flex-wrap gap-2">
         {data.tiers.map((t) => <span key={t.id} title={t.rule} className={cn("rounded-full border px-2.5 py-0.5 text-xs", t.industries ? TIER_TONE[t.id] : "border-border/50 text-muted-foreground/70")}>

@@ -283,7 +283,7 @@ def daily_readings(date: str) -> dict:
             out["reasons"]["settled_partial"] = f"昨日涨停股有 {cov['expected_sample'] - len(vals)} 只缺当天涨跌幅,样本 {len(vals)}/{cov['expected_sample']}"
     else:
         out.update(money_effect=None, deep_loss=None, sample=None)
-        out["reasons"]["settled"] = "昨日涨停股的当日表现(东财昨日涨停池)没取到"
+        out["reasons"]["settled"] = f"昨日涨停股的当日表现({S.pool_source_label()}昨日涨停池)没取到"
 
     pr = promotion_rates(date)
     first = pr["tiers"]["1进2"] if pr.get("available") else None
@@ -314,7 +314,7 @@ def build_settled(date: Optional[str] = None) -> dict:
     base = {"date": d, "prev_date": S.prev_trade_date(d), "settled": S.is_settled(d)}
     rows = S.settled_pool(d)
     if not rows:
-        return {**base, "available": False, "reason": "东财昨日涨停池没取到(或当天为空)", "rows": []}
+        return {**base, "available": False, "reason": f"{S.pool_source_label()}昨日涨停池没取到(或当天为空)", "rows": []}
     out = [{"code": r["code"], "name": r.get("name") or "", "ret": r["ret"], "prev_boards": r.get("prev_boards") or 1,
             "seal_time": r.get("seal_time") or "", "sector": r.get("sector") or "", "limit_up": S.is_limit_up_row(r, d)}
            for r in rows]

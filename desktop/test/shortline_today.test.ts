@@ -147,7 +147,7 @@ test("连板天梯:反包标「N天M板」;前一天池子没取到时不写晋�
     const { BoardLadderPanel } = await r.load("/src/verticals/finance/shortline/BoardLadderPanel.tsx");
     const html = r.html(BoardLadderPanel, { r: someNoReason });
     assert.match(textOf(html), /;1 只沪深涨停股没有原因/);
-    assert.match(html, /涨停原因:同花顺不收录北交所/);
+    assert.match(html, /涨停原因:北交所不在题材归因范围/);
     assert.doesNotMatch(html, /涨停原因:没取到/);
   });
 });
@@ -164,7 +164,7 @@ test("给 AI 的文字：读数照抄、缺口明说（还在取 / 没取到不�
     assert.match(all, /首板 57 家/);
 
     // 连板天梯:每层名单 + 晋级(和晋级率同口径)+ 没接上的去向
-    assert.match(all, /连板天梯\(东财连板数分层/);
+    assert.match(all, /连板天梯\(连板数分层,历史为本地通达信口径、实时为东财/);
     assert.match(all, /9板 1 只\(8进9 1\/1 · 100%\):新华传媒\(拟收购财联社、重大资产重组\)/);
     assert.match(all, /4板 1 只\(3进4 1\/4 · 25%\):.*没接上 3 只\(炸板 1 · 没涨停 2\):上海洗霸没涨停\+9\.57%/);
     assert.match(all, /3板 0 只\(2进3 0\/3 · 0%\):无/);

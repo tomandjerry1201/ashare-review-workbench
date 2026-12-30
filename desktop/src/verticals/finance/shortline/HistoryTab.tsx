@@ -206,7 +206,7 @@ export function HistoryTab({ day, refreshNonce, onBusy }: ViewTabProps) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <WindowPicker value={days} options={HISTORY_WINDOWS} onChange={setDays} label="情绪历史看多少个交易日" />
       </div>
-      <ViewSlot st={st} label="情绪历史" slow="第一次取要逐日拉东财数据,可能要几十秒">{(d) => <HistoryView r={d} />}</ViewSlot>
+      <ViewSlot st={st} label="情绪历史" slow="第一次取要逐日取历史数据,可能要几十秒">{(d) => <HistoryView r={d} />}</ViewSlot>
     </div>
   );
 }

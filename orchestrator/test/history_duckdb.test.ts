@@ -567,10 +567,15 @@ test("history_endpoints DuckDB:历史 LHB 与三池端点;今日/非交易日/�
     assert.equal(await historyEndpointResult("/nonexistent", "em_daily_dragon_tiger", { trade_date: "2026-12-30" }, NOW_AFTER), null);
     assert.equal(await historyEndpointResult("/nonexistent", "em_daily_dragon_tiger", { trade_date: "2025-01-01" }, NOW_AFTER), null);
     assert.equal(await historyEndpointResult("/nonexistent", "em_daily_dragon_tiger", { trade_date: "2026-12-26" }, NOW_AFTER), null);
-    // 北京时间当天边界:UTC 12-25 15:59 仍是北京 12-25 23:59(今天);16:30 已是北京 12-26 00:30(25 变成过去)
+    // 北京时间当天边界:北京时间 14:59 还没到定稿时点(走实时/null);15:06 后且 DB 已写入今天 → 读 DB;
+    // UTC 16:30 已是北京次日 00:30(25 变成过去)
     assert.equal(
-      await historyEndpointResult("/nonexistent", "em_daily_dragon_tiger", { trade_date: "2026-12-25" }, new Date("2026-12-25T15:59:00Z")),
+      await historyEndpointResult("/nonexistent", "em_daily_dragon_tiger", { trade_date: "2026-12-25" }, new Date("2026-12-25T06:59:00Z")),
       null,
+    );
+    assert.ok(
+      await historyEndpointResult("/nonexistent", "em_daily_dragon_tiger", { trade_date: "2026-12-25" }, new Date("2026-12-25T15:59:00Z")),
+      "今天收盘后且 DB 已有目标日数据 → 读 DB",
     );
     assert.ok(
       await historyEndpointResult("/nonexistent", "em_daily_dragon_tiger", { trade_date: "2026-12-25" }, new Date("2026-12-25T16:30:00Z")),
@@ -1223,7 +1228,7 @@ print(json.dumps(env, ensure_ascii=False))
   };
 }
 
-test("fetchEndpoint 历史分流 gate:date/trade_date 命中 DuckDB;fresh/今日/非交易日/未覆盖仍走实时", async () => {
+test("fetchEndpoint 历史分流 gate:date/trade_date 命中 DuckDB;fresh 仍读 DB;今日/非交易日/未覆盖走实时", async () => {
   const fx = await fullFixture();
   const live = fakeFetchRepo();
   try {
@@ -1248,16 +1253,20 @@ test("fetchEndpoint 历史分流 gate:date/trade_date 命中 DuckDB;fresh/今日
 
     const liveMarker = (r: FetchResult) => (r.envelope as { extra?: Record<string, unknown> }).extra?.live_fake === true;
 
-    // fresh 保持原取数路径
+    // fresh 只绕过快照缓存重新读取来源:已定稿日期仍读 DuckDB 主口径,不触发实时取数
     const fresh = await fetchEndpoint(live.ctx, {
       endpoint: "em_zt_pool", args: { date: "20261228" }, consistency: { mode: "fresh" },
     });
-    assert.ok(liveMarker(fresh), "fresh 不应被历史库拦截");
+    const freshExtra = (fresh.envelope as { extra?: Record<string, unknown> }).extra ?? {};
+    assert.equal(freshExtra.raw_binding, "duckdb", "fresh 不应切回实时口径");
+    assert.equal(freshExtra.archive_derived, true);
+    assert.deepEqual(live.calls(), [], "fresh 读 DB 不得启动实时取数子进程");
 
-    // 今日(北京时间当天):不命中历史库
+    // 今日(北京时间当天,且历史库未覆盖今天):不命中历史库
     const todayCompact = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10).replaceAll("-", "");
     const today = await fetchEndpoint(live.ctx, { endpoint: "em_zt_pool", args: { date: todayCompact } });
     assert.ok(liveMarker(today), "今日日期应走实时");
+    assert.equal((today.envelope as { extra?: Record<string, unknown> }).extra?.provisional, true, "实时回退标 provisional");
 
     // 非交易日(不在 trading_calendar)
     const weekend = await fetchEndpoint(live.ctx, { endpoint: "em_zt_pool", args: { date: "20261226" } });
@@ -1267,7 +1276,7 @@ test("fetchEndpoint 历史分流 gate:date/trade_date 命中 DuckDB;fresh/今日
     const uncovered = await fetchEndpoint(live.ctx, { endpoint: "em_zt_pool", args: { date: "20250101" } });
     assert.ok(liveMarker(uncovered), "未覆盖日期应走实时");
 
-    assert.deepEqual(live.calls().map((c) => c.ep), ["em_zt_pool", "em_zt_pool", "em_zt_pool", "em_zt_pool"]);
+    assert.deepEqual(live.calls().map((c) => c.ep), ["em_zt_pool", "em_zt_pool", "em_zt_pool"]);
   } finally {
     live.cleanup();
     await fx.cleanup();
@@ -1386,8 +1395,9 @@ test("pageQuery review:历史业务日下带 date 的池块经 fetchEndpoint 命
     }
     assert.ok(eps.includes("em_market_breadth"), "不带业务日的实时块照常取数");
     assert.ok(eps.includes("em_board_fund_flow"), "不带业务日的实时块照常取数");
+    // 2026-12-28 无 LHB 行且该夹具没有表级完成标记 → 未覆盖,回落实时取数(不伪造空集)
     const dragon = calls.find((c) => c.ep === "em_daily_dragon_tiger");
-    assert.ok(dragon, "2026-12-28 无 LHB 历史记录,应回退实时取数");
+    assert.ok(dragon, "无表级完成标记时 2026-12-28 无 LHB 应回落实时取数");
     assert.deepEqual(dragon!.args, { trade_date: "2026-12-28" }, "上下文 date 按 injectAs 改名为 trade_date");
   } finally {
     live.cleanup();

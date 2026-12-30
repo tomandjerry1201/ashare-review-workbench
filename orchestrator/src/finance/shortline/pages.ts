@@ -21,7 +21,7 @@ export const SHORTLINE_PAGE_QUERIES: Record<string, PageQueryDef> = {
     blocks: [
       {
         id: "emotion", title: "情绪四项",
-        note: "赚钱效应 / 晋级率 / 连板溢价 / 梯队断层;按这一天和前一个交易日的东财涨停池逐只算",
+        note: "赚钱效应 / 晋级率 / 连板溢价 / 梯队断层;按这一天和前一个交易日的涨停池(历史为本地通达信口径,实时为东财)逐只算",
         endpoint: "cn_shortline_emotion",
         injectContext: true, injectAs: { date: "date" },
         userArgs: DATE_ONLY,
@@ -32,29 +32,29 @@ export const SHORTLINE_PAGE_QUERIES: Record<string, PageQueryDef> = {
     title: "情绪复盘 · 盘面事实",
     intent: "这一天发生了什么:昨日强势股的反馈、亏钱效应、封板质量、关键事件、分涨跌幅制度",
     blocks: [
-      { id: "facts", title: "盘面事实", note: "封板质量 / 亏钱效应 / 昨日强势股反馈 / 行业结构 / 关键事件 / 分制度生态", endpoint: "cn_shortline_facts", userArgs: DATE_ONLY },
+      { id: "facts", title: "盘面事实", note: "封板质量 / 亏钱效应 / 昨日强势股反馈 / 行业结构 / 关键事件 / 分制度生态(历史为本地通达信口径,实时为东财)", endpoint: "cn_shortline_facts", userArgs: DATE_ONLY },
     ],
   },
   shortline_themes: {
     title: "情绪复盘 · 题材与首板",
     intent: "钱在哪些题材:按涨停原因归组的题材树,和当天的首板名单",
     blocks: [
-      { id: "themes", title: "题材事件树", note: "涨停原因来自同花顺涨停揭秘或问财:源站编辑归因,不是公司确认", endpoint: "cn_shortline_themes", userArgs: DATE_ONLY },
-      { id: "firstboard", title: "首板名单", note: "连板数 = 1 的涨停股,按首封时间排;反包单独标出", endpoint: "cn_shortline_firstboard", userArgs: DATE_ONLY },
+      { id: "themes", title: "题材事件树", note: "涨停原因:历史日取本地历史库 zt_pool.涨停原因,实时取同花顺涨停揭秘或问财;源站编辑归因,不是公司确认", endpoint: "cn_shortline_themes", userArgs: DATE_ONLY },
+      { id: "firstboard", title: "首板名单", note: "连板数 = 1 的涨停股(历史为本地通达信口径,实时为东财),按首封时间排;反包单独标出", endpoint: "cn_shortline_firstboard", userArgs: DATE_ONLY },
     ],
   },
   shortline_cycle: {
     title: "情绪复盘 · 情绪周期",
     intent: "这一轮情绪从哪天起来、走到第几天(启发式,不是精确的周期划分)",
     blocks: [
-      { id: "cycle", title: "情绪周期", note: "近 10 个交易日的涨停数 / 最高连板 / 炸板率合成的相对分", endpoint: "cn_shortline_cycle", userArgs: DATE_ONLY },
+      { id: "cycle", title: "情绪周期", note: "近 10 个交易日的涨停数 / 最高连板 / 炸板率合成的相对分(历史为本地通达信口径,实时为东财)", endpoint: "cn_shortline_cycle", userArgs: DATE_ONLY },
     ],
   },
   shortline_ladder: {
     title: "情绪复盘 · 连板天梯",
     intent: "这一天每个连板高度有谁、昨天同一高度的有几只接上了、没接上的今天怎么样",
     blocks: [
-      { id: "ladder", title: "连板天梯", note: "按东财连板数分层;晋级 = 昨天 N 板的今天还在涨停池,没接上的写明跌停 / 炸板 / 没涨停", endpoint: "cn_shortline_board_ladder", userArgs: DATE_ONLY },
+      { id: "ladder", title: "连板天梯", note: "按连板数分层(历史为本地通达信口径,实时为东财);晋级 = 昨天 N 板的今天还在涨停池,没接上的写明跌停 / 炸板 / 没涨停", endpoint: "cn_shortline_board_ladder", userArgs: DATE_ONLY },
     ],
   },
   shortline_rotation: {
@@ -62,7 +62,7 @@ export const SHORTLINE_PAGE_QUERIES: Record<string, PageQueryDef> = {
     intent: "近几天涨停题材怎么轮动:哪些连续在前排、哪些新出现、哪些回流、哪些退下去了",
     blocks: [
       // 只开放日期:窗口固定 5 个交易日,和「近 5 天」分页一致
-      { id: "rotation", title: "题材轮动", note: "题材 = 同花顺涨停揭秘的涨停原因拆出的标签;某天没取到按缺数处理,不当 0", endpoint: "cn_shortline_theme_rotation", userArgs: DATE_ONLY },
+      { id: "rotation", title: "题材轮动", note: "题材 = 涨停原因拆出的标签(历史日取本地历史库 zt_pool.涨停原因,实时取同花顺涨停揭秘/问财);某天没取到按缺数处理,不当 0", endpoint: "cn_shortline_theme_rotation", userArgs: DATE_ONLY },
     ],
   },
 };

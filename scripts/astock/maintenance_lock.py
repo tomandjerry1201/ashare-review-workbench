@@ -26,6 +26,7 @@ CLI:
   maintenance_lock.py status  [--db PATH] [--lock-file PATH]
   maintenance_lock.py acquire [--db PATH] [--purpose TEXT] [--ttl-minutes N] [--token TOKEN]
   maintenance_lock.py release [--db PATH] [--token TOKEN] [--force]
+    (release 的 token 也可从环境变量 ASTOCK_MAINTENANCE_LOCK_TOKEN 读取，避免出现在进程参数中)
 Exit codes: status 0=active 1=free; acquire 0=acquired 2=held; release 0=released 2=error.
 """
 from __future__ import annotations
@@ -44,6 +45,7 @@ from typing import Any, Iterator, Optional
 
 ENV_DB = "ASTOCK_HISTORY_DB"
 ENV_LOCK = "ASTOCK_HISTORY_LOCK_FILE"
+ENV_TOKEN = "ASTOCK_MAINTENANCE_LOCK_TOKEN"
 DEFAULT_DB = Path("/mnt/storage/data/astock/astock.db")
 DEFAULT_TTL_MINUTES = 240
 STALE_UNPARSEABLE_MS = 2 * 60 * 60 * 1000
@@ -281,8 +283,9 @@ def _cmd_release(args: argparse.Namespace) -> int:
     info = status.get("info")
     if not isinstance(info, dict):
         info = {}
-    if not args.force and (not args.token or info.get("token") != args.token):
-        print(json.dumps({"ok": False, "error": "token 不匹配；请传 --token 或 --force"}, ensure_ascii=False))
+    token = args.token if args.token is not None else os.environ.get(ENV_TOKEN)
+    if not args.force and (not token or info.get("token") != token):
+        print(json.dumps({"ok": False, "error": "token 不匹配；请传 --token / 设置 ASTOCK_MAINTENANCE_LOCK_TOKEN 或 --force"}, ensure_ascii=False))
         return 2
     try:
         path.unlink()

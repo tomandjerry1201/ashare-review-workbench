@@ -38,9 +38,18 @@ import {
   inspectHistoryDuckDbFile,
   isDuckDbHistoryEnabled,
   sanitizeHistoryError,
-  type DuckQueryOptions,
   type HistoryDbErrorCode,
 } from "./history_duckdb.ts";
+import {
+  coverageReferenceDay,
+  loadEffectiveTableCoverage,
+  type CoverageTable,
+  type HistoryReadOptions,
+} from "./history_coverage.ts";
+
+function refKey(base: string, opts: HistoryReadOptions): string {
+  return `${base}|${coverageReferenceDay(opts)}`;
+}
 
 function errorCodeOf(e: unknown, fallback: HistoryDbErrorCode = "unavailable"): HistoryDbErrorCode {
   return e instanceof HistoryDbError ? e.code : fallback;
@@ -142,7 +151,7 @@ const fmtPct = (v: number | null): string => (v === null ? "—" : `${v >= 0 ? "
 export async function readHistoryDaily(
   dataRoot: string,
   date: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<HistoryDailyResult> {
   const iso = normalizeHistoryDate(date);
   const base: HistoryDailyResult = {
@@ -155,12 +164,13 @@ export async function readHistoryDaily(
   if (!iso) return { ...base, reason: "日期要写成 YYYY-MM-DD 或 YYYYMMDD" };
   if (isDuckDbHistoryEnabled()) {
     const useMemo = !opts.signal?.aborted;
+    const mkey = refKey(iso, opts);
     if (useMemo) {
-      const hit = memoLookup(dailyResultCache, iso);
+      const hit = memoLookup(dailyResultCache, mkey);
       if (hit) return cloneValue(hit);
     }
     const res = await readHistoryDailyDuck(iso, base, opts);
-    if (useMemo && (res.available || !res.error_code)) memoStore(dailyResultCache, iso, cloneValue(res));
+    if (useMemo && (res.available || !res.error_code)) memoStore(dailyResultCache, mkey, cloneValue(res));
     return res;
   }
   const opened = openHistoryDerivedDb(dataRoot);
@@ -308,6 +318,8 @@ export interface HistoryPoolDoc {
   source: typeof HISTORY_ARCHIVE_SOURCE;
   zb_source?: "zb_daily" | "tdx_zb_daily" | null;
   note: string;
+  /** 目标日在池表覆盖范围内(覆盖内空池 data 可能是 {pool:[]},区别于未覆盖/缺表) */
+  covered?: boolean;
   reason?: string;
   error_code?: HistoryDbErrorCode;
 }
@@ -320,12 +332,18 @@ export interface HistoryPoolsResult {
   note: string;
   source: typeof HISTORY_ARCHIVE_SOURCE;
   zb_source: "zb_daily" | "tdx_zb_daily" | null;
+  /** 涨停池表是否覆盖目标日(覆盖内空池为 true;未覆盖/缺表为 false) */
+  covered?: boolean;
+  /** 炸板池表是否覆盖目标日 */
+  zb_covered?: boolean;
   reason?: string;
   error_code?: HistoryDbErrorCode;
 }
 
 interface RawPoolLoad {
   available: boolean;
+  covered: boolean;
+  zbCovered: boolean;
   ztItems: HistoryPoolDocItem[] | null;
   zbItems: HistoryPoolDocItem[] | null;
   zbSource: "zb_daily" | "tdx_zb_daily" | null;
@@ -376,8 +394,15 @@ let poolRawCache: { gen: string; map: Map<string, { exists: boolean; covered: bo
   gen: "",
   map: new Map(),
 };
-let poolRangeCache: { gen: string; map: Map<string, { minDate: string | null; maxDate: string | null }> } = { gen: "", map: new Map() };
 let industryCache: { gen: string; map: Map<string, Map<string, string>> } = { gen: "", map: new Map() };
+interface IndustryCoverage {
+  /** stock_industry 表是否存在且可查 */
+  available: boolean;
+  /** 该日是否有满足 valid_from/valid_to 的有效覆盖行 */
+  covered: boolean;
+  rows: number;
+}
+let industryCoverageCache: { gen: string; map: Map<string, IndustryCoverage> } = { gen: "", map: new Map() };
 
 // 按日期/代码的轻量行情快照缓存(避免每次读全市场 5000 行)
 interface CodeSnapEntry {
@@ -474,8 +499,8 @@ function memoStore<T>(cache: { gen: string; map: Map<string, T> }, key: string, 
 export function clearHistoryDerivedCaches(): void {
   dailySnapCache = { gen: "", map: new Map() };
   poolRawCache = { gen: "", map: new Map() };
-  poolRangeCache = { gen: "", map: new Map() };
   industryCache = { gen: "", map: new Map() };
+  industryCoverageCache = { gen: "", map: new Map() };
   codeSnapCache = { gen: "", map: new Map() };
   calendarState = { gen: "", loaded: false, info: null };
   preDailyCache = { gen: "", map: new Map() };
@@ -509,7 +534,7 @@ function cacheStore<T>(cache: { gen: string; map: Map<string, T> }, key: string,
   cache.map.set(key, value);
 }
 
-export async function loadDailySnapshot(iso: string, opts: DuckQueryOptions = {}): Promise<DailySnapshot> {
+export async function loadDailySnapshot(iso: string, opts: HistoryReadOptions = {}): Promise<DailySnapshot> {
   if (opts.signal?.aborted) throw new HistoryDbError("aborted", "历史数据库查询已取消");
   const cached = cacheLookup(dailySnapCache, iso);
   if (cached) return cached;
@@ -536,7 +561,7 @@ export async function loadDailySnapshot(iso: string, opts: DuckQueryOptions = {}
 
 // ---------------------------------------------------------------- 交易日历 / 轻量行情快照
 /** 交易日历 + build_info.built_at 一次性加载并按代次缓存。缺失/为空返回 null。 */
-async function loadCalendarInfo(opts: DuckQueryOptions = {}): Promise<CalendarInfo | null> {
+async function loadCalendarInfo(opts: HistoryReadOptions = {}): Promise<CalendarInfo | null> {
   const gen0 = cacheGen();
   if (calendarState.gen !== gen0) calendarState = { gen: gen0, loaded: false, info: null };
   if (calendarState.loaded) return calendarState.info;
@@ -602,7 +627,7 @@ function snapshotOfCodes(entry: CodeSnapEntry): DailySnapshot {
 }
 
 /** 按日期 + 指定代码读取 daily 的 close/adj_factor/is_st(不拉全市场);同日期增量缓存。 */
-async function loadCodeSnapshot(iso: string, codes: string[], opts: DuckQueryOptions = {}): Promise<DailySnapshot> {
+async function loadCodeSnapshot(iso: string, codes: string[], opts: HistoryReadOptions = {}): Promise<DailySnapshot> {
   const uniq = [...new Set(codes.map((c) => asCode6(c)).filter(Boolean))];
   const entry = ensureCodeSnap(iso);
   const missing = uniq.filter((c) => !entry.loaded.has(c));
@@ -657,7 +682,7 @@ export function poolRowIsSt(
 export async function loadIndustryMap(
   codes: string[],
   dateIso: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const uniq = [...new Set(codes.filter(Boolean))];
@@ -689,6 +714,42 @@ export async function loadIndustryMap(
   }
   cacheStore(industryCache, cacheKey, out);
   return new Map(out);
+}
+
+/**
+ * 探测 stock_industry 对某日是否有有效期覆盖行(valid_from <= date 且 valid_to IS NULL 或 >= date)。
+ * 只读;表不存在/结构异常按 available:false 处理;取消/超时错误按现有 DuckDB 查询层语义上抛。
+ * 用于区分「该日确实没有行业归属行」与「池子为空/没有涨停股」,避免静默把所有股票归为未分类。
+ */
+export async function loadIndustryCoverage(
+  dateIso: string,
+  opts: HistoryReadOptions = {},
+): Promise<IndustryCoverage> {
+  const iso = normalizeHistoryDate(dateIso) ?? dateIso;
+  const cached = cacheLookup(industryCoverageCache, iso);
+  if (cached) return { ...cached };
+  const empty: IndustryCoverage = { available: false, covered: false, rows: 0 };
+  if (!(await duckHasTable("stock_industry", opts))) {
+    cacheStore(industryCoverageCache, iso, empty);
+    return { ...empty };
+  }
+  try {
+    const row = await duckQueryOne(
+      `SELECT COUNT(*) AS n
+         FROM stock_industry
+        WHERE CAST(valid_from AS VARCHAR) <= ?
+          AND (valid_to IS NULL OR CAST(valid_to AS VARCHAR) >= ?)`,
+      [iso, iso],
+      opts,
+    );
+    const rows = finiteNumber(row?.n) ?? 0;
+    const res: IndustryCoverage = { available: true, covered: rows > 0, rows };
+    cacheStore(industryCoverageCache, iso, res);
+    return { ...res };
+  } catch (e) {
+    if (e instanceof HistoryDbError && (e.code === "aborted" || e.code === "timeout")) throw e;
+    return { ...empty };
+  }
 }
 
 export interface DuckPoolRow {
@@ -725,22 +786,11 @@ export type DuckPoolTable = "zt_pool" | "zb_pool" | "dt_pool" | "yzt_pool";
 /** 池表覆盖日期范围(MIN/MAX(date));按代次缓存,避免每个请求重复 MIN/MAX 查询。 */
 export async function loadDuckPoolCoverage(
   table: DuckPoolTable,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<{ minDate: string | null; maxDate: string | null }> {
-  const cached = cacheLookup(poolRangeCache, table);
-  if (cached) return cached;
-  if (!(await duckHasTable(table, opts))) {
-    const empty = { minDate: null, maxDate: null };
-    cacheStore(poolRangeCache, table, empty);
-    return empty;
-  }
-  const range = await duckQueryOne(`SELECT MIN(date) AS mi, MAX(date) AS ma FROM ${table}`, [], opts);
-  const value = {
-    minDate: normalizeHistoryDate(textOrNull(range?.mi)),
-    maxDate: normalizeHistoryDate(textOrNull(range?.ma)),
-  };
-  cacheStore(poolRangeCache, table, value);
-  return value;
+  // 有效覆盖上限由共享水位统一给出(实际行 MAX + 表级元数据/历史高水位),不再缓存旧 MIN/MAX。
+  const cov = await loadEffectiveTableCoverage(table as CoverageTable, opts);
+  return { minDate: cov.minDate, maxDate: cov.effectiveMax };
 }
 
 /** 把池表原始行映射成统一行形状(单位 / 字段名与旧 SQLite / 东财口径一致)。 */
@@ -836,15 +886,28 @@ interface RawPoolEntry {
 }
 
 /** 只加载池子原始行(不做 ST 过滤),按 (table, date, generation) 缓存。 */
-async function ensurePoolRaw(table: DuckPoolTable, iso: string, opts: DuckQueryOptions = {}): Promise<RawPoolEntry> {
+async function ensurePoolRaw(table: DuckPoolTable, iso: string, opts: HistoryReadOptions = {}): Promise<RawPoolEntry> {
   if (!(await duckHasTable(table, opts))) {
     return { exists: false, covered: false, minDate: null, maxDate: null, allRows: [] };
   }
-  const cacheKey = `${table}|${iso}`;
-  const hit = cacheLookup(poolRawCache, cacheKey);
-  if (hit) return hit;
   const { minDate, maxDate } = await loadDuckPoolCoverage(table, opts);
   const covered = Boolean(minDate && maxDate && iso >= minDate && iso <= maxDate);
+  const cacheKey = `${table}|${iso}`;
+  const hit = cacheLookup(poolRawCache, cacheKey);
+  if (hit) {
+    if (hit.covered === covered) {
+      if (!covered || (hit.minDate === minDate && hit.maxDate === maxDate)) return hit;
+      const adjusted: RawPoolEntry = { ...hit, minDate, maxDate };
+      cacheStore(poolRawCache, cacheKey, adjusted);
+      return adjusted;
+    }
+    if (!covered) {
+      const uncovered: RawPoolEntry = { exists: true, covered: false, minDate, maxDate, allRows: [] };
+      cacheStore(poolRawCache, cacheKey, uncovered);
+      return uncovered;
+    }
+    // 之前未覆盖、现在覆盖:继续向下查询原始行(覆盖仅因元数据/高水位变化而扩展)。
+  }
   let entry: RawPoolEntry;
   if (!covered) {
     entry = { exists: true, covered: false, minDate, maxDate, allRows: [] };
@@ -895,7 +958,7 @@ export async function loadDuckPool(
   table: DuckPoolTable,
   iso: string,
   snap: DailySnapshot,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<DuckPoolData> {
   const raw = await ensurePoolRaw(table, iso, opts);
   return filterRawPool(table, raw, snap);
@@ -905,7 +968,7 @@ export async function loadDuckPool(
 export async function loadHistoryPoolForDate(
   table: DuckPoolTable,
   iso: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<DuckPoolData> {
   const raw = await ensurePoolRaw(table, iso, opts);
   if (!raw.exists || !raw.covered) return filterRawPool(table, raw, { available: false, stMap: new Map(), prices: new Map() });
@@ -917,8 +980,8 @@ function duckErrText(prefix: string, e: unknown): string {
   return `${prefix}: ${sanitizeHistoryError(e, historyDuckDbPath())}`;
 }
 
-async function loadRawPoolDocDuck(dateIso: string, opts: DuckQueryOptions = {}): Promise<RawPoolLoad> {
-  const base: RawPoolLoad = { available: false, ztItems: null, zbItems: null, zbSource: null, note: "" };
+async function loadRawPoolDocDuck(dateIso: string, opts: HistoryReadOptions = {}): Promise<RawPoolLoad> {
+  const base: RawPoolLoad = { available: false, covered: false, zbCovered: false, ztItems: null, zbItems: null, zbSource: null, note: "" };
   const dbPath = historyDuckDbPath();
   const inspected = inspectHistoryDuckDbFile(dbPath);
   if (!inspected.ok) {
@@ -939,24 +1002,31 @@ async function loadRawPoolDocDuck(dateIso: string, opts: DuckQueryOptions = {}):
       const note = `历史涨停池未收录 ${dateIso}(非交易日或历史库三池覆盖 ${rawZt.minDate ?? "?"}~${rawZt.maxDate ?? "?"})`;
       return { ...base, note, reason: "该日无历史涨停池记录" };
     }
-    if (!rawZt.allRows.length) {
-      return {
-        ...base,
-        note: `历史涨停池未收录 ${dateIso}(当日无涨停记录)`,
-        reason: "该日无历史涨停池记录",
-      };
-    }
     const rawZb = await ensurePoolRaw("zb_pool", dateIso, opts);
+    const zbCovered = Boolean(rawZb.exists && rawZb.covered);
+    if (!rawZt.allRows.length) {
+      // 非交易日(在表覆盖日期范围内但不在交易日历)仍按未收录;交易日零行才是覆盖内合法空集。
+      let tradingDay = true;
+      if (await duckHasTable("trading_calendar", opts)) {
+        const cal = await duckQuery(
+          "SELECT 1 AS ok FROM trading_calendar WHERE trade_date = CAST(? AS DATE) LIMIT 1",
+          [dateIso],
+          opts,
+        );
+        tradingDay = cal.length > 0;
+      }
+      if (!tradingDay) {
+        const note = `历史涨停池未收录 ${dateIso}(非交易日)`;
+        return { ...base, covered: false, zbCovered, note, reason: "该日无历史涨停池记录" };
+      }
+    }
+    // 即使涨停池为空也继续加载炸板池(P2-2:零涨停日炸板池有行不能丢)。
     const poolCodes = [
       ...rawZt.allRows.map((r) => r.code),
-      ...(rawZb.exists && rawZb.covered ? rawZb.allRows.map((r) => r.code) : []),
+      ...(zbCovered ? rawZb.allRows.map((r) => r.code) : []),
     ];
     const snap = await loadCodeSnapshot(dateIso, poolCodes, opts);
     const zt = filterRawPool("zt_pool", rawZt, snap);
-    if (!zt.rows.length) {
-      const note = `历史涨停池 ${dateIso} 均为 ST(默认已排除 ${zt.excludedSt} 只)`;
-      return { ...base, note, reason: "该日涨停池均为 ST(默认已排除)" };
-    }
     const zb = filterRawPool("zb_pool", rawZb, snap);
     const industry = await loadIndustryMap(
       [...zt.rows.map((r) => r.code), ...zb.rows.map((r) => r.code)],
@@ -974,6 +1044,13 @@ async function loadRawPoolDocDuck(dateIso: string, opts: DuckQueryOptions = {}):
     const ztItems = zt.rows.map(mapItem);
     const notes: string[] = [];
     if (zt.excludedSt > 0) notes.push(`已按默认口径排除 ST 涨停 ${zt.excludedSt} 只`);
+    if (!ztItems.length) {
+      notes.push(
+        rawZt.allRows.length === 0
+          ? `历史涨停池 ${dateIso} 无涨停记录(覆盖内空集)`
+          : `历史涨停池 ${dateIso} 无可用记录(均为 ST 默认已排除)`,
+      );
+    }
     let zbItems: HistoryPoolDocItem[] | null = null;
     let zbSource: "zb_daily" | "tdx_zb_daily" | null = null;
     if (zb.exists && zb.covered && zb.rows.length > 0) {
@@ -984,9 +1061,11 @@ async function loadRawPoolDocDuck(dateIso: string, opts: DuckQueryOptions = {}):
     if (zb.exists && zb.covered && zb.excludedSt > 0) {
       notes.push(`已按默认口径排除 ST 炸板 ${zb.excludedSt} 只`);
     }
-    if (!zbItems) notes.push("炸板池为空或未收录");
+    if (!zbItems) notes.push(zbCovered ? "炸板池为空或未收录" : "炸板池未覆盖");
     return {
       available: true,
+      covered: true,
+      zbCovered,
       ztItems,
       zbItems,
       zbSource,
@@ -1225,7 +1304,7 @@ export function computeDuckDayCore(input: DuckDayInput): DuckDayComputed {
   };
 }
 
-export async function computeDuckDay(iso: string, opts: DuckQueryOptions = {}): Promise<DuckDayComputed> {
+export async function computeDuckDay(iso: string, opts: HistoryReadOptions = {}): Promise<DuckDayComputed> {
   const empty: DuckDayComputed = {
     available: false,
     prevDate: null,
@@ -1250,8 +1329,9 @@ export async function computeDuckDay(iso: string, opts: DuckQueryOptions = {}): 
   const inspected = inspectHistoryDuckDbFile(dbPath);
   if (!inspected.ok) return { ...empty, reason: `历史数据库不可用: ${inspected.reason}`, errorCode: "unavailable" };
   const useMemo = !opts.signal?.aborted;
+  const mkey = refKey(iso, opts);
   if (useMemo) {
-    const hit = memoLookup(computedDayCache, iso);
+    const hit = memoLookup(computedDayCache, mkey);
     if (hit) return hit;
   }
   try {
@@ -1308,7 +1388,7 @@ export async function computeDuckDay(iso: string, opts: DuckQueryOptions = {}): 
       prevSnapPrices: prevSnap.prices,
       industry,
     });
-    if (useMemo) memoStore(computedDayCache, iso, cloneValue(d));
+    if (useMemo) memoStore(computedDayCache, mkey, cloneValue(d));
     return d;
   } catch (e) {
     return {
@@ -1418,7 +1498,7 @@ const PRE_DAILY_COLUMNS =
   "source_date, computed_at, status, note";
 const PRE_SETTLED_COLUMNS = "date, prev_date, code, name, ret, prev_boards, seal_time, sector, limit_up";
 
-async function loadPrecomputedDailyRow(iso: string, opts: DuckQueryOptions = {}): Promise<PreDailyRow | null> {
+async function loadPrecomputedDailyRow(iso: string, opts: HistoryReadOptions = {}): Promise<PreDailyRow | null> {
   if (preDisabled(preDailyDisabled)) return null;
   const cache = ensurePreDailyCache();
   if (cache.map.has(iso)) return cache.map.get(iso) ?? null;
@@ -1448,7 +1528,7 @@ async function loadPrecomputedDailyRow(iso: string, opts: DuckQueryOptions = {})
   }
 }
 
-async function loadPrecomputedSettledRows(iso: string, opts: DuckQueryOptions = {}): Promise<PreSettledRow[]> {
+async function loadPrecomputedSettledRows(iso: string, opts: HistoryReadOptions = {}): Promise<PreSettledRow[]> {
   if (preDisabled(preSettledDisabled)) return [];
   const cache = ensurePreSettledCache();
   const hit = cache.map.get(iso);
@@ -1480,7 +1560,7 @@ async function loadPrecomputedSettledRows(iso: string, opts: DuckQueryOptions = 
 }
 
 /** 批量预热预计算表日期范围(不存在/失败静默跳过,后续读取自动回退现算)。 */
-async function preloadPrecomputedRanges(dates: string[], opts: DuckQueryOptions): Promise<void> {
+async function preloadPrecomputedRanges(dates: string[], opts: HistoryReadOptions): Promise<void> {
   const sorted = [...new Set(dates)].sort();
   if (!sorted.length) return;
   const lo = sorted[0]!;
@@ -1643,7 +1723,7 @@ function buildHistoryDailyFromComputed(iso: string, d: DuckDayComputed): History
 async function readHistoryDailyDuck(
   iso: string,
   base: HistoryDailyResult,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<HistoryDailyResult> {
   const pre = await loadPrecomputedDailyRow(iso, opts);
   if (pre) return buildHistoryDailyFromComputed(iso, preDailyToDay(iso, pre));
@@ -1655,7 +1735,7 @@ async function readHistoryDailyDuck(
 async function readHistorySettledDuck(
   iso: string,
   base: HistorySettledResult,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<HistorySettledResult> {
   const pre = await loadPrecomputedSettledRows(iso, opts);
   if (pre.length) {
@@ -1690,6 +1770,7 @@ async function readHistorySettledDuck(
       coverage_rate: expected > 0 ? roundTo(sample / expected, 3) : null,
       partial: sample < expected,
       rows,
+      covered: true,
       source: HISTORY_ARCHIVE_SOURCE,
       note: "来自 archive-derived(app_settled_pool,默认排除 ST);seal_time 为前日涨停池首次封板时间(HHMMSS),与东财昨日涨停池的最后封板时间口径不同;ret 由复权因子折算口径环比重算",
     };
@@ -1700,6 +1781,7 @@ async function readHistorySettledDuck(
     return {
       ...base,
       prev_date: d.prevDate,
+      covered: true,
       reason: `历史派生库无 ${iso} 的昨日涨停股表现(首日无前一日或未覆盖)`,
     };
   }
@@ -1730,6 +1812,7 @@ async function readHistorySettledDuck(
     coverage_rate: expected > 0 ? roundTo(sample / expected, 3) : null,
     partial: sample < expected,
     rows,
+    covered: true,
     source: HISTORY_ARCHIVE_SOURCE,
     note: "来自 archive-derived(DuckDB zt_pool + daily 现算 settled_pool,默认排除 ST);seal_time 为前日涨停池首次封板时间(HHMMSS),与东财昨日涨停池的最后封板时间口径不同;ret 由复权因子折算口径环比重算",
   };
@@ -1739,19 +1822,20 @@ async function readHistorySettledDuck(
 async function loadRawPoolDoc(
   dataRoot: string,
   dateIso: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<RawPoolLoad> {
   if (isDuckDbHistoryEnabled()) {
     const useMemo = !opts.signal?.aborted;
+    const mkey = refKey(dateIso, opts);
     if (useMemo) {
-      const hit = memoLookup(rawPoolDocCache, dateIso);
+      const hit = memoLookup(rawPoolDocCache, mkey);
       if (hit) return cloneValue(hit);
     }
     const res = await loadRawPoolDocDuck(dateIso, opts);
-    if (useMemo && (res.available || !res.errorCode)) memoStore(rawPoolDocCache, dateIso, cloneValue(res));
+    if (useMemo && (res.available || !res.errorCode)) memoStore(rawPoolDocCache, mkey, cloneValue(res));
     return res;
   }
-  const base: RawPoolLoad = { available: false, ztItems: null, zbItems: null, zbSource: null, note: "" };
+  const base: RawPoolLoad = { available: false, covered: false, zbCovered: false, ztItems: null, zbItems: null, zbSource: null, note: "" };
   const opened: HistoryOpenResult = openHistoryPackDb(dataRoot, "zt_data/zt_pool.db");
   if (!opened.ok) {
     return { ...base, note: `历史原始包不可用: ${opened.reason}`, reason: opened.reason };
@@ -1834,6 +1918,9 @@ async function loadRawPoolDoc(
     if (!zbItems) notes.push("炸板池为空或未收录");
     return {
       available: true,
+      covered: true,
+      // legacy 原始包没有精确覆盖元数据:只有实际(未排除 ST 的)炸板行存在时才认覆盖;null 不当定稿空池。
+      zbCovered: zbItems !== null,
       ztItems,
       zbItems,
       zbSource,
@@ -1856,7 +1943,7 @@ async function loadRawPoolDoc(
 export async function readHistoryPools(
   dataRoot: string,
   date: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<HistoryPoolsResult> {
   const iso = normalizeHistoryDate(date);
   if (!iso) {
@@ -1873,12 +1960,13 @@ export async function readHistoryPools(
   }
   if (isDuckDbHistoryEnabled()) {
     const useMemo = !opts.signal?.aborted;
+    const mkey = refKey(iso, opts);
     if (useMemo) {
-      const hit = memoLookup(poolsResultCache, iso);
+      const hit = memoLookup(poolsResultCache, mkey);
       if (hit) return cloneValue(hit);
     }
     const res = await readHistoryPoolsInner(dataRoot, iso, opts);
-    if (useMemo && (res.available || !res.error_code)) memoStore(poolsResultCache, iso, cloneValue(res));
+    if (useMemo && (res.available || res.covered || !res.error_code)) memoStore(poolsResultCache, mkey, cloneValue(res));
     return res;
   }
   return readHistoryPoolsInner(dataRoot, iso, opts);
@@ -1887,7 +1975,7 @@ export async function readHistoryPools(
 async function readHistoryPoolsInner(
   dataRoot: string,
   iso: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<HistoryPoolsResult> {
   const base: HistoryPoolsResult = {
     available: false,
@@ -1907,6 +1995,8 @@ async function readHistoryPoolsInner(
       zb: null,
       note: loaded.note,
       zb_source: loaded.zbSource,
+      covered: loaded.covered,
+      zb_covered: loaded.zbCovered,
       ...(loaded.reason ? { reason: loaded.reason } : {}),
       ...(loaded.errorCode ? { error_code: loaded.errorCode } : {}),
     };
@@ -1921,6 +2011,8 @@ async function readHistoryPoolsInner(
     note: loaded.note,
     source: HISTORY_ARCHIVE_SOURCE,
     zb_source: loaded.zbSource,
+    covered: loaded.covered,
+    zb_covered: loaded.zbCovered,
   };
 }
 
@@ -1933,7 +2025,7 @@ export async function readHistoryPoolDoc(
   dataRoot: string,
   endpoint: string,
   date: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<HistoryPoolDoc> {
   const iso = normalizeHistoryDate(date);
   const base: HistoryPoolDoc = {
@@ -1949,13 +2041,13 @@ export async function readHistoryPoolDoc(
   if (!iso) return { ...base, note: "日期要写成 YYYY-MM-DD 或 YYYYMMDD", reason: "bad_date" };
   if (isDuckDbHistoryEnabled()) {
     const useMemo = !opts.signal?.aborted;
-    const key = `${endpoint}|${iso}`;
+    const key = refKey(`${endpoint}|${iso}`, opts);
     if (useMemo) {
       const hit = memoLookup(poolDocResultCache, key);
       if (hit) return cloneValue(hit);
     }
     const res = await readHistoryPoolDocInner(dataRoot, iso, endpoint, opts);
-    if (useMemo && (res.data !== null || !res.error_code)) memoStore(poolDocResultCache, key, cloneValue(res));
+    if (useMemo && (res.data !== null || res.covered || !res.error_code)) memoStore(poolDocResultCache, key, cloneValue(res));
     return res;
   }
   return readHistoryPoolDocInner(dataRoot, iso, endpoint, opts);
@@ -1965,7 +2057,7 @@ async function readHistoryPoolDocInner(
   dataRoot: string,
   iso: string,
   endpoint: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<HistoryPoolDoc> {
   const base: HistoryPoolDoc = {
     data: null,
@@ -1979,6 +2071,7 @@ async function readHistoryPoolDocInner(
     if (!loaded.ztItems) {
       return {
         ...base,
+        covered: loaded.covered,
         note: loaded.note,
         ...(loaded.reason ? { reason: loaded.reason } : {}),
         ...(loaded.errorCode ? { error_code: loaded.errorCode } : {}),
@@ -1990,13 +2083,15 @@ async function readHistoryPoolDocInner(
       endpoint,
       source: HISTORY_ARCHIVE_SOURCE,
       zb_source: loaded.zbSource,
-      note: "",
+      covered: loaded.covered,
+      note: loaded.note,
     };
   }
   if (!loaded.zbItems) {
     return {
       ...base,
-      note: loaded.available ? "炸板池为空或未收录" : loaded.note,
+      covered: loaded.covered && loaded.zbCovered,
+      note: loaded.available ? (loaded.note || "炸板池为空或未收录") : loaded.note,
       reason: loaded.available ? "empty_zb_pool" : loaded.reason ?? "unavailable",
       ...(loaded.errorCode ? { error_code: loaded.errorCode } : {}),
     };
@@ -2007,6 +2102,7 @@ async function readHistoryPoolDocInner(
     endpoint,
     source: HISTORY_ARCHIVE_SOURCE,
     zb_source: loaded.zbSource,
+    covered: loaded.covered && loaded.zbCovered,
     note: loaded.zbSource === "tdx_zb_daily" ? TDX_ZB_NOTE : "",
   };
 }
@@ -2035,6 +2131,8 @@ export interface HistorySettledResult {
   partial: boolean;
   rows: HistorySettledRow[];
   source: typeof HISTORY_ARCHIVE_SOURCE;
+  /** 目标日在历史库交易日历/池表覆盖范围内(覆盖内无行 = 合法空集;未覆盖为 false) */
+  covered?: boolean;
   note: string;
   reason?: string;
   error_code?: HistoryDbErrorCode;
@@ -2062,7 +2160,7 @@ function isLimitUpRet(ret: number | null, code: string, name: string, day: strin
 export async function readHistorySettled(
   dataRoot: string,
   date: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<HistorySettledResult> {
   const iso = normalizeHistoryDate(date);
   const base: HistorySettledResult = {
@@ -2082,12 +2180,13 @@ export async function readHistorySettled(
   if (!iso) return { ...base, reason: "日期要写成 YYYY-MM-DD 或 YYYYMMDD" };
   if (isDuckDbHistoryEnabled()) {
     const useMemo = !opts.signal?.aborted;
+    const mkey = refKey(iso, opts);
     if (useMemo) {
-      const hit = memoLookup(settledResultCache, iso);
+      const hit = memoLookup(settledResultCache, mkey);
       if (hit) return cloneValue(hit);
     }
     const res = await readHistorySettledDuck(iso, base, opts);
-    if (useMemo && (res.available || !res.error_code)) memoStore(settledResultCache, iso, cloneValue(res));
+    if (useMemo && (res.available || !res.error_code)) memoStore(settledResultCache, mkey, cloneValue(res));
     return res;
   }
   const opened = openHistoryDerivedDb(dataRoot);
@@ -2152,10 +2251,10 @@ export interface PreloadHistoryOptions {
   needStructure?: boolean;
   /** 无论预计算是否覆盖都预热基础池/日线(如 reviewTiers 池文档) */
   forceBase?: boolean;
-  query?: DuckQueryOptions;
+  query?: HistoryReadOptions;
 }
 
-async function preloadPoolRawRange(table: DuckPoolTable, dates: string[], opts: DuckQueryOptions): Promise<void> {
+async function preloadPoolRawRange(table: DuckPoolTable, dates: string[], opts: HistoryReadOptions): Promise<void> {
   const uniq = [...new Set(dates.filter((d) => normalizeHistoryDate(d) !== null))].sort();
   if (!uniq.length) return;
   if (!(await duckHasTable(table, opts))) return;
@@ -2204,7 +2303,7 @@ function tempTableName(prefix: string): string {
 }
 
 /** 按日期+代码精确批量加载日线行情;大窗口用临时表 join,避免把并集代码×全部日期都拉回来。 */
-async function preloadCodeSnaps(codesByDate: Map<string, Set<string>>, opts: DuckQueryOptions): Promise<void> {
+async function preloadCodeSnaps(codesByDate: Map<string, Set<string>>, opts: HistoryReadOptions): Promise<void> {
   if (!(await duckHasTable("daily", opts))) return;
   const missingByDate = new Map<string, string[]>();
   for (const [iso, set] of codesByDate) {
@@ -2294,7 +2393,7 @@ interface IndustryPreloadRequest {
   codes: string[];
 }
 
-async function preloadIndustryMaps(requests: IndustryPreloadRequest[], opts: DuckQueryOptions): Promise<void> {
+async function preloadIndustryMaps(requests: IndustryPreloadRequest[], opts: HistoryReadOptions): Promise<void> {
   const unique = new Map<string, IndustryPreloadRequest>();
   for (const req of requests) {
     const codes = [...new Set(req.codes.filter(Boolean))].sort();

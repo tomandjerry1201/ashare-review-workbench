@@ -1,6 +1,8 @@
 /**
  * 涨停分档的界面数据(后端见 orchestrator/src/finance/review_tiers.ts)。
- * 复盘那天的涨停股按东财行业归类、和前两个交易日比,按只数分四档。档位是固定规则,不判断能不能持续。
+ * 复盘那天的涨停股按行业归类、和前两个交易日比,按只数分四档;档位是固定规则,不判断能不能持续。
+ * 来源按实际路径动态给出:历史定稿日为本地历史库(通达信涨停池 + stock_industry 行业映射),
+ * 实时/未覆盖日为东财涨停池/行业(实时,未定稿,未排除 ST)。前端以服务端返回的 source 为准,不再写死东财行业。
  */
 export type TierId = "mainline" | "today" | "scattered" | "single";
 
@@ -29,6 +31,21 @@ export interface ReviewTiersResult {
   generated_at: string;
   gaps: string[];
   source: string;
+  /** 口径提示(实时未排除 ST、外部题材标签、历史行业映射缺失等) */
+  notes?: string[];
+  /** true = 实时/未覆盖 provisional;false = 已定稿本地历史库 */
+  provisional?: boolean;
+}
+
+export const TIERS_SOURCE_HISTORY = "本地历史库（通达信涨停池 + stock_industry 行业映射）";
+export const TIERS_SOURCE_LIVE = "东财涨停池/行业（实时，未定稿）；实时东财口径（未排除 ST，未定稿）";
+/** @deprecated 来源以服务端 res.source 为准;保留实时口径常量兼容旧导入 */
+export const TIERS_SOURCE = TIERS_SOURCE_LIVE;
+/** 呈现/提示词用的来源:优先服务端返回的 source,缺省按是否定稿兜底 */
+export function tiersSource(res: Pick<ReviewTiersResult, "source" | "provisional"> | null): string {
+  const s = res?.source?.trim();
+  if (s) return s;
+  return res?.provisional === false ? TIERS_SOURCE_HISTORY : TIERS_SOURCE_LIVE;
 }
 
 /** 和后端 TIERS 同序同名同规则(后端测试逐项核对) */
@@ -71,8 +88,13 @@ export const stockText = (s: TierStock) => `${s.name || s.symbol}${s.boards && s
 export function tiersSummary(res: ReviewTiersResult | null): string[] {
   if (!res) return [];
   const lines: string[] = [];
+  const source = tiersSource(res);
+  const historical = res.provisional === false || /本地历史库/.test(source);
+  const basis = historical
+    ? `按历史行业映射归类(行业来自 stock_industry,不是东财实时 hybk;来源:${source})`
+    : "按东财行业归类(行业名是东财截短的,最长 4 个字)";
   if (res.groups.length) {
-    lines.push(`【涨停分档·${res.date}】${res.total ?? 0} 只涨停按东财行业归类(行业名是东财截短的,最长 4 个字),和前两个交易日(${res.prev_dates.map((d) => d ?? "没找到").join("、")})比;档位按只数的固定规则分,不代表能否持续:`);
+    lines.push(`【涨停分档·${res.date}】${res.total ?? 0} 只涨停${basis},和前两个交易日(${res.prev_dates.map((d) => d ?? "没找到").join("、")})比;档位按只数的固定规则分,不代表能否持续:`);
     for (const t of TIERS) {
       const g = res.groups.filter((x) => x.tier === t.id);
       if (!g.length) continue;
@@ -89,6 +111,7 @@ export function tiersSummary(res: ReviewTiersResult | null): string[] {
     }
   }
   for (const g of res.gaps) lines.push(`【缺口·涨停分档】${g}`);
+  for (const n of res.notes ?? []) lines.push(`【口径·涨停分档】${n}`);
   return lines;
 }
 

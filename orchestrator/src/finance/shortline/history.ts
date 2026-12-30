@@ -14,6 +14,7 @@ import { localClock } from "../../notify.ts";
 import { fetchEndpoint, ServiceError, type ServiceContext } from "../../service.ts";
 import { historyCoverage, historyTradingWindow } from "../history_store.ts";
 import { isDuckDbHistoryEnabled } from "../history_duckdb.ts";
+import { loadHistoryPolicy, type HistoryTableName } from "../history_policy.ts";
 import { preloadHistoryDays, readHistoryDaily, type HistoryDailyResult } from "../history_derived.ts";
 import { klineBars } from "../abnormal.ts";
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
@@ -56,7 +57,7 @@ const CONCURRENCY = 3;
 const KLINE_MAX_AGE_MS = 5 * 60 * 1000;
 /** 东财涨停 / 炸板 / 昨日涨停池能往回查多少个日历日(2026-10-10 实测 29 天,留一天余量)。更早的只读缓存 */
 export const SOURCE_RETENTION_DAYS = 28;
-export const HISTORY_SOURCE = "东财涨停 / 炸板 / 昨日涨停池(每天一次 cn_shortline_daily,已收盘的日子读缓存)";
+export const HISTORY_SOURCE = "涨停 / 炸板 / 昨日涨停池(历史定稿日读本地历史库通达信口径,实时读东财;每天一次 cn_shortline_daily,已收盘的日子读缓存)";
 
 export type Values = Record<string, number | null>;
 
@@ -262,49 +263,57 @@ export async function tradeWindow(ctx: ServiceContext, date: string, days: numbe
 
 /**
  * 那天和它之前 days−1 个交易日的六项读数(升序;取不到的日子也列出来,值是 null)。情绪历史和明日验证共用。
- * `refresh` 只重取那一天。
+ * `refresh` 只重取未定稿的那一天;已定稿日期仍读 DB 定稿。
  * 启用 DuckDB 历史库时:已收盘且历史库覆盖的日期一律优先本地(archive-derived,不请求东财、不写快照);
- * 仅本地无数据 / 未覆盖 / 今日 / 显式刷新目标日走实时。未启用 DuckDB 时保持旧规则:
- * 超过东财保留期的历史日期优先旧派生库,保留期内走东财路径并在失败时兜底旧派生库。
+ * 未定稿(今日盘中/DB 未写入) / 未覆盖日期走原实时路径;已定稿日期即使 refresh 也读 DB。
+ * 未启用 DuckDB 时保持旧规则:超过东财保留期的历史日期优先旧派生库,保留期内走东财路径并在失败时兜底旧派生库。
  */
 export async function dailySeries(ctx: ServiceContext, date: string, days: number, refresh: boolean, signal: AbortSignal, now: Date): Promise<{ series: DayRow[]; gaps: string[] }> {
   const oldest = retentionFloor(now);
   const today = localClock(now, SCHEDULE_TZ).day;
   const duckOn = isDuckDbHistoryEnabled();
-  const cov = duckOn ? await historyCoverage(ctx.dataRoot) : null;
-  const covers = (d: string): boolean =>
-    Boolean(cov?.available && cov.min_date && cov.max_date && d >= cov.min_date && d <= cov.max_date);
+  const duckTables: HistoryTableName[] = ["daily", "zt_pool", "zb_pool"];
+  const policy = duckOn ? await loadHistoryPolicy(duckTables, now, { ...(signal ? { signal } : {}), referenceNow: now }) : null;
+  const decisionOf = (d: string) => (policy ? policy.decision(d, duckTables) : null);
   const gaps: string[] = [];
   const { window, gap } = await tradeWindow(ctx, date, days, signal);
   if (gap) gaps.push(gap);
 
-  const localTargets = duckOn
-    ? window.filter((d) => d < today && covers(d) && !(refresh && d === date))
-    : [];
+  const localTargets = duckOn ? window.filter((d) => Boolean(decisionOf(d)?.settled)) : [];
   if (localTargets.length) {
-    await preloadHistoryDays(ctx.dataRoot, localTargets, { needSettled: false, query: { signal } });
+    await preloadHistoryDays(ctx.dataRoot, localTargets, { needSettled: false, query: { signal, referenceNow: now } });
   }
 
   const historyUncovered = new Set<string>();
   const series = await pool(window, CONCURRENCY, async (d): Promise<DayRow> => {
-    const preferHistory = duckOn
-      ? d < today && covers(d) && !(refresh && d === date)
-      : d < oldest;
+    const dec = duckOn ? decisionOf(d) : null;
+    // DuckDB: 统一 settled/覆盖判定(已定稿即读 DB,refresh 不再切回实时);旧回退保持原规则。
+    const preferHistory = duckOn ? Boolean(dec?.settled) : d < oldest;
     let historyHint = "";
     if (preferHistory) {
-      const h = await readHistoryDaily(ctx.dataRoot, d);
+      const h = await readHistoryDaily(ctx.dataRoot, d, { ...(signal ? { signal } : {}), referenceNow: now });
       if (h.available && h.envelope) return dayRowFromHistory(d, h, false);
+      if (duckOn) {
+        // 覆盖内定稿但本地无可用读数:不回落实时源(不把库内缺口伪装成实时值)
+        const why = h.reason ?? "本地历史库该日无可用读数";
+        return { date: d, values: valuesOf(null), status: "missing", settled: null, note: `${HISTORY_DAY_NOTE}; ${why}`, cached: true, fetched_at: null };
+      }
       historyHint = historyUncoveredHint(h);
       if (historyHint) historyUncovered.add(d);
-    } else if (duckOn && d < oldest && !(refresh && d === date)) {
-      // 超过东财保留期且本地未覆盖:仍读一次本地拿缺口说明,不发网络请求
-      const h = await readHistoryDaily(ctx.dataRoot, d);
+    } else if (duckOn) {
+      // 未覆盖/非交易日的历史日期:明确标缺口,再走原实时/cache_only 路径(不在本地先失败再回退)。
+      if (d < today && (dec?.reason === "uncovered" || dec?.reason === "not_trading_day")) {
+        historyHint = HISTORY_UNCOVERED_HINT;
+        historyUncovered.add(d);
+      }
+    } else if (d < oldest && !(refresh && d === date)) {
+      const h = await readHistoryDaily(ctx.dataRoot, d, { referenceNow: now });
       historyHint = historyUncoveredHint(h);
       if (historyHint) historyUncovered.add(d);
     }
     const fallback = async (): Promise<DayRow | null> => {
-      if (preferHistory) return null;
-      const h = await readHistoryDaily(ctx.dataRoot, d);
+      if (preferHistory || duckOn) return null;
+      const h = await readHistoryDaily(ctx.dataRoot, d, { referenceNow: now });
       if (!h.available || !h.envelope) return null;
       return dayRowFromHistory(d, h, true);
     };
@@ -325,7 +334,7 @@ export async function dailySeries(ctx: ServiceContext, date: string, days: numbe
         const fb = await fallback();
         if (fb) return fb;
       }
-      const note = withHint([typeof env?.extra?.degraded === "string" ? env.extra.degraded : "", lacks.length ? `缺 ${lacks.join("、")}` : ""].filter(Boolean).join(";"));
+      const note = withHint([typeof env?.extra?.degraded === "string" ? env.extra.degraded : "", lacks.length ? `缺 ${lacks.join("、")}` : ""].filter(Boolean).join("; "));
       const status = lacks.length === READINGS.length ? "missing" : lacks.length || env?.status === "partial" ? "partial" : "ok";
       return { date: d, values, status, settled, note, cached: r.cached, fetched_at: r.fetched_at };
     } catch (e) {
@@ -337,7 +346,7 @@ export async function dailySeries(ctx: ServiceContext, date: string, days: numbe
   });
 
   const older = series.filter((s) => s.status === "missing" && s.date !== date).length;
-  if (older) gaps.push(`${older} 个交易日没取到读数(东财这几张池只留最近一个月左右,更早又没缓存过的日子取不到),不进统计`);
+  if (older) gaps.push(`${older} 个交易日没取到读数(历史库未覆盖或实时东财池只留最近一个月左右,更早又没缓存过的日子取不到),不进统计`);
   const uncovered = [...historyUncovered].sort();
   if (uncovered.length) gaps.push(`${uncovered.length} 个交易日本地历史库未覆盖:${uncovered.slice(0, 5).join("、")}${uncovered.length > 5 ? " 等" : ""}`);
   const target = series[series.length - 1]!;

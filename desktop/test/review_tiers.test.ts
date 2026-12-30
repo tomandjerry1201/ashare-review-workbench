@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { backend } from "../src/verticals/finance/lib/backend.ts";
-import { TIER_PROMPT_RULES, prevText, stockText, tiersSummary, type ReviewTiersResult, type TierGroup, type TierStock } from "../src/verticals/finance/lib/reviewTiers.ts";
+import { TIERS_SOURCE_HISTORY, TIER_PROMPT_RULES, prevText, stockText, tiersSource, tiersSummary, type ReviewTiersResult, type TierGroup, type TierStock } from "../src/verticals/finance/lib/reviewTiers.ts";
 
 const read = (p: string) => readFileSync(new URL(`../src/verticals/finance/${p}`, import.meta.url), "utf8");
 const s = (symbol: string, name: string, boards: number | null = 1, tags: string[] = []): TierStock => ({ symbol, name, industry: "", boards, tags });
@@ -43,6 +43,22 @@ test("给复盘提示词的几行:按档写,单只只列行业;没算出来只�
   ]);
 });
 
+test("来源按服务端结果动态呈现:历史日写 stock_industry 行业映射,不写东财行业;口径 notes 进提示词", () => {
+  const historical: ReviewTiersResult = {
+    ...res([g("半导体", "mainline", [s("600001", "甲"), s("600002", "乙"), s("600003", "丙")], [2, 2])]),
+    source: TIERS_SOURCE_HISTORY,
+    provisional: false,
+    notes: ["历史行业归属缺失(stock_industry 未覆盖 2026-12-23)：3/3 只涨停股按未分类处理，行业分档不可靠"],
+  };
+  assert.equal(tiersSource(historical), TIERS_SOURCE_HISTORY);
+  const lines = tiersSummary(historical);
+  assert.match(lines[0]!, /只涨停按历史行业映射归类\(行业来自 stock_industry,不是东财实时 hybk;来源:本地历史库/);
+  assert.ok(!lines[0]!.includes("按东财行业归类"));
+  assert.deepEqual(lines.at(-1), "【口径·涨停分档】历史行业归属缺失(stock_industry 未覆盖 2026-12-23)：3/3 只涨停股按未分类处理，行业分档不可靠");
+  // 缺 source 时按 provisional 兜底
+  assert.equal(tiersSource({ source: "", provisional: false }), TIERS_SOURCE_HISTORY);
+});
+
 test("前端调用:GET /view/review_tiers?date=…,重新取带 refresh=1", async () => {
   const prev = globalThis.fetch;
   const urls: string[] = [];
@@ -63,4 +79,6 @@ test("每日复盘页:按业务日取分档,只用那一天的;提示词带分�
   const card = read("components/ReviewTiersCard.tsx");
   assert.doesNotMatch(card, /text-danger|text-success|bg-danger|bg-success|text-red|text-green/);
   assert.match(card, /\{topOf\(g\) && [\s\S]*?topText\(topOf\(g\)!\)[\s\S]*?ladderText\(g\)/, "每组显示最高板与梯队;连板数没取到时不显示");
+  assert.match(card, /来源:\{data\.source\}/, "卡片呈现服务端来源");
+  assert.match(card, /data\.notes!/, "口径提示单独呈现");
 });

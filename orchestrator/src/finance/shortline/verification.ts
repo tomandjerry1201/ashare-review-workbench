@@ -21,7 +21,8 @@ import { klineBars } from "../abnormal.ts";
 import { calendarFromEnvelope } from "../session.ts";
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
 import { DAYS_MAX, consistencyFor, dailySeries, noteOf, retentionFloor, roundTo, validDate, type DayRow } from "./history.ts";
-import { preloadHistoryDays, readHistoryFactsLocal, useLocalHistoryDay, viewHistoryEligibility } from "../history_batch.ts";
+import { preloadHistoryDays, readHistoryFactsLocal, viewHistoryEligibility } from "../history_batch.ts";
+import type { HistoryTableName } from "../history_policy.ts";
 import { DIRECTIONS, DIRECTION_LABELS, VERIFY_METRICS, type Direction, type VerifyMetric } from "./verify_metrics.ts";
 
 export const LEDGER_KIND = "verification";
@@ -39,7 +40,7 @@ export const REASON_MAX = 200;
 export const CUTOFF_HM = "09:15";
 const CONCURRENCY = 3;
 const KLINE_MAX_AGE_MS = 5 * 60 * 1000;
-export const VERIFY_SOURCE = "东财涨停 / 炸板 / 昨日涨停池(每天一次 cn_shortline_daily;题材集中度、全市场跌停另取 cn_shortline_facts)";
+export const VERIFY_SOURCE = "涨停 / 炸板 / 昨日涨停池(历史定稿日读本地历史库通达信口径,实时读东财;每天一次 cn_shortline_daily;题材集中度、全市场跌停另取 cn_shortline_facts)";
 
 const BY_KEY = new Map(VERIFY_METRICS.map((m) => [m.key, m]));
 const isWeekday = (d: string) => { const w = new Date(`${d}T00:00:00Z`).getUTCDay(); return w !== 0 && w !== 6; };
@@ -296,18 +297,20 @@ export async function shortlineVerify(ctx: ServiceContext, query: Record<string,
     if (i + 1 < series.length) need.add(series[i + 1]!.date);
   });
   const hist = await viewHistoryEligibility(ctx.dataRoot, now, signal);
-  const localFacts = new Set(
-    [...need].filter((d) => useLocalHistoryDay(d, date, hist.today, refresh, hist.covers)),
-  );
+  const localTables: HistoryTableName[] = ["daily", "zt_pool", "zb_pool", "dt_pool"];
+  const localFacts = new Set([...need].filter((d) => hist.useLocal(d, localTables)));
   if (localFacts.size) {
-    await preloadHistoryDays(ctx.dataRoot, [...localFacts], { needStructure: true, query: { signal } });
+    await preloadHistoryDays(ctx.dataRoot, [...localFacts], { needStructure: true, query: { signal, referenceNow: now } });
   }
   const oldest = retentionFloor(now);
   const factsNotes: string[] = [];
   const factsList = await pool([...need].sort(), CONCURRENCY, async (d) => {
     if (localFacts.has(d)) {
-      const local = await readHistoryFactsLocal(ctx.dataRoot, d, { signal });
+      const local = await readHistoryFactsLocal(ctx.dataRoot, d, { signal, referenceNow: now });
       if (local) return [d, local] as const;
+      // 定稿且覆盖内但事实表读取不可用:不回落实时源,按缺口说明
+      factsNotes.push(`${d}:本地历史库事实表不可用`);
+      return [d, undefined] as const;
     }
     try {
       const r = await fetchEndpoint(ctx, { endpoint: "cn_shortline_facts", args: { date: d }, consistency: consistencyFor(d, oldest, refresh && d === date), signal });

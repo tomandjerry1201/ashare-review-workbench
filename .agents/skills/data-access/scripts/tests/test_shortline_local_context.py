@@ -258,11 +258,41 @@ def test_mapper_marks_local_history_source(local_ctx):
     assert m["extra"]["history_source"] == "local_duckdb"
     assert "本地历史库" in m["extra"]["history_note"]
     assert any("本地历史库回填" in (e.get("note") or "") for e in m["evidence"])
+    assert any("本地历史库（通达信）涨停池只数" in (e.get("note") or "") for e in m["evidence"])
+    assert "stock_industry" in m["extra"]["history_note"]
 
     t = M.shortline_themes_map(T.build_themes(DAY), _mctx("cn_shortline_themes"))
     assert t["extra"]["history_source"] == "local_duckdb"
     covered = next(e for e in t["evidence"] if e["field"] == "reason_covered")
     assert "本地历史库" in covered["note"]
+
+
+def test_local_mapper_notes_do_not_claim_realtime_sources(local_ctx):
+    """本地上下文模式下证据 note / computation note 不得把本地通达信 / stock_industry 写成东财 / 问财 / 同花顺。"""
+    cases = [
+        M.shortline_emotion_map(E.build_metrics(DAY), _mctx("cn_shortline_emotion")),
+        M.shortline_daily_map(E.build_daily(DAY), _mctx("cn_shortline_daily")),
+        M.shortline_settled_map(E.build_settled(DAY), _mctx("cn_shortline_settled")),
+        M.shortline_facts_map(F.build_facts(DAY), _mctx("cn_shortline_facts")),
+        M.shortline_structure_map(ST.build_structure(DAY), _mctx("cn_shortline_structure")),
+        M.shortline_themes_map(T.build_themes(DAY), _mctx("cn_shortline_themes")),
+        M.shortline_firstboard_map(T.build_firstboard(DAY), _mctx("cn_shortline_firstboard")),
+        M.shortline_board_ladder_map(B.build_board_ladder(DAY), _mctx("cn_shortline_board_ladder")),
+        M.shortline_theme_rotation_map(B.build_theme_rotation(DAY, 3), _mctx("cn_shortline_theme_rotation")),
+    ]
+    for m in cases:
+        comp = (m.get("extra") or {}).get("computation") or {}
+        joined = "\n".join([str(e.get("note") or "") for e in m["evidence"]] + [str(comp.get("note") or "")])
+        assert "东财" not in joined, joined
+        assert "问财" not in joined and "同花顺" not in joined, joined
+        assert ("本地历史库" in joined) or ("本地行业映射" in joined), joined
+    # 行业字段:本地模式标 stock_industry,不写东财行业
+    d = M.shortline_settled_map(E.build_settled(DAY), _mctx("cn_shortline_settled"))
+    sector = next(e for e in d["evidence"] if e["field"] == "settled_sector")
+    assert "stock_industry" in sector["note"] and "东财" not in sector["note"]
+    st = M.shortline_structure_map(ST.build_structure(DAY), _mctx("cn_shortline_structure"))
+    leader_sector = next(e for e in st["evidence"] if e["field"] == "leader_sector")
+    assert "stock_industry" in leader_sector["note"] and "东财" not in leader_sector["note"]
 
 
 def test_missing_settled_stays_unavailable_without_network(tmp_path, monkeypatch, local_ctx):

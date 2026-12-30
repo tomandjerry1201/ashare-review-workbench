@@ -53,6 +53,16 @@ def local_context() -> Optional[dict]:
     return data
 
 
+def local_mode() -> bool:
+    """当前进程是否在本地历史库上下文模式(不访问实时源)。"""
+    return local_context() is not None
+
+
+def pool_source_label() -> str:
+    """池子来源标签:本地历史库为通达信口径,否则为东财实时。"""
+    return "本地历史库（通达信）" if local_mode() else "东财"
+
+
 def _P():
     """延迟导入 astock_ported(会拉起 pandas ~0.8s);本地历史上下文模式路径不需要它。"""
     mod = globals().get("P")

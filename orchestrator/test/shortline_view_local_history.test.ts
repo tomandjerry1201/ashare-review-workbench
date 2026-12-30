@@ -352,29 +352,29 @@ test("历史视图优先本地(含 28 天内):history/verify/samples/structure/w
   assert.ok(fake.calls().every((c) => c.ep === "tx_kline"));
 });
 
-test("今日 / refresh 目标日 / 未覆盖日期仍走实时;其他窗口日保持本地", async () => {
+test("今日 / 未覆盖日期走实时;refresh 目标日对已定稿日仍读 DB;其他窗口日保持本地", async () => {
   const { fake } = await setup();
   const ctx = fake.ctx;
   const K = DATES.slice(-5);
   fake.setCfg({ klines: K.map((day) => [day, 10]), all_klines: DATES });
 
-  // refresh=1:目标日强制 fresh;其他窗口日本地(用不同目标日避免刷新写入的快照影响今日用例)
+  // refresh=1:已定稿日期仍读 DB 主口径(refresh 不再把定稿日切回实时),不触发短线实时取数
   const refreshDay = DATES[DATES.length - 2]!;
   const fresh = await shortlineHistory(ctx, { date: refreshDay, days: "5", refresh: "1" }, sig(), NOW);
-  assert.equal(fresh.series.at(-1)!.values.limit_up, 999, "refresh 目标日使用实时结果");
-  assert.deepEqual(fresh.series.slice(0, -1).map((x) => x.status), ["ok", "ok", "ok", "ok"]);
-  assert.ok(fresh.series.slice(0, -1).every((x) => x.values.limit_up !== 999));
+  assert.equal(fresh.series.at(-1)!.values.limit_up, 4, "refresh 目标日读 DB 定稿");
+  assert.deepEqual(fresh.series.map((x) => x.status), ["ok", "ok", "ok", "ok", "ok"]);
+  assert.ok(fresh.series.every((x) => x.values.limit_up !== 999));
   const freshCalls = fake.calls().filter((c) => c.ep === "cn_shortline_daily");
-  assert.deepEqual(freshCalls.map((c) => [c.args.date, c.ctx]), [[refreshDay, false]]);
-  assert.match(fresh.source, /4 天历史日期来自本地历史库/);
+  assert.deepEqual(freshCalls, [], "定稿日期 refresh 不触发短线实时取数");
+  assert.match(fresh.source, /5 天历史日期来自本地历史库/);
 
-  // 今日(date === 北京时间今天):目标日走实时,之前交易日本地
+  // 今日(date === 北京时间今天,10:00 收盘前):目标日走实时 provisional,之前交易日本地
   const todayNow = new Date(`${END}T02:00:00Z`);
   const today = await shortlineHistory(ctx, { date: END, days: "5" }, sig(), todayNow);
   assert.equal(today.series.at(-1)!.values.limit_up, 999);
   const todayCalls = fake.calls().filter((c) => c.ep === "cn_shortline_daily");
-  assert.equal(todayCalls.filter((c) => c.args.date === END && !c.ctx).length, 1, "今日目标日走一次实时");
-  assert.equal(todayCalls.filter((c) => c.args.date === refreshDay && !c.ctx).length, 1, "refresh 目标日走一次实时");
+  assert.equal(todayCalls.filter((c) => c.args.date === END && !c.ctx).length, 1, "今日盘中目标日走一次实时");
+  assert.equal(todayCalls.filter((c) => c.args.date === refreshDay && !c.ctx).length, 0, "已定稿日不因 refresh 走实时");
 
   // 历史库覆盖区间内的非交易日:本地无数据 → 走实时并说明本地历史库未覆盖
   const weekend = "2026-12-27";

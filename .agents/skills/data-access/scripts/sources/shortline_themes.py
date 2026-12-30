@@ -188,7 +188,7 @@ def limit_reasons(date: str) -> tuple[dict[str, str], str]:
             cleaned = clean_reason(raw)
             if re.fullmatch(r"\d{6}", c) and cleaned:
                 reasons[c] = cleaned
-        note = (f"来源：本地历史库 zt_pool.涨停原因 {S.iso(d8)}（历史回填，非实时问财/同花顺）；"
+        note = (f"来源：本地历史库 zt_pool.涨停原因 {S.iso(d8)}（历史回填，非实时源）；"
                 f"原因覆盖 {len(reasons)} 只；源站归因非公司确认。")
         if reasons:
             _REASONS[d8] = (reasons, note)

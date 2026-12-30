@@ -61,7 +61,7 @@ def loss_effect(date: str, prev: Optional[str] = None) -> dict:
                 "worst": round(min(r["ret"] for r in got), 2),
                 "market_limit_down": len(today["dt"]) if today is not None else None,
                 "prev_broken_recovery": None,   # 需要昨日炸板股,定稿记录不含
-                "note": "昨日强势股由定稿记录算；全市场跌停另取所选日东财池。昨日炸板股修复未覆盖。" + (" 所选日跌停池未获取。" if today is None else ""),
+                "note": f"昨日强势股由定稿记录算；全市场跌停另取所选日{S.pool_source_label()}跌停池。昨日炸板股修复未覆盖。" + (" 所选日跌停池未获取。" if today is None else ""),
             }
 
     ok, why = S.live_quotes_are_close_of(date)
@@ -144,7 +144,7 @@ def feedback_matrix(date: str, prev: Optional[str] = None) -> dict:
             details.sort(key=lambda d: d["ret"])
             return {
                 "available": True, "prev_date": prev, "source": "settled", **S.settled_cov(date, len(details)), "result_order": RESULT_ORDER, "matrix": matrix, "details": details,
-                "note": ("涨跌幅取昨日强势股当日记录；晋级以本次东财涨停池成员为准。记录不含昨日炸板股，故缺「昨日炸板」这一档。" if today_codes is not None
+                "note": (f"涨跌幅取昨日强势股当日记录；晋级以本次{S.pool_source_label()}涨停池成员为准。记录不含昨日炸板股，故缺「昨日炸板」这一档。" if today_codes is not None
                          else "本次涨停池未取得，晋级仅按收盘价推定，不能与池成员晋级率直接比较；昨日炸板股未覆盖。"),
             }
 

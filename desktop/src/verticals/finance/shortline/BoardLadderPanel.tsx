@@ -11,11 +11,11 @@ import { DOWN_TEXT, finite, hhmm, pctColor, rate, safeArray, signed, yi } from "
 import type { BoardLadderResult, LadderFell, LadderLevel, LadderStock } from "./types";
 
 const CALIBER =
-  "板数 = 东财涨停池的连板数;断板后又涨停(反包)从 1 重新数,名字旁标「N天M板」。\n" +
+  "板数 = 涨停池的连板数(历史日读本地历史库通达信口径,实时读东财);断板后又涨停(反包)从 1 重新数,名字旁标「N天M板」。\n" +
   "「4进5 1/3」= 昨天 4 板的 3 只里,今天还在涨停池的有 1 只;和晋级率卡片是同一个算法。\n" +
-  "没接上的按今天的去向写:跌停 / 炸板(盘中封过又打开)/ 没涨停;涨跌幅优先用收盘后东财「昨日涨停池」里的当日表现。\n" +
+  "没接上的按今天的去向写:跌停 / 炸板(盘中封过又打开)/ 没涨停;涨跌幅优先用收盘后「昨日涨停池」里的当日表现(历史日读本地历史库,实时读东财)。\n" +
   "同一层按首次封板时间从早到晚排;「炸N」= 当天开板 N 次。首板太多,名单见下方「首板名单」。\n" +
-  "题材标签来自同花顺涨停揭秘的涨停原因,是源站编辑归因,不是公司确认;北交所的涨停股同花顺不收录,没有原因和标签。";
+  "题材标签来自涨停原因(历史日读本地历史库 zt_pool.涨停原因,实时取同花顺/问财),是源站编辑归因,不是公司确认;北交所的涨停股不收录原因和标签。";
 
 /** 没接上的先列几只,多了折起来(1进2 常有二三十只) */
 const FELL_SHOWN = 6;
@@ -32,7 +32,7 @@ function stockTitle(s: LadderStock): string {
     `${s.name} ${s.code} · ${s.label}${s.board && s.board !== "10cm" ? ` · ${s.board}` : ""}`,
     `首封 ${hhmm(s.first_seal)} · 最后封板 ${hhmm(s.last_seal)} · 炸板 ${s.broken_times} 次`,
     `封单 ${yi(s.seal_fund)} · 成交额 ${yi(s.amount)} · 流通市值 ${yi(s.float_cap)}`,
-    `涨停原因:${s.reason || (s.board === "北交所" ? "同花顺不收录北交所" : "没取到")}`,
+    `涨停原因:${s.reason || (s.board === "北交所" ? "北交所不在题材归因范围" : "没取到")}`,
   ].join("\n");
 }
 
@@ -169,7 +169,7 @@ export function ladderSummary(r: BoardLadderResult): string {
     const fellText = fell.length ? `;${fellSummary(fell)}:${fell.slice(0, 5).map((f) => `${f.name}${f.outcome}${signed(f.ret)}`).join("、")}${fell.length > 5 ? " 等" : ""}` : "";
     return `${lv.boards}板 ${stocks.length} 只${promo ? `(${promo})` : ""}:${names}${fellText}`;
   });
-  const head = `连板天梯(东财连板数分层,晋级口径同晋级率;题材是源站编辑归因非公司确认):涨停 ${lad.total_limit_up ?? "—"} 家、连板 ${lad.consec_count ?? "—"} 只、最高 ${lad.highest ?? "—"} 板`;
+  const head = `连板天梯(连板数分层,历史为本地通达信口径、实时为东财,晋级口径同晋级率;题材是源站编辑归因非公司确认):涨停 ${lad.total_limit_up ?? "—"} 家、连板 ${lad.consec_count ?? "—"} 只、最高 ${lad.highest ?? "—"} 板`;
   const noReason = safeArray<string>(lad.reason_missing);
   const notes = [
     prevOk ? "" : `前一交易日涨停池没取到(${lad.prev_note || "原因不明"}),晋级和没接上的算不了`,

@@ -19,6 +19,7 @@ import path from "node:path";
 
 import { DuckDBInstance } from "../../orchestrator/node_modules/@duckdb/node-api/lib/index.js";
 import { buildShortlinePrecomputed } from "../../orchestrator/src/finance/history_precompute.ts";
+import { tableCompletionWatermark } from "../astock/daily_update_util.ts";
 
 function fail(msg: string, code = 2): never {
   console.error(`[build_duckdb_shortline] ${msg}`);
@@ -180,10 +181,14 @@ async function main(): Promise<void> {
         await connection.run(sql);
       },
     };
+    // 与 daily_update 一致：把池表表级完成水位(零行日期合法空集)传给 precompute
+    const ztDeclared = await tableCompletionWatermark(adapter as never, "zt_pool");
+    const zbDeclared = await tableCompletionWatermark(adapter as never, "zb_pool");
     const result = await buildShortlinePrecomputed(adapter, {
       start: args.start,
       end: args.end,
       dryRun: args.dryRun,
+      declaredMax: { zt_pool: ztDeclared, zb_pool: zbDeclared },
       log: (m) => console.log(`[build_duckdb_shortline] ${m}`),
     });
     console.log(

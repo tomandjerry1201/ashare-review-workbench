@@ -9,15 +9,21 @@
 import crypto from "node:crypto";
 
 import { localClock } from "../notify.ts";
-import { historyCoverage, normalizeHistoryDate, roundTo, textOrNull } from "./history_store.ts";
+import { normalizeHistoryDate, roundTo, textOrNull } from "./history_store.ts";
 import {
   duckDbGeneration,
   duckQuery,
   duckTables,
   isDuckDbHistoryEnabled,
-  type DuckQueryOptions,
   type DuckRow,
+  type HistoryDbErrorCode,
 } from "./history_duckdb.ts";
+import {
+  loadHistoryPolicy,
+  type HistoryPolicy,
+  type HistoryTableName,
+} from "./history_policy.ts";
+import { coverageReferenceDay, type HistoryReadOptions } from "./history_coverage.ts";
 import {
   boardsNorm,
   clearHistoryDerivedCaches,
@@ -31,42 +37,73 @@ import {
 } from "./history_derived.ts";
 import { SCHEDULE_TZ } from "./schedule.ts";
 
+export const VIEW_HISTORY_TABLES: HistoryTableName[] = ["daily", "zt_pool", "zb_pool", "dt_pool"];
+
 export interface ViewHistoryEligibility {
   duck: boolean;
   today: string;
-  covers: (day: string) => boolean;
+  hm: string;
   minDate: string | null;
   maxDate: string | null;
+  error_code?: HistoryDbErrorCode;
+  policy: HistoryPolicy | null;
+  /** 日期是否在所需表覆盖范围内(不判断交易日/收盘时点)。 */
+  covers: (day: string, tables?: HistoryTableName[]) => boolean;
+  /** 是否应走本地 DB 定稿路径(交易日 + 已过定稿时点 + DB 已写入/覆盖);refresh 不再绕过。 */
+  useLocal: (day: string, tables?: HistoryTableName[]) => boolean;
+  range: (tables: HistoryTableName[]) => { available: boolean; minDate: string | null; maxDate: string | null };
 }
 
-/** 视图层的本地历史资格(覆盖范围来自 history_store 的短缓存;未启用 DuckDB 时 covers 恒 false)。 */
+/** 视图层的本地历史资格:统一 settled/池表覆盖判定(未启用 DuckDB 时恒 false)。 */
 export async function viewHistoryEligibility(
-  dataRoot: string,
+  _dataRoot: string,
   now: Date = new Date(),
   signal?: AbortSignal,
 ): Promise<ViewHistoryEligibility> {
-  const today = localClock(now, SCHEDULE_TZ).day;
+  const clock = localClock(now, SCHEDULE_TZ);
+  const emptyRange = { available: false, minDate: null, maxDate: null };
   if (!isDuckDbHistoryEnabled()) {
-    return { duck: false, today, covers: () => false, minDate: null, maxDate: null };
+    return {
+      duck: false,
+      today: clock.day,
+      hm: clock.hm,
+      minDate: null,
+      maxDate: null,
+      policy: null,
+      covers: () => false,
+      useLocal: () => false,
+      range: () => emptyRange,
+    };
   }
-  const opts: DuckQueryOptions = signal ? { signal } : {};
-  const cov = await historyCoverage(dataRoot, opts);
-  const minDate = cov.available ? cov.min_date : null;
-  const maxDate = cov.available ? cov.max_date : null;
-  const covers = (day: string): boolean =>
-    Boolean(minDate && maxDate && day >= minDate && day <= maxDate);
-  return { duck: true, today, covers, minDate, maxDate };
+  const opts: HistoryReadOptions = signal ? { signal } : {};
+  const policy = await loadHistoryPolicy(VIEW_HISTORY_TABLES, now, opts);
+  const allRange = policy.range(VIEW_HISTORY_TABLES);
+  return {
+    duck: true,
+    today: clock.day,
+    hm: clock.hm,
+    minDate: allRange.minDate,
+    maxDate: allRange.maxDate,
+    ...(policy.error_code ? { error_code: policy.error_code } : {}),
+    policy,
+    covers: (day, tables) => policy.covers(day, tables ?? VIEW_HISTORY_TABLES),
+    useLocal: (day, tables) => policy.decision(day, tables ?? VIEW_HISTORY_TABLES).settled,
+    range: (tables) => policy.range(tables),
+  };
 }
 
-/** 历史日期是否优先走本地:已收盘 + 历史库覆盖 + 非显式刷新目标日。 */
+/**
+ * 兼容旧调用:历史日期是否走本地。新语义下 refresh 不再把已定稿日期切回实时;
+ * 仅当日期 <= 今天且在覆盖内才视为本地(调用方应优先用 viewHistoryEligibility().useLocal)。
+ */
 export function useLocalHistoryDay(
   day: string,
-  targetDate: string,
+  _targetDate: string,
   today: string,
-  refresh: boolean,
+  _refresh: boolean,
   covers: (day: string) => boolean,
 ): boolean {
-  return day < today && covers(day) && !(refresh && day === targetDate);
+  return day <= today && covers(day);
 }
 
 export { preloadHistoryDays };
@@ -131,7 +168,7 @@ export function clearShortlineHistoryViewCaches(): void {
   clearHistoryDerivedCaches();
 }
 
-async function tableColumns(table: string, opts: DuckQueryOptions): Promise<string[]> {
+async function tableColumns(table: string, opts: HistoryReadOptions): Promise<string[]> {
   const hit = cacheGet(columnsCache, table);
   if (hit) return hit;
   const rows = await duckQuery(
@@ -172,14 +209,14 @@ interface StructureLeader {
 async function computeStructureEnvelope(
   dataRoot: string,
   iso: string,
-  opts: DuckQueryOptions,
+  opts: HistoryReadOptions,
 ): Promise<StructureCacheEntry | null> {
   const tables = await duckTables(opts);
   for (const t of ["zt_pool", "zb_pool", "dt_pool"]) {
     if (!tables.has(t)) return null;
   }
   const zt = await loadHistoryPoolForDate("zt_pool", iso, opts);
-  if (!zt.exists || !zt.covered || !zt.rows.length) return null;
+  if (!zt.exists || !zt.covered) return null;
   const [zb, dt, settled] = await Promise.all([
     loadHistoryPoolForDate("zb_pool", iso, opts),
     loadHistoryPoolForDate("dt_pool", iso, opts),
@@ -187,7 +224,8 @@ async function computeStructureEnvelope(
   ]);
   if (!zb.exists || !zb.covered || !dt.exists || !dt.covered) return null;
 
-  const industry = await loadIndustryMap(zt.rows.map((r) => r.code), iso, opts);
+  // 覆盖内空池也是定稿结果:limit_up_count=0 / 空梯队,不返回 null 让调用方回落实时。
+  const industry = zt.rows.length ? await loadIndustryMap(zt.rows.map((r) => r.code), iso, opts) : new Map<string, string>();
   const mix = { "20%": 0, "10%": 0, "北交所": 0 };
   let highest = 0;
   for (const r of zt.rows) {
@@ -237,7 +275,8 @@ async function computeStructureEnvelope(
     primary_source: "local-duckdb",
     used_sources: ["local-duckdb"],
     evidence,
-    extra: { date: iso, settled: true, archive_derived: true, raw_binding: "duckdb", history_source: "local_duckdb" },
+    extra: { date: iso, settled: true, archive_derived: true, raw_binding: "duckdb", history_source: "local_duckdb",
+      ...(zt.rows.length ? {} : { degraded: "当日涨停池为空(定稿)" }) },
     errors: [],
     missing: [],
   };
@@ -273,19 +312,20 @@ function renderLeaders(
 export async function readHistoryStructureEnvelope(
   dataRoot: string,
   date: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<StructureCacheEntry | null> {
   if (!isDuckDbHistoryEnabled()) return null;
   const iso = normalizeHistoryDate(date);
   if (!iso) return null;
+  const cacheKey = `${iso}|${coverageReferenceDay(opts)}`;
   if (!opts.signal?.aborted) {
-    const hit = cacheGet(structureCache, iso);
+    const hit = cacheGet(structureCache, cacheKey);
     if (hit) return structuredClone(hit);
   }
   try {
     const entry = await computeStructureEnvelope(dataRoot, iso, opts);
     if (!entry) return null;
-    if (!opts.signal?.aborted) cacheSet(structureCache, iso, structuredClone(entry));
+    if (!opts.signal?.aborted) cacheSet(structureCache, cacheKey, structuredClone(entry));
     return entry;
   } catch {
     return null;
@@ -300,13 +340,14 @@ export async function readHistoryStructureEnvelope(
 export async function readHistoryFactsLocal(
   dataRoot: string,
   date: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<Record<string, number | null> | null> {
   if (!isDuckDbHistoryEnabled()) return null;
   const iso = normalizeHistoryDate(date);
   if (!iso) return null;
+  const cacheKey = `${iso}|${coverageReferenceDay(opts)}`;
   if (!opts.signal?.aborted) {
-    const hit = cacheGet(factsCache, iso);
+    const hit = cacheGet(factsCache, cacheKey);
     if (hit) return { ...hit };
   }
   try {
@@ -322,8 +363,8 @@ export async function readHistoryFactsLocal(
     ]);
     if (!zb.exists || !zb.covered || !dt.exists || !dt.covered) return null;
     if (!zt.rows.length) {
-      const empty = { theme_concentration: null, market_limit_down: null };
-      if (!opts.signal?.aborted) cacheSet(factsCache, iso, empty);
+      const empty = { theme_concentration: null, market_limit_down: dt.rows.length };
+      if (!opts.signal?.aborted) cacheSet(factsCache, cacheKey, empty);
       return empty;
     }
     const industry = await loadIndustryMap(zt.rows.map((r) => r.code), iso, opts);
@@ -343,7 +384,7 @@ export async function readHistoryFactsLocal(
       theme_concentration: concentration,
       market_limit_down: dt.rows.length,
     };
-    if (!opts.signal?.aborted) cacheSet(factsCache, iso, out);
+    if (!opts.signal?.aborted) cacheSet(factsCache, cacheKey, out);
     return { ...out };
   } catch {
     return null;

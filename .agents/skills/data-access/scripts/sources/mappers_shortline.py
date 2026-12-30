@@ -29,7 +29,10 @@ from sources.shortline_watch import render_bigcaps, render_ladder, render_turnov
 _UNSETTLED = "这一天还没收盘：数字收盘前还会变，本次结果不缓存"
 
 
-_LOCAL_NOTE = "本地历史库回填(DuckDB zt_pool/zb_pool/dt_pool + daily；池子默认排除 ST；缺失不补 0；非东财实时原始返回)"
+_LOCAL_NOTE = (
+    "本地历史库回填(通达信口径 DuckDB zt_pool/zb_pool/dt_pool + daily + stock_industry 行业映射；"
+    "池子默认排除 ST；缺失不补 0；非实时原始返回)"
+)
 
 
 def _local_active() -> bool:
@@ -37,6 +40,31 @@ def _local_active() -> bool:
         return S.local_context() is not None
     except Exception:  # noqa: BLE001
         return False
+
+
+# 来源文案:本地上下文模式不把本地通达信 / stock_industry 数据写成东财 / 同花顺 / 问财。
+def _pool_desc() -> str:
+    return "本地历史库（通达信）涨停池" if _local_active() else "东财涨停池"
+
+
+def _industry_desc() -> str:
+    return "本地行业映射（stock_industry）" if _local_active() else "东财行业"
+
+
+def _boards_desc() -> str:
+    return "本地历史库（通达信）连板数" if _local_active() else "东财连板数"
+
+
+def _zb_desc() -> str:
+    return "本地历史库（通达信）炸板池" if _local_active() else "东财炸板池"
+
+
+def _dt_desc() -> str:
+    return "本地历史库（通达信）跌停池" if _local_active() else "东财跌停池"
+
+
+def _reason_desc() -> str:
+    return "本地历史库（通达信）zt_pool.涨停原因" if _local_active() else "问财(配了 IWENCAI_API_KEY)或同花顺涨停揭秘"
 
 
 class _Acc:
@@ -88,14 +116,18 @@ class _Acc:
 
 def _src_note(d: dict) -> str:
     if _local_active() and d.get("source") == "settled":
-        return "定稿记录（本地历史库回填：前日涨停池 + 当日日线复权环比现算；池子默认排除 ST）"
+        return "定稿记录（本地历史库（通达信）回填：前日涨停池 + 当日日线复权环比现算；池子默认排除 ST）"
     return "定稿记录（东财昨日涨停池当日表现）" if d.get("source") == "settled" else "腾讯实时行情兜底（已核对行情时间属于这一天）"
 
 
-def _computation(fn: str, params: dict, note: str = "池子取东财涨停 / 炸板 / 跌停 / 昨日涨停池") -> dict:
-    extra = "；本地历史库回填(DuckDB)" if _local_active() else ""
+def _computation(fn: str, params: dict, note: str = "池子取东财涨停 / 炸板 / 跌停 / 昨日涨停池",
+                 local_note: Optional[str] = None) -> dict:
+    if _local_active():
+        actual = local_note or "本地历史库（通达信）池子 + stock_industry 行业映射（历史回填）"
+        return {"kind": "computed_endpoint", "library": f"sources.{fn}", "params": params,
+                "note": f"取数层确定性计算(非 calc DAG);移植自 Ashare Review Workbench v2.0.0,{actual}"}
     return {"kind": "computed_endpoint", "library": f"sources.{fn}", "params": params,
-            "note": f"取数层确定性计算(非 calc DAG);移植自 Ashare Review Workbench v2.0.0,{note}{extra}"}
+            "note": f"取数层确定性计算(非 calc DAG);移植自 Ashare Review Workbench v2.0.0,{note}"}
 
 
 # ---------------------------------------------------------------- 当天四项
@@ -117,14 +149,14 @@ def shortline_emotion_map(result: dict, ctx: dict) -> dict:
 
     pr: dict = result.get("promotion") or {}
     if a.block("promotion", pr):
-        n = f"{prev} 各档涨停股在 {day} 仍涨停的比例（以东财涨停池成员为准）"
+        n = f"{prev} 各档涨停股在 {day} 仍涨停的比例（以{_pool_desc()}成员为准）"
         for tier, v in list(pr["tiers"].items()) + [("整体", pr["overall"])]:
             a.num("promotion_base", v["base"], "只", key=tier, note=n)
             a.num("promotion_promoted", v["promoted"], "只", key=tier, note=n)
             a.num("promotion_rate", v["rate"], "小数", key=tier, note=n)
-        a.num("limit_up_count", pr.get("limit_up_count"), "只", note="东财涨停池只数")
+        a.num("limit_up_count", pr.get("limit_up_count"), "只", note=f"{_pool_desc()}只数")
         if prev:
-            a.num("limit_up_count", pr.get("prev_limit_up_count"), "只", period=prev, note="前一交易日东财涨停池只数")
+            a.num("limit_up_count", pr.get("prev_limit_up_count"), "只", period=prev, note=f"前一交易日{_pool_desc()}只数")
 
     cp: dict = result.get("consec_premium") or {}
     if a.block("consec_premium", cp):
@@ -142,7 +174,8 @@ def shortline_emotion_map(result: dict, ctx: dict) -> dict:
         a.text("ladder_note", lg.get("note"))
 
     extra = {"date": day, "prev_date": prev, "settled": result.get("settled"), "text": render_metrics(result), "result": result,
-             "computation": _computation("shortline_emotion.build_metrics", {"date": day})}
+             "computation": _computation("shortline_emotion.build_metrics", {"date": day},
+                                          local_note="本地历史库（通达信）涨停 / 炸板 / 昨日涨停池 + 当日日线（历史回填）")}
     return a.finish(bool(result.get("settled")), extra, "情绪指标四项都没算出来")
 
 
@@ -154,14 +187,14 @@ def shortline_daily_map(result: dict, ctx: dict) -> dict:
     day, prev = result["date"], result.get("prev_date")
     a = _Acc(ctx, day)
     r: dict = result.get("readings") or {}
-    a.num("limit_up_count", r.get("limit_up"), "只", note="东财涨停池只数")
+    a.num("limit_up_count", r.get("limit_up"), "只", note=f"{_pool_desc()}只数")
     a.num("ladder_highest", r.get("highest_board"), "板")
     a.num("broken_rate", r.get("broken_rate"), "小数", note="炸板 ÷ (涨停 + 炸板)")
-    n = f"{prev} 涨停股在 {day} 的表现；定稿记录（东财昨日涨停池当日表现）"
+    n = f"{prev} 涨停股在 {day} 的表现；{_src_note({'source': 'settled'})}"
     a.num("money_effect_sample", r.get("sample"), "只", note=n)
     a.num("money_effect_median_ret", r.get("money_effect"), "%", note=n)
     a.num("loss_deep5_count", r.get("deep_loss"), "只", note=n + "；跌幅 ≥ 5%")
-    n = f"{prev} 首板在 {day} 仍涨停的比例（以东财涨停池成员为准）"
+    n = f"{prev} 首板在 {day} 仍涨停的比例（以{_pool_desc()}成员为准）"
     a.num("promotion_base", r.get("promotion_base"), "只", key="1进2", note=n)
     a.num("promotion_promoted", r.get("promotion_promoted"), "只", key="1进2", note=n)
     a.num("promotion_rate", r.get("promotion_1to2"), "小数", key="1进2", note=n)
@@ -169,7 +202,8 @@ def shortline_daily_map(result: dict, ctx: dict) -> dict:
     for k, why in (r.get("reasons") or {}).items():
         a.missing.append({"field": fields.get(k, k), "period": day, "reason": why})
     extra = {"date": day, "prev_date": prev, "settled": result.get("settled"), "text": render_daily(result), "result": result,
-             "computation": _computation("shortline_emotion.build_daily", {"date": day})}
+             "computation": _computation("shortline_emotion.build_daily", {"date": day},
+                                          local_note="本地历史库（通达信）涨停 / 炸板 / 昨日涨停池 + 当日日线（历史回填）")}
     return a.finish(bool(result.get("settled")), extra, "每日情绪读数一项都没算出来")
 
 
@@ -181,18 +215,19 @@ def shortline_settled_map(result: dict, ctx: dict) -> dict:
     day, prev = result["date"], result.get("prev_date")
     a = _Acc(ctx, day)
     if a.block("settled_pool", result):
-        a.num("settled_sample", result.get("sample"), "只", note=f"{prev} 收盘涨停、在 {day} 有表现记录的只数；定稿记录（东财昨日涨停池当日表现）")
+        a.num("settled_sample", result.get("sample"), "只", note=f"{prev} 收盘涨停、在 {day} 有表现记录的只数；{_src_note({'source': 'settled'})}")
         for r in result.get("rows") or []:
             k = r["code"]
             a.text("settled_name", r.get("name"), key=k)
             a.num("settled_ret", r.get("ret"), "%", key=k, note=f"{day} 涨跌幅")
             a.num("settled_prev_boards", r.get("prev_boards"), "板", key=k, note=f"{prev} 的连板数")
             a.text("settled_seal_time", r.get("seal_time"), key=k, note=f"{prev} 的最后封板时间（HHMMSS），不是首封")
-            a.text("settled_sector", r.get("sector"), key=k, note="东财行业（不是题材）")
+            a.text("settled_sector", r.get("sector"), key=k, note=f"{_industry_desc()}（不是题材）")
             if r.get("limit_up") is not None:
                 a.text("settled_limit_up", "是" if r["limit_up"] else "否", key=k, note=f"{day} 收盘是否在涨停价（按这只票自己的涨跌幅制度）")
     extra = {"date": day, "prev_date": prev, "settled": result.get("settled"), "text": render_settled(result), "result": result,
-             "computation": _computation("shortline_emotion.build_settled", {"date": day}, "取东财昨日涨停池")}
+             "computation": _computation("shortline_emotion.build_settled", {"date": day}, "取东财昨日涨停池",
+                                         local_note="取本地历史库（通达信）涨停池 / 当日日线复权环比（历史回填）")}
     return a.finish(bool(result.get("settled")), extra, "昨日涨停股当日表现没取到")
 
 
@@ -216,7 +251,7 @@ def shortline_structure_map(result: dict, ctx: dict) -> dict:
     day = result["date"]
     a = _Acc(ctx, day)
     if a.block("structure", result):
-        a.num("limit_up_count", result.get("limit_up"), "只", note="东财涨停池只数")
+        a.num("limit_up_count", result.get("limit_up"), "只", note=f"{_pool_desc()}只数")
         n = "按当天的涨跌幅上限归类（10% 含主板 ST 当时的 5%）"
         for k, c in (result.get("mix") or {}).items():
             a.num("structure_mix_count", c, "只", key=k, note=n)
@@ -228,8 +263,8 @@ def shortline_structure_map(result: dict, ctx: dict) -> dict:
         for x in result.get("leaders") or []:
             k = x["code"]
             a.text("leader_name", x.get("name"), key=k)
-            a.num("leader_boards", x.get("boards"), "板", key=k, note="东财连板数")
-            a.text("leader_sector", x.get("sector"), key=k, note="东财行业（不是题材）")
+            a.num("leader_boards", x.get("boards"), "板", key=k, note=_boards_desc())
+            a.text("leader_sector", x.get("sector"), key=k, note=f"{_industry_desc()}（不是题材）")
             a.text("leader_first_seal", x.get("first_seal"), key=k, note="首封时间（HHMMSS）")
         for kind, f in (result.get("fields") or {}).items():
             if f:
@@ -240,7 +275,8 @@ def shortline_structure_map(result: dict, ctx: dict) -> dict:
                 a.missing.append({"field": "raw_fields", "period": day, "reason": f"{POOLS.get(kind, kind)}{why}"})
     extra = {"date": day, "settled": result.get("settled"), "text": render_structure(result), "result": result,
              "fields_unknown": result.get("fields_unknown") or {},
-             "computation": _computation("shortline_structure.build_structure", {"date": day})}
+             "computation": _computation("shortline_structure.build_structure", {"date": day},
+                                          local_note="本地历史库（通达信）涨停 / 炸板 / 跌停 / 昨日涨停池（历史回填）")}
     return a.finish(bool(result.get("settled")), extra, "涨停结构没取到")
 
 
@@ -276,7 +312,8 @@ def shortline_cycle_map(result: dict, ctx: dict) -> dict:
         if cy.get("window") and cy.get("requested_window") and cy["window"] < cy["requested_window"]:
             a.degraded.append(f"窗口只凑到 {cy['window']}/{cy['requested_window']} 个交易日（部分日子涨停池没取到）")
     extra = {"date": day, "text": render_cycle(cy or {}),
-             "result": result, "computation": _computation("shortline_emotion.build_cycle", {"date": day, "lookback": ctx["args"].get("lookback", 10)})}
+             "result": result, "computation": _computation("shortline_emotion.build_cycle", {"date": day, "lookback": ctx["args"].get("lookback", 10)},
+                                                            local_note="本地历史库（通达信）涨停 / 炸板池窗口（历史回填）")}
     return a.finish(bool(result.get("settled")), extra, "情绪周期没算出来")
 
 
@@ -296,7 +333,7 @@ def shortline_facts_map(result: dict, ctx: dict) -> dict:
         a.num("seal_late", sq["late_seal"], "只", note="14:30 后才最终封住")
         a.num("seal_reopened", sq["reopened"], "只", note="开过板又回封")
         a.num("seal_avg_broken_times", sq["avg_broken_times"], "次")
-        a.num("broken_pool_count", sq["broken_pool"], "只", note="东财炸板池")
+        a.num("broken_pool_count", sq["broken_pool"], "只", note=_zb_desc())
         a.num("broken_rate", sq["broken_rate"], "小数", note="炸板 ÷ (涨停 + 炸板)")
         a.num("seal_ever_opened_rate", sq["ever_opened_rate"], "小数", note="涨停股里盘中开过板的比例，不是炸板率")
 
@@ -309,7 +346,7 @@ def shortline_facts_map(result: dict, ctx: dict) -> dict:
         a.num("loss_deep7_count", le["deep_loss_7_count"], "只", note=n + "；跌幅 ≥ 7%")
         a.num("loss_limit_down_count", le["limit_down_count"], "只", note=n + "；按各自涨跌幅制度判跌停")
         a.num("loss_worst_ret", le["worst"], "%", note=n)
-        a.num("limit_down_count", le.get("market_limit_down"), "只", note="全市场东财跌停池（不限于昨日涨停股）")
+        a.num("limit_down_count", le.get("market_limit_down"), "只", note=f"全市场{_dt_desc()}（不限于昨日涨停股）")
         rec = le.get("prev_broken_recovery")
         if isinstance(rec, dict):
             a.num("prev_broken_recovery_avg_ret", rec.get("avg"), "%", note=f"{prev} 炸板股在 {day} 的平均涨跌")
@@ -327,7 +364,7 @@ def shortline_facts_map(result: dict, ctx: dict) -> dict:
 
     th: dict = result.get("themes") or {}
     if a.block("themes", th):
-        a.num("theme_count", th.get("theme_count"), "个", note="有涨停的东财所属行业个数")
+        a.num("theme_count", th.get("theme_count"), "个", note=f"有涨停的{_industry_desc()}个数")
         a.num("theme_concentration", th.get("concentration"), "小数", note="第一方向涨停 ÷ 全部涨停")
         for t in th.get("themes") or []:
             k = t["sector"]
@@ -364,7 +401,8 @@ def shortline_facts_map(result: dict, ctx: dict) -> dict:
             a.missing.append({"field": "board_promotion_rate", "period": day, "reason": "前一交易日涨停池未取得"})
 
     extra = {"date": day, "prev_date": prev, "settled": result.get("settled"), "text": render_facts(result), "result": result,
-             "computation": _computation("shortline_facts.build_facts", {"date": day})}
+             "computation": _computation("shortline_facts.build_facts", {"date": day},
+                                          local_note="本地历史库（通达信）涨停 / 炸板 / 跌停 / 昨日涨停池 + 当日日线（历史回填）")}
     return a.finish(bool(result.get("settled")), extra, "盘面事实六张表都没算出来")
 
 
@@ -379,10 +417,10 @@ def shortline_themes_map(result: dict, ctx: dict) -> dict:
         src = tree.get("source_note") or ""
         a.num("topic_count", tree.get("tag_count"), "个", note="当天有涨停或昨日有涨停的事件题材个数（已滤掉国企改革、破净等属性词）")
         a.num("topic_concentration", tree.get("concentration"), "小数", note="第一题材涨停 ÷ 全部涨停")
-        a.num("reason_covered", tree.get("covered"), "只", note="涨停原因对上当天东财涨停池的只数；" + src)
-        a.num("reason_coverage_rate", tree.get("coverage_rate"), "小数", note="涨停原因覆盖 ÷ 东财涨停只数")
+        a.num("reason_covered", tree.get("covered"), "只", note=f"涨停原因对上当天{_pool_desc()}的只数；" + src)
+        a.num("reason_coverage_rate", tree.get("coverage_rate"), "小数", note=f"涨停原因覆盖 ÷ {_pool_desc()}只数")
         a.num("prev_reason_covered", tree.get("prev_covered"), "只", note=f"{prev} 涨停股里有事件题材的只数")
-        a.num("prev_limit_up_total", tree.get("prev_total"), "只", note=f"{prev} 东财涨停池只数")
+        a.num("prev_limit_up_total", tree.get("prev_total"), "只", note=f"{prev} {_pool_desc()}只数")
         n = f"按涨停原因串归组（一只票可属于多个题材）；昨日 = {prev}"
         for t in tree.get("themes") or []:
             k = t["tag"]
@@ -391,7 +429,7 @@ def shortline_themes_map(result: dict, ctx: dict) -> dict:
             a.num("topic_first_boards", t["first_boards"], "只", key=k)
             a.num("topic_consec_boards", t["consec_boards"], "只", key=k)
             a.num("topic_highest", t["highest"], "板", key=k)
-            a.num("topic_broken", t["broken"], "只", key=k, note="东财炸板池里属于这个题材的（今天没涨停的用昨日题材串归组）")
+            a.num("topic_broken", t["broken"], "只", key=k, note=f"{_zb_desc()}里属于这个题材的（今天没涨停的用昨日题材串归组）")
             a.num("topic_limit_down", t["limit_down"], "只", key=k)
             a.num("topic_broken_rate", t.get("broken_rate"), "小数", key=k, note="炸板 ÷ (涨停 + 炸板)")
             a.text("topic_first_seal", t.get("first_seal"), key=k, note="该题材第一只涨停的首封时间（HHMMSS）")
@@ -406,7 +444,8 @@ def shortline_themes_map(result: dict, ctx: dict) -> dict:
             a.degraded.append("昨日涨停池或昨日题材串没取到，题材新旧与延续没法判断")
     extra = {"date": day, "prev_date": prev, "settled": result.get("settled"), "text": render_themes(result), "result": result,
              "computation": _computation("shortline_themes.build_themes", {"date": day, "top": result.get("top")},
-                                         "题材串取问财(配了 IWENCAI_API_KEY)或同花顺涨停揭秘,池子取东财涨停 / 炸板 / 跌停池")}
+                                         "题材串取问财(配了 IWENCAI_API_KEY)或同花顺涨停揭秘,池子取东财涨停 / 炸板 / 跌停池",
+                                         local_note="题材串取本地历史库（通达信）zt_pool.涨停原因,池子取本地历史库（通达信）涨停 / 炸板 / 跌停池")}
     return a.finish(bool(result.get("settled")), extra, "题材事件树没算出来")
 
 
@@ -417,8 +456,8 @@ def shortline_firstboard_map(result: dict, ctx: dict) -> dict:
     day = result["date"]
     a = _Acc(ctx, day)
     if a.block("firstboard", result):
-        a.num("limit_up_count", result.get("total_limit_up"), "只", note="东财涨停池只数")
-        a.num("first_board_count", result.get("first_count"), "只", note="东财连板数 = 1（含反包）")
+        a.num("limit_up_count", result.get("total_limit_up"), "只", note=f"{_pool_desc()}只数")
+        a.num("first_board_count", result.get("first_count"), "只", note=f"{_boards_desc()} = 1（含反包）")
         a.num("first_board_rebound_count", result.get("rebound_count"), "只", note="连板数 1 但涨停统计 N 天 M 板（M ≥ 2）的反包票")
         if result.get("reason_available"):
             a.num("first_board_reason_covered", result.get("reason_covered"), "只", note=result.get("reason_note"))
@@ -432,10 +471,12 @@ def shortline_firstboard_map(result: dict, ctx: dict) -> dict:
             a.num("first_board_ret", s.get("ret"), "%", key=k)
             a.num("first_board_amount", s.get("amount"), "元", key=k, note="成交额")
             a.num("first_board_float_cap", s.get("float_cap"), "元", key=k, note="流通市值")
-            a.text("first_board_reason", s.get("reason"), key=k, note="源站编辑归因，非公司确认")
+            a.text("first_board_reason", s.get("reason"), key=k,
+                   note=f"{_reason_desc()}（源站编辑归因，非公司确认）" if _local_active() else "源站编辑归因，非公司确认")
     extra = {"date": day, "settled": result.get("settled"), "text": render_firstboard(result), "result": result,
              "computation": _computation("shortline_themes.build_firstboard", {"date": day},
-                                         "名单取东财涨停池,原因取问财(配了 IWENCAI_API_KEY)或同花顺涨停揭秘")}
+                                         "名单取东财涨停池,原因取问财(配了 IWENCAI_API_KEY)或同花顺涨停揭秘",
+                                         local_note="名单取本地历史库（通达信）涨停池,原因取本地历史库 zt_pool.涨停原因")}
     return a.finish(bool(result.get("settled")), extra, "首板名单没算出来")
 
 
@@ -538,9 +579,9 @@ def shortline_board_ladder_map(result: dict, ctx: dict) -> dict:
     a = _Acc(ctx, day)
     lad: dict = result.get("ladder") or {}
     if a.block("board_ladder", lad):
-        a.num("limit_up_count", lad.get("total_limit_up"), "只", note="东财涨停池只数")
+        a.num("limit_up_count", lad.get("total_limit_up"), "只", note=f"{_pool_desc()}只数")
         a.num("ladder_highest", lad.get("highest"), "板")
-        a.num("consec_count", lad.get("consec_count"), "只", note="东财连板数 ≥ 2")
+        a.num("consec_count", lad.get("consec_count"), "只", note=f"{_boards_desc()} ≥ 2")
         for lv in lad.get("levels") or []:
             k = f"{lv['boards']}板"
             a.num("ladder_tier_count", len(lv["stocks"]), "只", key=k)
@@ -550,8 +591,9 @@ def shortline_board_ladder_map(result: dict, ctx: dict) -> dict:
                 a.num("ladder_tier_promoted", lv["promoted"], "只", key=k, note=n)
                 a.num("ladder_tier_promotion_rate", lv.get("rate"), "小数", key=k, note=n)
             for st in lv["stocks"]:
+                missing_reason = ("本地库没有涨停原因" if _local_active() else "同花顺不收录北交所") if st.get("board") == "北交所" else "原因没取到"
                 a.text("ladder_stock", f"{st['name']}（{st['code']}）｜{st['label']}｜首封 {st.get('first_seal') or '—'}"
-                       f"｜开板 {st['broken_times']} 次｜{st['reason'] or ('同花顺不收录北交所' if st.get('board') == '北交所' else '原因没取到')}", key=st["code"], note="原因是源站编辑归因，非公司确认")
+                       f"｜开板 {st['broken_times']} 次｜{st['reason'] or missing_reason}", key=st["code"], note="原因是源站编辑归因，非公司确认")
             for f in lv["fell"]:
                 a.text("ladder_fell", f"{f['name']}（{f['code']}）｜昨日 {f['prev_label']}｜今天{f['outcome']}", key=f["code"])
                 a.num("ladder_fell_ret", f.get("ret"), "%", key=f["code"], note=f"{prev} 涨停、{day} 没再涨停的当天涨跌幅（定稿记录优先）")
@@ -569,7 +611,8 @@ def shortline_board_ladder_map(result: dict, ctx: dict) -> dict:
             a.missing.append({"field": "ladder_stock_reason", "period": day, "reason": lad.get("reason_note") or "涨停原因没取到"})
     extra = {"date": day, "prev_date": prev, "settled": result.get("settled"), "text": render_board_ladder(result), "result": result,
              "computation": _computation("shortline_boards.build_board_ladder", {"date": day},
-                                         "池子取东财涨停 / 炸板 / 跌停 / 昨日涨停池,原因取问财(配了 IWENCAI_API_KEY)或同花顺涨停揭秘")}
+                                         "池子取东财涨停 / 炸板 / 跌停 / 昨日涨停池,原因取问财(配了 IWENCAI_API_KEY)或同花顺涨停揭秘",
+                                         local_note="池子取本地历史库（通达信）涨停 / 炸板 / 跌停 / 昨日涨停池,原因取本地历史库 zt_pool.涨停原因")}
     return a.finish(bool(result.get("settled")), extra, "连板天梯没算出来")
 
 
@@ -585,8 +628,8 @@ def shortline_theme_rotation_map(result: dict, ctx: dict) -> dict:
         span = f"{dates[0]}..{dates[-1]}"
         for d in rot.get("days") or []:
             if d["available"]:
-                a.num("limit_up_count", d["limit_up"], "只", period=d["date"], note="东财涨停池只数")
-                a.num("reason_covered", d["covered"], "只", period=d["date"], note="涨停原因里有事件题材、且对上东财涨停池的只数")
+                a.num("limit_up_count", d["limit_up"], "只", period=d["date"], note=f"{_pool_desc()}只数")
+                a.num("reason_covered", d["covered"], "只", period=d["date"], note=f"涨停原因里有事件题材、且对上{_pool_desc()}的只数")
             else:
                 a.missing.append({"field": "rotation_day", "period": d["date"], "reason": d["reason"]})
             if d.get("unknown"):
@@ -602,5 +645,6 @@ def shortline_theme_rotation_map(result: dict, ctx: dict) -> dict:
             a.num("rotation_topic_top3_days", t["top3_days"], "天", period=span, key=k)
     extra = {"date": day, "days": result.get("days"), "settled": result.get("settled"), "text": render_theme_rotation(result), "result": result,
              "computation": _computation("shortline_boards.build_theme_rotation", {"date": day, "days": result.get("days")},
-                                         "每天的东财涨停池 + 问财(配了 IWENCAI_API_KEY)或同花顺涨停揭秘的涨停原因")}
+                                         "每天的东财涨停池 + 问财(配了 IWENCAI_API_KEY)或同花顺涨停揭秘的涨停原因",
+                                         local_note="每天的本地历史库（通达信）涨停池 + zt_pool.涨停原因（历史回填）")}
     return a.finish(bool(result.get("settled")), extra, "题材轮动没算出来")

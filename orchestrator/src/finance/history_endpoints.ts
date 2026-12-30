@@ -6,7 +6,8 @@
  *
  * 约定:
  * - 只读、不写盘、不写快照、不启动子进程、不联网;来源一律标 `archive-derived`。
- * - 今日 / 未来 / 覆盖范围外 / 非交易日 / 无数据 → 返回 null,由现有实时取数路径继续。
+ * - 未定稿(今日盘中/今日 DB 未写入) / 未来 / 覆盖范围外 / 非交易日 → 返回 null,由现有实时取数路径继续;
+ *   覆盖内合法空集(零跌停日/无龙虎榜日/空池)返回 DB 定稿空结果(partial/计数 0),不回落实时。
  * - 金额由 `readLhbDaily` 从元换算为万元(÷10000,保留 1 位小数),缺值不补 0。
  * - ⛔ 仅用于本地复盘与展示;不写入模型提示词之外的未授权出口。
  */
@@ -33,6 +34,12 @@ import {
 } from "./history_derived.ts";
 import { isShortlineLocalEndpoint, runShortlineLocalEndpoint } from "./shortline_history.ts";
 import {
+  historyRequiredTablesForEndpoint,
+  isPoolHistoryEndpoint,
+  loadHistoryPolicy,
+} from "./history_policy.ts";
+import type { HistoryReadOptions } from "./history_coverage.ts";
+import {
   HistoryDbError,
   duckHasTable,
   duckQuery,
@@ -43,8 +50,11 @@ import {
   type DuckQueryOptions,
 } from "./history_duckdb.ts";
 
-function qopts(signal?: AbortSignal): DuckQueryOptions {
-  return signal ? { signal } : {};
+function qopts(signal?: AbortSignal, now?: Date): HistoryReadOptions {
+  return {
+    ...(signal ? { signal } : {}),
+    ...(now ? { referenceNow: now } : {}),
+  };
 }
 
 function unavailableError(e: unknown, what: string): HistoryDbError {
@@ -60,7 +70,7 @@ const POOL_ENDPOINTS = new Set(["em_zt_pool", "em_zb_pool", "em_dt_pool", "em_yz
 
 /** 该端点是否由历史适配层分流(供服务层判断快照来源作用域;是否真正走 DuckDB 还看环境开关)。 */
 export function isHistoryEndpoint(endpoint: string): boolean {
-  return endpoint === ENDPOINT || POOL_ENDPOINTS.has(endpoint) || isShortlineLocalEndpoint(endpoint);
+  return endpoint === ENDPOINT || isPoolHistoryEndpoint(endpoint) || isShortlineLocalEndpoint(endpoint);
 }
 const DEFAULT_ENDPOINT_META = {
   layer: "3 信号",
@@ -200,12 +210,24 @@ export async function archiveDailyDragonTiger(
   const iso = normalizeHistoryDate(date);
   if (!iso) return null;
   const now = opts.now ?? new Date();
-  const today = localClock(now, SCHEDULE_TZ).day;
-  if (iso >= today) return null;
-
   const useDuck = isDuckDbHistoryEnabled();
+  const o = qopts(opts.signal, now);
+
+  if (useDuck) {
+    // 定稿日期优先读 DuckDB lhb_events(含今天收盘后 DB 已写入);fresh 只绕过快照,不改走实时。
+    const policy = await loadHistoryPolicy(["lhb_events"], now, o);
+    const decision = policy.decision(iso, ["lhb_events"]);
+    if (decision.error_code) {
+      throw new HistoryDbError(decision.error_code, decision.error_message ?? "历史数据库不可用");
+    }
+    if (!decision.settled) return null;
+  } else {
+    // 旧 .local/history 归档回退保持原有日期守卫(未设置 ASTOCK_HISTORY_DB 时)。
+    const today = localClock(now, SCHEDULE_TZ).day;
+    if (iso >= today) return null;
+  }
+
   const evidenceEndpoint = useDuck ? DUCK_EVIDENCE_ENDPOINT : EVIDENCE_ENDPOINT;
-  const o = qopts(opts.signal);
   const cov = await historyCoverage(dataRoot, o);
   if (!cov.available) {
     if (cov.error_code) throw new HistoryDbError(cov.error_code, cov.reason ?? "历史数据库不可用");
@@ -215,16 +237,17 @@ export async function archiveDailyDragonTiger(
   if (iso < cov.min_date || iso > cov.max_date) return null;
 
   const lhb = await readLhbDaily(dataRoot, iso, o);
-  if (!lhb.available || lhb.stocks.length === 0) {
-    if (lhb.error_code) throw new HistoryDbError(lhb.error_code, lhb.reason ?? "历史龙虎榜库不可用");
-    return null;
-  }
+  if (lhb.error_code) throw new HistoryDbError(lhb.error_code, lhb.reason ?? "历史龙虎榜库不可用");
+  // DuckDB 覆盖内无行 = 定稿空集,应返回空结果而不是回落实时;旧归档保持 return null 回退。
+  const coveredEmpty = useDuck && Boolean(lhb.covered) && lhb.stocks.length === 0;
+  if (!lhb.available && !coveredEmpty) return null;
 
+  const hadLhbRecords = lhb.stocks.length > 0;
   const minNetBuy = minNetBuyOf(opts.minNetBuy);
   const stocks = minNetBuy === null
     ? lhb.stocks
     : lhb.stocks.filter((s) => s.net_buy_wan !== null && s.net_buy_wan >= minNetBuy);
-  if (stocks.length === 0) return null;
+  if (stocks.length === 0 && !useDuck) return null;
 
   const limit = limitOf(opts.limit);
   const picked = pickForLimit(stocks, limit);
@@ -290,7 +313,12 @@ export async function archiveDailyDragonTiger(
         .relative(path.resolve(dataRoot), path.resolve(historyLhbDbPath(dataRoot)))
         .split(path.sep)
         .join("/");
-  const extraNote = [lhb.note, picked.note].filter((x): x is string => typeof x === "string" && x.length > 0).join("；");
+  const emptyNote = stocks.length === 0
+    ? (hadLhbRecords ? "按筛选条件无记录" : lhb.covered ? "该日无历史龙虎榜记录(覆盖内空集)" : "按筛选条件无记录")
+    : "";
+  const extraNote = [lhb.note, picked.note, emptyNote]
+    .filter((x): x is string => typeof x === "string" && x.length > 0)
+    .join("；");
   const envelope: Record<string, unknown> = {
     script: ENDPOINT,
     symbol: "MARKET",
@@ -307,6 +335,7 @@ export async function archiveDailyDragonTiger(
       date: iso,
       total_records: stocks.length,
       note: extraNote,
+      ...(stocks.length === 0 ? { degraded: emptyNote } : {}),
       raw_binding: useDuck ? "duckdb-lhb" : "archive-pack",
       raw_ref: rawRel,
     },
@@ -450,7 +479,7 @@ function buildPoolEnvelope(
   rows: PoolEndpointRow[],
   args: Record<string, unknown>,
   fetchedAt: string,
-  opts: { counts?: { zt: number; zb: number; dt: number }; table?: string } = {},
+  opts: { counts?: { zt: number; zb: number; dt: number }; table?: string; degraded?: string } = {},
 ): FetchResult {
   const t0 = Date.now();
   const evidence: ArchiveDragonTigerEvidence[] = [];
@@ -491,16 +520,17 @@ function buildPoolEnvelope(
     push("limit_up_count", c.zt, "只", "n/a");
     push("break_board_count", c.zb, "只", "n/a");
     push("limit_down_count", c.dt, "只", "n/a");
+    const degraded = opts.degraded ?? (c.zt === 0 ? "当日涨停池为空(定稿)" : undefined);
     const envelope: Record<string, unknown> = {
       script: endpoint,
       symbol: "MARKET",
       market: "CN",
-      status: "ok",
+      status: c.zt === 0 ? "partial" : "ok",
       fetched_at: fetchedAt,
       primary_source: HISTORY_ARCHIVE_SOURCE,
       used_sources: [HISTORY_ARCHIVE_SOURCE],
       evidence,
-      extra: { date: iso, archive_derived: true, raw_binding: "duckdb" },
+      extra: { date: iso, archive_derived: true, raw_binding: "duckdb", ...(degraded ? { degraded } : {}) },
       errors: [],
       missing: [],
     };
@@ -548,7 +578,9 @@ function buildPoolEnvelope(
   }
   if (rows.length === 0) {
     status = "partial";
-    extra.degraded = "池为空(当日无记录或均为 ST 默认已排除)";
+    extra.degraded = opts.degraded ?? "池为空(当日无记录或均为 ST 默认已排除)";
+  } else if (opts.degraded) {
+    extra.degraded = opts.degraded;
   }
   const envelope: Record<string, unknown> = {
     script: endpoint,
@@ -583,38 +615,32 @@ async function archivePoolEndpoint(
   signal?: AbortSignal,
 ): Promise<FetchResult | null> {
   if (!isDuckDbHistoryEnabled()) return null;
-  const today = localClock(now, SCHEDULE_TZ).day;
-  if (iso >= today) return null;
-  const o = qopts(signal);
+  const o = qopts(signal, now);
+  const required = historyRequiredTablesForEndpoint(endpoint) ?? [];
+  const policy = await loadHistoryPolicy(required, now, o);
+  const decision = policy.decision(iso, required);
+  if (decision.error_code) {
+    throw new HistoryDbError(decision.error_code, decision.error_message ?? "历史数据库不可用");
+  }
+  if (!decision.settled) return null;
   const cov = await historyCoverage(dataRoot, o);
   if (!cov.available) {
     if (cov.error_code) throw new HistoryDbError(cov.error_code, cov.reason ?? "历史数据库不可用");
     return null;
   }
-  if (!cov.min_date || !cov.max_date) return null;
-  if (iso < cov.min_date || iso > cov.max_date) return null;
-  // 非交易日 / 日历未覆盖:不构造 0 只池子的成功信封(继续走原路径)
-  if (!(await duckHasTable("trading_calendar", o))) {
-    throw new HistoryDbError("unavailable", "历史数据库缺少表 trading_calendar");
-  }
-  const calRow = await duckQueryOne(
-    "SELECT 1 AS ok FROM trading_calendar WHERE trade_date = CAST(? AS DATE) LIMIT 1",
-    [iso],
-    o,
-  );
-  if (!calRow) return null;
   const fetchedAt = poolFetchedAt(cov.built_at, now);
   try {
     if (endpoint === "em_limit_up_sentiment") {
       const snap = await loadDailySnapshot(iso, o);
-      const zt = await loadDuckPool("zt_pool", iso, snap, o);
-      const zb = await loadDuckPool("zb_pool", iso, snap, o);
-      const dt = await loadDuckPool("dt_pool", iso, snap, o);
+      const [zt, zb, dt] = await Promise.all([
+        loadDuckPool("zt_pool", iso, snap, o),
+        loadDuckPool("zb_pool", iso, snap, o),
+        loadDuckPool("dt_pool", iso, snap, o),
+      ]);
       for (const [name, data] of [["zt_pool", zt], ["zb_pool", zb], ["dt_pool", dt]] as const) {
         if (!data.exists) throw new HistoryDbError("unavailable", `历史数据库缺少表 ${name}`);
+        if (!data.covered) return null;
       }
-      if (!zt.covered || !zb.covered || !dt.covered) return null;
-      if (!zt.rows.length || !zb.rows.length || !dt.rows.length) return null;
       return buildPoolEnvelope(endpoint, iso, [], args, fetchedAt, {
         counts: { zt: zt.rows.length, zb: zb.rows.length, dt: dt.rows.length },
         table: "zt_pool/zb_pool/dt_pool",
@@ -635,17 +661,26 @@ async function archivePoolEndpoint(
         o,
       );
       const prevIso = normalizeHistoryDate(prevRow?.d === undefined ? null : String(prevRow.d));
-      if (!prevIso) return null;
+      if (!prevIso) {
+        return buildPoolEnvelope(poolEndpoint, iso, [], args, fetchedAt, {
+          table: "zt_pool",
+          degraded: "历史交易日历缺少上一交易日,昨日涨停池无法计算",
+        });
+      }
       const prevSnap = await loadDailySnapshot(prevIso, o);
       const prevZt = await loadDuckPool("zt_pool", prevIso, prevSnap, o);
       if (!prevZt.exists) throw new HistoryDbError("unavailable", "历史数据库缺少表 zt_pool");
-      if (!prevZt.covered || !prevZt.rows.length) return null;
+      if (!prevZt.covered) {
+        return buildPoolEnvelope(poolEndpoint, iso, [], args, fetchedAt, {
+          table: "zt_pool",
+          degraded: `前一交易日 ${prevIso} 不在历史库 zt_pool 覆盖范围内`,
+        });
+      }
       const dailyRows = await duckQuery(
         "SELECT code, close, pct_chg, turnover_rate, amplitude FROM daily WHERE trade_date = CAST(? AS DATE)",
         [iso],
         o,
       );
-      if (!dailyRows.length) return null;
       const byCode = new Map<string, { close: number | null; pct: number | null; turnover: number | null; amplitude: number | null }>();
       for (const r of dailyRows) {
         byCode.set(String(r.code ?? "").trim(), {
@@ -655,7 +690,9 @@ async function archivePoolEndpoint(
           amplitude: finiteNumber(r.amplitude),
         });
       }
-      const industry = await loadIndustryMap(prevZt.rows.map((r) => r.code), prevIso, o);
+      const industry = prevZt.rows.length
+        ? await loadIndustryMap(prevZt.rows.map((r) => r.code), prevIso, o)
+        : new Map<string, string>();
       const rows: PoolEndpointRow[] = prevZt.rows.map((r) => {
         const cur = byCode.get(r.code);
         return {
@@ -667,14 +704,24 @@ async function archivePoolEndpoint(
           values: { pct: cur?.pct ?? null, y_limit_days: r.boards, turnover: cur?.turnover ?? null },
         };
       });
-      return buildPoolEnvelope(poolEndpoint, iso, rows, args, fetchedAt, { table: "zt_pool" });
+      const degraded = rows.length === 0
+        ? "前一交易日涨停池为空(定稿)"
+        : dailyRows.length === 0
+          ? `目标日 ${iso} 的 daily 无行情,涨跌幅/换手率为空`
+          : undefined;
+      return buildPoolEnvelope(poolEndpoint, iso, rows, args, fetchedAt, {
+        table: "zt_pool",
+        ...(degraded ? { degraded } : {}),
+      });
     }
     const table = POOL_SPECS[poolEndpoint].table as "zt_pool" | "zb_pool" | "dt_pool";
     const snap = await loadDailySnapshot(iso, o);
     const data = await loadDuckPool(table, iso, snap, o);
     if (!data.exists) throw new HistoryDbError("unavailable", `历史数据库缺少表 ${table}`);
-    if (!data.covered || !data.rows.length) return null;
-    const industry = await loadIndustryMap(data.rows.map((r) => r.code), iso, o);
+    if (!data.covered) return null;
+    const industry = data.rows.length
+      ? await loadIndustryMap(data.rows.map((r) => r.code), iso, o)
+      : new Map<string, string>();
     const rows = poolRowsFromDuck(poolEndpoint, data.rows, industry, iso);
     return buildPoolEnvelope(poolEndpoint, iso, rows, args, fetchedAt, { table });
   } catch (e) {
@@ -687,7 +734,7 @@ async function archivePoolEndpoint(
  * - `em_daily_dragon_tiger`: trade_date 的历史日期读本地历史龙虎榜;
  * - DuckDB 模式下额外支持 `em_zt_pool` / `em_zb_pool` / `em_dt_pool` / `em_yzt_pool` /
  *   `em_limit_up_sentiment` 的 `date` / `trade_date` / `date_compact`(YYYYMMDD/YYYY-MM-DD)
- *   历史日期;今日/未覆盖/fresh 返回 null。
+ *   历史/今日已定稿且覆盖的日期;未定稿(今日盘中/DB 未写入)/未覆盖返回 null。fresh 不再绕过本地 DB。
  * 命中时返回与 `fetchEndpoint` 的 `FetchResult` 兼容的对象(null = 不适用,继续原路径)。
  */
 export async function historyEndpointResult(

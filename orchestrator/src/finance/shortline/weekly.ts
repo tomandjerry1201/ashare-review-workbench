@@ -14,12 +14,13 @@ import { klineBars } from "../abnormal.ts";
 import { SCHEDULE_TZ, failedNote, pool } from "../schedule.ts";
 import { consistencyFor, dailySeries, noteOf, retentionFloor, roundTo, validDate } from "./history.ts";
 import { preloadHistoryDays } from "../history_derived.ts";
-import { readHistoryStructureEnvelope, useLocalHistoryDay, viewHistoryEligibility } from "../history_batch.ts";
+import { readHistoryStructureEnvelope, viewHistoryEligibility } from "../history_batch.ts";
+import type { HistoryTableName } from "../history_policy.ts";
 
 export const WEEKLY_DAYS = 5;
 const CONCURRENCY = 3;
 const KLINE_MAX_AGE_MS = 5 * 60 * 1000;
-export const WEEKLY_SOURCE = "东财涨停 / 炸板 / 昨日涨停池(cn_shortline_daily、cn_shortline_structure,已收盘的日子读缓存)+ 腾讯前复权日 K(tx_kline)";
+export const WEEKLY_SOURCE = "涨停 / 炸板 / 昨日涨停池(历史定稿日读本地历史库通达信口径,实时读东财;cn_shortline_daily、cn_shortline_structure,已收盘的日子读缓存)+ 腾讯前复权日 K(tx_kline)";
 
 export interface Leader { code: string; name: string; boards: number | null; sector: string; first_seal: string }
 
@@ -107,17 +108,17 @@ export async function shortlineWeekly(ctx: ServiceContext, query: Record<string,
 
   const { series, gaps } = await dailySeries(ctx, date, WEEKLY_DAYS, refresh, signal, now);
   const hist = await viewHistoryEligibility(ctx.dataRoot, now, signal);
-  const localDates = new Set(
-    series.map((s) => s.date).filter((d) => useLocalHistoryDay(d, date, hist.today, refresh, hist.covers)),
-  );
+  const localTables: HistoryTableName[] = ["daily", "zt_pool", "zb_pool", "dt_pool"];
+  const localDates = new Set(series.map((s) => s.date).filter((d) => hist.useLocal(d, localTables)));
   if (localDates.size) {
-    await preloadHistoryDays(ctx.dataRoot, [...localDates], { needStructure: true, query: { signal } });
+    await preloadHistoryDays(ctx.dataRoot, [...localDates], { needStructure: true, query: { signal, referenceNow: now } });
   }
   const oldest = retentionFloor(now);
   const structures = await pool(series.map((s) => s.date), CONCURRENCY, async (d) => {
     if (localDates.has(d)) {
-      const local = await readHistoryStructureEnvelope(ctx.dataRoot, d, { signal });
+      const local = await readHistoryStructureEnvelope(ctx.dataRoot, d, { signal, referenceNow: now });
       if (local) return { ...leadersOf(local.envelope), note: "" };
+      return { leaders: [], total: null, note: "本地历史库该日结构不可用" };
     }
     try {
       const r = await fetchEndpoint(ctx, { endpoint: "cn_shortline_structure", args: { date: d }, consistency: consistencyFor(d, oldest, refresh && d === date), signal });
@@ -137,7 +138,11 @@ export async function shortlineWeekly(ctx: ServiceContext, query: Record<string,
       leaders: st.leaders, leader_total: st.total, settled: s.settled, note };
   });
   const last = days[days.length - 1];
-  if (last && !last.leaders.length) gaps.push(`${last.date} 的最高标没取到,现在的最高标未知`);
+  if (last && !last.leaders.length) {
+    gaps.push(last.leader_total === 0
+      ? `${last.date} 涨停池为空(定稿),没有最高标`
+      : `${last.date} 的最高标没取到,现在的最高标未知`);
+  }
 
   // 龙头谱系:按上榜先后去重
   const firsts: { leader: Leader; day: string }[] = [];

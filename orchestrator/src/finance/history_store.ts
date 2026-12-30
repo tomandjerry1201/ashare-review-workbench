@@ -32,6 +32,11 @@ import {
   type DuckQueryOptions,
   type HistoryDbErrorCode,
 } from "./history_duckdb.ts";
+import {
+  effectiveCoverageCovers,
+  loadEffectiveTableCoverage,
+  type HistoryReadOptions,
+} from "./history_coverage.ts";
 
 const DEFAULT_META_CACHE_MS = 10_000;
 const queryCache = new Map<string, { at: number; value: unknown }>();
@@ -905,6 +910,8 @@ export interface LhbDailyResult {
   truncated: boolean;
   source: typeof HISTORY_ARCHIVE_SOURCE;
   note: string;
+  /** 目标日在 lhb_events 表覆盖范围内(覆盖内无行 = 合法空集) */
+  covered?: boolean;
   reason?: string;
   error_code?: HistoryDbErrorCode;
 }
@@ -912,7 +919,7 @@ export interface LhbDailyResult {
 async function readLhbDailyDuck(
   iso: string,
   base: LhbDailyResult,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<LhbDailyResult> {
   const dbPath = historyDuckDbPath();
   const inspected = inspectHistoryDuckDbFile(dbPath);
@@ -921,6 +928,9 @@ async function readLhbDailyDuck(
     if (!(await duckHasTable("lhb_events", opts))) {
       return { ...base, reason: "历史龙虎榜库不可用: 缺少表 lhb_events", error_code: "unavailable" };
     }
+    // 有效覆盖上限:实际行范围 + 表级元数据/已完成交易日高水位(历史尾部/今日空集都能识别)。
+    const cov = await loadEffectiveTableCoverage("lhb_events", opts);
+    const covered = effectiveCoverageCovers(cov, iso);
     const rows = await duckQuery(
       `SELECT code, name,
               COALESCE(NULLIF(reason_raw, ''), reason_norm, '') AS reason,
@@ -946,7 +956,13 @@ async function readLhbDailyDuck(
       turnover_pct: roundOrNull(r.turnover, 2),
     }));
     if (!stocks.length) {
-      return { ...base, note: "该日无历史龙虎榜记录(非交易日、日期未覆盖或当日无上榜)" };
+      return {
+        ...base,
+        covered,
+        note: covered
+          ? "该日无历史龙虎榜记录(覆盖内空集,当日无上榜)"
+          : "该日无历史龙虎榜记录(非交易日、日期未覆盖或当日无上榜)",
+      };
     }
     return {
       available: true,
@@ -955,6 +971,7 @@ async function readLhbDailyDuck(
       stocks,
       truncated: false,
       source: HISTORY_ARCHIVE_SOURCE,
+      covered,
       note: "来自 DuckDB lhb_events;金额元→万元(÷10000,保留 1 位小数,同 sources/eastmoney.py _wan),非实时东财原值",
     };
   } catch (e) {
@@ -971,7 +988,7 @@ async function readLhbDailyDuck(
 export async function readLhbDaily(
   dataRoot: string,
   date: string,
-  opts: DuckQueryOptions = {},
+  opts: HistoryReadOptions = {},
 ): Promise<LhbDailyResult> {
   const iso = normalizeHistoryDate(date);
   const base: LhbDailyResult = {
@@ -981,6 +998,7 @@ export async function readLhbDaily(
     stocks: [],
     truncated: false,
     source: HISTORY_ARCHIVE_SOURCE,
+    covered: false,
     note: "",
   };
   if (!iso) return { ...base, reason: "日期要写成 YYYY-MM-DD 或 YYYYMMDD" };

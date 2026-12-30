@@ -67,7 +67,7 @@ export function CheckView({ c }: { c: Check }) {
   const results = safeArray<ItemResult>(c.results);
   return (
     <Section icon={ClipboardCheck} title={`${c.set_date} 晚写的条件 → ${c.date} 对账`}>
-      {c.provisional && <p role="status" className="mb-2 text-[12px] text-warning">{c.date} 还没收盘(或东财还没定稿):结果是暂定的,不计入累计战绩。</p>}
+      {c.provisional && <p role="status" className="mb-2 text-[12px] text-warning">{c.date} 还没收盘(或数据源还没定稿):结果是暂定的,不计入累计战绩。</p>}
       {results.length === 0 ? <p className="text-[13px] text-muted-foreground">{c.set_date} 那晚没写条件。</p> : (
         <div className="space-y-2">
           {results.map((x) => (

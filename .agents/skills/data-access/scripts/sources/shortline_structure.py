@@ -50,17 +50,18 @@ def _fields(kind: str, d: str) -> tuple[Optional[list[str]], str]:
 def build_structure(date: Optional[str] = None) -> dict:
     """端点 `cn_shortline_structure` 的入口。
 
-    ⚠️ 最高标按东财连板数(lbc);同高的多只按首封时间排、最多列 5 只,总数另给。
+    ⚠️ 最高标按涨停池连板数(lbc;历史为本地通达信口径,实时为东财);同高的多只按首封时间排、最多列 5 只,总数另给。
     ⚠️ 字段清单只说明上游这天回了哪些键,不说明值的口径有没有变。
     """
     d = S.review_day(date)
     base: dict = {"date": d, "settled": S.is_settled(d)}
+    src = S.pool_source_label()
     try:
         zt = S.pool("zt", d)
     except Exception as exc:  # noqa: BLE001
-        return {**base, "available": False, "reason": f"东财涨停池没取到({type(exc).__name__})"}
+        return {**base, "available": False, "reason": f"{src}涨停池没取到({type(exc).__name__})"}
     if not zt:
-        return {**base, "available": False, "reason": "东财涨停池为空(数据还没出,或超过东财保留期)"}
+        return {**base, "available": False, "reason": f"{src}涨停池为空(数据还没出,或超过保留期)"}
 
     n = len(zt)
     mix = {k: 0 for k in MIX}

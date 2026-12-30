@@ -1,0 +1,39 @@
+# Ashare Review Workbench 每日核心维护（staging 副本更新 + 短暂停服原子切换 + 健康检查/自动回滚）
+# 模板，不会自动安装。安装/启用见 deploy/README.md「9. 每日自动维护（systemd timer）」。
+#
+# 说明:
+# - 以 admin:admin 运行，与 astock.db / .local 属主一致；不要用 root 写库；
+# - 停/启 ashare-review-workbench.service 需要权限：admin 在本机有 NOPASSWD sudo 时 runner 自动用 `sudo -n systemctl`；
+#   因此本单元不能设置 NoNewPrivileges=true。若用其他授权方式，设置 SYSTEMCTL_BIN 指向包装脚本；
+# - 不要在此处写密钥：TDX key 由 runner 从 ~/.local/tdx-api-key.json（或已有环境变量）读取，不落日志；
+# - 运行环境变量与 ashare-review-workbench.service 保持一致（VRA_STATE_DIR / 取数并发与限流等）。
+
+[Unit]
+Description=Ashare Review Workbench astock.db daily maintenance (core stages)
+Documentation=file:///mnt/storage/projects/ashare-review-workbench/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/storage /mnt/storage/projects/ashare-review-workbench
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=admin
+Group=admin
+WorkingDirectory=/mnt/storage/projects/ashare-review-workbench
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=NODE_ENV=production
+Environment=ASTOCK_HISTORY_DB=/mnt/storage/data/astock/astock.db
+Environment=VRA_STATE_DIR=/mnt/storage/projects/ashare-review-workbench/.local/state
+Environment=VRA_FETCH_CONCURRENCY=4
+Environment=VRA_FETCH_QUEUE_TIMEOUT_MS=30000
+Environment=VRA_FETCH_MAX_BUFFER_MB=12
+Environment=VRA_EM_LOCK_TIMEOUT_SEC=45
+Environment=VRA_HTTP_CROSS_PROCESS_THROTTLE=1
+# runner 更新子进程超时（系统 kill 之前由 runner 自己收尾）；systemd 兜底略长。
+Environment=UPDATE_TIMEOUT_SEC=10800
+TimeoutStartSec=5h
+TimeoutStopSec=5min
+ExecStart=/mnt/storage/projects/ashare-review-workbench/scripts/astock/daily_update_runner.sh --mode core
+
+# 只 enable timer（timer 的 [Install] WantedBy=timers.target）；本 oneshot 服务不单独 enable。
