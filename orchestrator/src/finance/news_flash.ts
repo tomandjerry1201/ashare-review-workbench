@@ -1,7 +1,7 @@
 /**
  * 新闻快讯：东方财富 7x24 快讯抓取、落库与自适应轮询。
  *
- * 存储：业务主库 `<dataRoot>/data.sqlite3` 的 `news_flash` 表（迁移 v2）。
+ * 存储：业务主库 `<dataRoot>/data.sqlite3` 的 `news_flash` 表（迁移 v2）与 `news_flash_favorites` 收藏表（迁移 v3）。
  * 和行情历史库（DuckDB，只读）分开：快讯是应用自己的消息流，需要事务写入、去重、翻页和清理。
  *
  * 抓取纪律：
@@ -59,6 +59,8 @@ export interface NewsFlashItem {
   source: string;
   stocks: string[];
   fetched_at: string;
+  /** 是否已收藏（本机业务库，收藏的快讯不会被保留期清理） */
+  favorite: boolean;
 }
 
 export interface NewsFlashState {
@@ -82,6 +84,12 @@ export interface NewsFlashView {
   items: NewsFlashItem[];
   total: number;
   has_more: boolean;
+  /** 当前筛选（含关键词）下的收藏总数 */
+  favorite_total: number;
+  /** 当前页码（从 1 开始） */
+  page: number;
+  page_size: number;
+  page_count: number;
   source: string;
   generated_at: string;
   state: NewsFlashState;
@@ -91,6 +99,12 @@ export interface NewsFlashView {
     next_poll_at: string | null;
     now_hm: string;
   };
+}
+
+export interface NewsFlashFavoriteResult {
+  ok: true;
+  id: string;
+  favorite: boolean;
 }
 
 export interface NewsFlashDeps {
@@ -244,7 +258,7 @@ function normalizeItem(raw: RawNewsFlash, fetchedAt: string): NewsFlashItem | nu
     : [];
   return {
     id, published_at: publishedAt, sort_key: sortKey, title, summary, url,
-    source: NEWS_FLASH_SOURCE, stocks, fetched_at: fetchedAt,
+    source: NEWS_FLASH_SOURCE, stocks, fetched_at: fetchedAt, favorite: false,
   };
 }
 
@@ -364,7 +378,10 @@ async function fetchPage(pageIndex: number, sortEnd: string | null, deps: NewsFl
 function pruneOld(db: ReturnType<typeof openDb>, now: Date): void {
   try {
     const cutoff = beijingDateTime(new Date(now.getTime() - NEWS_FLASH_RETENTION_DAYS * 86_400_000));
-    db.prepare("DELETE FROM news_flash WHERE published_at < ?").run(cutoff);
+    db.prepare(
+      "DELETE FROM news_flash WHERE published_at < ? " +
+      "AND NOT EXISTS (SELECT 1 FROM news_flash_favorites f WHERE f.news_id = news_flash.id)",
+    ).run(cutoff);
   } catch {
     /* 清理失败不影响本轮抓取 */
   }
@@ -494,7 +511,7 @@ function parseStocks(raw: unknown): string[] {
   }
 }
 
-/** 读新闻快讯列表（默认最新 100 条，可按关键词 / 游标翻页）。不抓上游，只读本机库。 */
+/** 读新闻快讯列表（支持关键词、默认 / 收藏筛选、页码与旧游标翻页）。不抓上游，只读本机库。 */
 export async function newsFlashView(
   ctx: ServiceContext,
   query: Record<string, string> = {},
@@ -507,22 +524,41 @@ export async function newsFlashView(
   const q = String(query.q ?? "").trim().slice(0, 80);
   const beforeRaw = query.before;
   const before = beforeRaw !== undefined && /^\d{1,18}$/.test(String(beforeRaw).trim()) ? Number(beforeRaw) : null;
+  const onlyFavorite = ["1", "true", "yes"].includes(String(query.favorite ?? "").trim().toLowerCase());
+  const pageRaw = Number(query.page ?? 1);
+  const requestedPage = Number.isFinite(pageRaw) ? Math.max(1, Math.min(100_000, Math.trunc(pageRaw))) : 1;
   const db = openDb(ctx.dataRoot);
-  const where: string[] = [];
-  const params: Array<string | number> = [];
+  const favoriteExists = "EXISTS (SELECT 1 FROM news_flash_favorites f WHERE f.news_id = nf.id)";
+  const baseWhere: string[] = [];
+  const baseParams: Array<string | number> = [];
   if (q) {
-    where.push("instr(lower(title || ' ' || summary), lower(?)) > 0");
-    params.push(q);
+    baseWhere.push("instr(lower(nf.title || ' ' || nf.summary), lower(?)) > 0");
+    baseParams.push(q);
   }
+  const scopeWhere = [...baseWhere];
+  if (onlyFavorite) scopeWhere.push(favoriteExists);
+  const scopeSql = scopeWhere.length ? `WHERE ${scopeWhere.join(" AND ")}` : "";
+  const countRow = db.prepare(`SELECT COUNT(*) AS n FROM news_flash nf ${scopeSql}`).get(...baseParams) as { n?: number } | undefined;
+  const total = Number(countRow?.n ?? 0);
+  const pageCount = Math.max(1, Math.ceil(total / limit));
+  const page = before !== null ? 1 : Math.min(requestedPage, pageCount);
+  const favoriteWhereSql = baseWhere.length ? `WHERE ${baseWhere.join(" AND ")} AND ${favoriteExists}` : `WHERE ${favoriteExists}`;
+  const favoriteRow = db.prepare(`SELECT COUNT(*) AS n FROM news_flash nf ${favoriteWhereSql}`).get(...baseParams) as { n?: number } | undefined;
+  const favoriteTotal = Number(favoriteRow?.n ?? 0);
+  const where = [...scopeWhere];
+  const params = [...baseParams];
   if (before !== null) {
-    where.push("sort_key < ?");
+    where.push("nf.sort_key < ?");
     params.push(before);
   }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const offset = before !== null ? 0 : (page - 1) * limit;
   const rows = db.prepare(
-    `SELECT id, published_at, sort_key, title, summary, url, source, stocks, fetched_at FROM news_flash ${whereSql} ` +
-    "ORDER BY sort_key DESC, published_at DESC, id DESC LIMIT ?",
-  ).all(...params, limit + 1) as Array<Record<string, unknown>>;
+    "SELECT nf.id, nf.published_at, nf.sort_key, nf.title, nf.summary, nf.url, nf.source, nf.stocks, nf.fetched_at, " +
+    `CASE WHEN ${favoriteExists} THEN 1 ELSE 0 END AS favorite ` +
+    `FROM news_flash nf ${whereSql} ORDER BY nf.sort_key DESC, nf.published_at DESC, nf.id DESC LIMIT ?` +
+    (offset > 0 ? " OFFSET ?" : ""),
+  ).all(...params, limit + 1, ...(offset > 0 ? [offset] : [])) as Array<Record<string, unknown>>;
   const hasMore = rows.length > limit;
   const items = rows.slice(0, limit).map((r): NewsFlashItem => ({
     id: String(r.id),
@@ -534,10 +570,8 @@ export async function newsFlashView(
     source: String(r.source ?? NEWS_FLASH_SOURCE),
     stocks: parseStocks(r.stocks),
     fetched_at: String(r.fetched_at),
+    favorite: Number(r.favorite) === 1,
   }));
-  const countRow = db.prepare(`SELECT COUNT(*) AS n FROM news_flash ${q ? "WHERE instr(lower(title || ' ' || summary), lower(?)) > 0" : ""}`)
-    .get(...(q ? [q] : [])) as { n?: number } | undefined;
-  const total = Number(countRow?.n ?? items.length);
   const state = readState(ctx.dataRoot);
   const t = await tradingDayFor(ctx, now, { allowOnline: false });
   const sch = scheduleOf(now, t.trading);
@@ -545,7 +579,8 @@ export async function newsFlashView(
   const clock = beijingClock(now.toISOString());
   const hm = clock ? `${String(Math.floor(clock.minutes / 60)).padStart(2, "0")}:${String(clock.minutes % 60).padStart(2, "0")}` : "";
   return {
-    items, total, has_more: hasMore, source: NEWS_FLASH_SOURCE, generated_at: now.toISOString(), state,
+    items, total, has_more: hasMore, favorite_total: favoriteTotal, page, page_size: limit, page_count: pageCount,
+    source: NEWS_FLASH_SOURCE, generated_at: now.toISOString(), state,
     schedule: {
       ...sch,
       trading_day: t.trading,
@@ -556,17 +591,52 @@ export async function newsFlashView(
   };
 }
 
-/** 视图写动作：`{ action: "refresh" }` 立即抓一次；返回刷新后的完整视图并附本次结果。 */
+export type NewsFlashRefreshActResult = NewsFlashView & { refresh: NewsFlashRefreshResult };
+export type NewsFlashActResult = NewsFlashRefreshActResult | NewsFlashFavoriteResult;
+
+/** 视图写动作：`{ action: "refresh" }` 立即抓一次；`{ action: "favorite", id, favorite }` 收藏 / 取消收藏。 */
+export function newsFlashAct(
+  ctx: ServiceContext,
+  body: Record<string, unknown> & { action: "refresh" },
+  signal: AbortSignal,
+  deps?: NewsFlashDeps,
+): Promise<NewsFlashRefreshActResult>;
+export function newsFlashAct(
+  ctx: ServiceContext,
+  body: Record<string, unknown>,
+  signal: AbortSignal,
+  deps?: NewsFlashDeps,
+): Promise<NewsFlashActResult>;
 export async function newsFlashAct(
   ctx: ServiceContext,
   body: Record<string, unknown>,
   signal: AbortSignal,
   deps: NewsFlashDeps = {},
-): Promise<NewsFlashView & { refresh: NewsFlashRefreshResult }> {
-  if (body?.action !== "refresh") throw new ServiceError("bad_request", "action 只能是 refresh");
-  const result = await refreshNewsFlash(ctx, { ...deps, manual: true, signal });
-  const view = await newsFlashView(ctx, {}, signal, deps.now?.() ?? new Date());
-  return { ...view, refresh: result };
+): Promise<NewsFlashActResult> {
+  if (body?.action === "refresh") {
+    const result = await refreshNewsFlash(ctx, { ...deps, manual: true, signal });
+    const view = await newsFlashView(ctx, {}, signal, deps.now?.() ?? new Date());
+    return { ...view, refresh: result };
+  }
+  if (body?.action === "favorite") {
+    const id = typeof body.id === "string" ? body.id.trim() : "";
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(id)) throw new ServiceError("bad_request", "快讯 id 不合法");
+    if (typeof body.favorite !== "boolean") throw new ServiceError("bad_request", "favorite 必须是 true 或 false");
+    const wantFavorite = body.favorite;
+    const db = openDb(ctx.dataRoot);
+    const exists = db.prepare("SELECT id FROM news_flash WHERE id = ?").get(id);
+    if (!exists) throw new ServiceError("not_found", "这条快讯不存在或已过期");
+    const at = (deps.now?.() ?? new Date()).toISOString();
+    tx(db, () => {
+      if (wantFavorite) {
+        db.prepare("INSERT OR IGNORE INTO news_flash_favorites (news_id, created_at) VALUES (?, ?)").run(id, at);
+      } else {
+        db.prepare("DELETE FROM news_flash_favorites WHERE news_id = ?").run(id);
+      }
+    });
+    return { ok: true, id, favorite: wantFavorite };
+  }
+  throw new ServiceError("bad_request", "action 只能是 refresh 或 favorite");
 }
 
 // ---------------------------------------------------------------- 交易日与调度

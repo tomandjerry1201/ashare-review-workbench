@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { closeDb } from "../src/db.ts";
+import { closeDb, openDb } from "../src/db.ts";
 import {
   NEWS_FLASH_HEADERS, NEWS_FLASH_STATE_KEY, newsFlashAct, newsFlashView, parseNewsFlashResponse,
   refreshNewsFlash, resetNewsFlashRuntimeForTests, scheduleOf,
@@ -169,6 +169,89 @@ test("新闻快讯:关键词搜索、游标翻页与手动刷新动作", async (
     assert.equal(acted.refresh.ok, true);
     assert.equal(acted.refresh.inserted, 0);
     await assert.rejects(() => newsFlashAct(ctx, { action: "bad" }, new AbortController().signal), /action 只能是 refresh/);
+  } finally {
+    resetNewsFlashRuntimeForTests();
+    closeDb(root);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("新闻快讯:收藏、取消收藏、收藏筛选与页码分页", async () => {
+  const root = tmpRoot();
+  const ctx = ctxOf(root);
+  resetNewsFlashRuntimeForTests();
+  const list = [1, 2, 3, 4, 5].map((i) => item(i, { realSort: String(1798600000000000 + i), title: `快讯 ${i}` }));
+  const fetchImpl = (async () => jsonResponse({ code: "1", data: { fastNewsList: list } })) as typeof fetch;
+  try {
+    await refreshNewsFlash(ctx, { fetchImpl, now: () => now0, sleep: async () => {} });
+    const first = await newsFlashView(ctx, { limit: "2", page: "1" }, undefined, now0);
+    assert.equal(first.items.length, 2);
+    assert.equal(first.total, 5);
+    assert.equal(first.page_count, 3);
+    assert.equal(first.page, 1);
+    assert.equal(first.favorite_total, 0);
+    assert.equal(first.has_more, true);
+    assert.equal(first.items[0]!.favorite, false);
+    const last = await newsFlashView(ctx, { limit: "2", page: "99" }, undefined, now0);
+    assert.equal(last.page, 3, "页码超出时退回最后一页");
+    assert.equal(last.items.length, 1);
+    assert.equal(last.has_more, false);
+
+    const favId = first.items[0]!.id;
+    const fav = await newsFlashAct(ctx, { action: "favorite", id: favId, favorite: true }, new AbortController().signal, { now: () => now0 });
+    assert.deepEqual(fav, { ok: true, id: favId, favorite: true });
+    const favorited = await newsFlashView(ctx, { limit: "2", page: "1", favorite: "1" }, undefined, now0);
+    assert.equal(favorited.total, 1);
+    assert.equal(favorited.favorite_total, 1);
+    assert.equal(favorited.items.length, 1);
+    assert.equal(favorited.items[0]!.id, favId);
+    assert.equal(favorited.items[0]!.favorite, true);
+    const all = await newsFlashView(ctx, { limit: "2", page: "1" }, undefined, now0);
+    assert.equal(all.favorite_total, 1);
+    assert.equal(all.items[0]!.favorite, true);
+
+    await newsFlashAct(ctx, { action: "favorite", id: favId, favorite: false }, new AbortController().signal, { now: () => now0 });
+    const after = await newsFlashView(ctx, { favorite: "1" }, undefined, now0);
+    assert.equal(after.total, 0);
+    assert.equal(after.favorite_total, 0);
+
+    await assert.rejects(
+      () => newsFlashAct(ctx, { action: "favorite", id: "missing100", favorite: true }, new AbortController().signal),
+      /不存在|过期/,
+    );
+    await assert.rejects(
+      () => newsFlashAct(ctx, { action: "favorite", id: favId, favorite: "yes" }, new AbortController().signal),
+      /favorite 必须是/,
+    );
+  } finally {
+    resetNewsFlashRuntimeForTests();
+    closeDb(root);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("新闻快讯:收藏的快讯不随保留期清理，未收藏的照常清理", async () => {
+  const root = tmpRoot();
+  const ctx = ctxOf(root);
+  resetNewsFlashRuntimeForTests();
+  const list = [item(1, { title: "收藏保留" }), item(2, { title: "普通清理" })];
+  const fetchImpl = (async () => jsonResponse({ code: "1", data: { fastNewsList: list } })) as typeof fetch;
+  try {
+    await refreshNewsFlash(ctx, { fetchImpl, now: () => now0, sleep: async () => {} });
+    const view = await newsFlashView(ctx, {}, undefined, now0);
+    const keepId = view.items.find((x) => x.title === "收藏保留")!.id;
+    const dropId = view.items.find((x) => x.title === "普通清理")!.id;
+    await newsFlashAct(ctx, { action: "favorite", id: keepId, favorite: true }, new AbortController().signal, { now: () => now0 });
+    const db = openDb(root);
+    db.prepare("UPDATE news_flash SET published_at = ? WHERE id IN (?, ?)").run("2026-01-01 00:00:00", keepId, dropId);
+    const emptyFetch = (async () => jsonResponse({ code: "1", data: { fastNewsList: [] } })) as typeof fetch;
+    await refreshNewsFlash(ctx, { fetchImpl: emptyFetch, now: () => now0, sleep: async () => {} });
+    const rows = db.prepare("SELECT id FROM news_flash ORDER BY id").all() as Array<{ id: string }>;
+    assert.deepEqual(rows.map((r) => r.id), [keepId]);
+    const after = await newsFlashView(ctx, {}, undefined, now0);
+    assert.equal(after.total, 1);
+    assert.equal(after.favorite_total, 1);
+    assert.equal(after.items[0]!.favorite, true);
   } finally {
     resetNewsFlashRuntimeForTests();
     closeDb(root);

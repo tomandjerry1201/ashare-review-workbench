@@ -292,6 +292,18 @@ CREATE INDEX idx_news_flash_published ON news_flash(published_at DESC, sort_key 
 CREATE INDEX idx_news_flash_sort ON news_flash(sort_key DESC);
 `;
 
+/**
+ * v3：新闻快讯收藏（按快讯 id 标记，收藏的快讯不会被保留期清理）。
+ */
+export const SCHEMA_V3_SQL = `
+CREATE TABLE news_flash_favorites (
+  news_id    TEXT PRIMARY KEY REFERENCES news_flash(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX idx_news_flash_favorites_created ON news_flash_favorites(created_at DESC);
+`;
+
 export interface Migration {
   /** 从 1 开始连续递增的版本号。 */
   version: number;
@@ -316,6 +328,7 @@ export interface MigrationResult {
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "initial_schema", sql: SCHEMA_V1_SQL }),
   Object.freeze({ version: 2, name: "news_flash", sql: SCHEMA_V2_SQL }),
+  Object.freeze({ version: 3, name: "news_flash_favorites", sql: SCHEMA_V3_SQL }),
 ]);
 
 /** 当前代码的 schema 版本（`PRAGMA user_version` 的期望值）。 */

@@ -33,7 +33,7 @@ import type { JournalView } from "./journal.ts";
 import type { VaImportInfo, VaImportPreview, VaImportResult } from "./vaImport.ts";
 import type { ReportSource, ToolReceipt } from "./chatSources.ts";
 import type { UpdateActionName, UpdateInfo } from "./update.ts";
-import type { NewsFlashResponse, NewsFlashView } from "./newsFlash.ts";
+import type { NewsFlashFavoriteResult, NewsFlashResponse, NewsFlashView } from "./newsFlash.ts";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -465,15 +465,20 @@ export const backend = {
   verdicts: (opts: { refresh?: boolean } = {}) => call<VerdictResult>(`/view/verdicts${opts.refresh ? "?refresh=1" : ""}`),
   /** 异动接近度:后端读台账里的自选,按交易所规则推算;refresh=true 不用缓存 */
   abnormal: (opts: { refresh?: boolean } = {}) => call<AbnormalResult>(`/view/abnormal${opts.refresh ? "?refresh=1" : ""}`),
-  /** 新闻快讯:只读本机已落库的东财 7x24 快讯;q 关键词 / before 游标 / limit 条数 */
-  newsFlash: (opts: { q?: string; before?: number; limit?: number } = {}, signal?: AbortSignal) => {
+  /** 新闻快讯:只读本机已落库的东财 7x24 快讯;q 关键词 / favorite 只看收藏 / page 页码 / before 旧游标 / limit 条数 */
+  newsFlash: (opts: { q?: string; favorite?: boolean; page?: number; before?: number; limit?: number } = {}, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (opts.q) qs.set("q", opts.q);
+    if (opts.favorite) qs.set("favorite", "1");
+    if (opts.page !== undefined) qs.set("page", String(opts.page));
     if (opts.before !== undefined) qs.set("before", String(opts.before));
     if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
     const s = qs.toString();
     return call<NewsFlashView>(`/view/news_flash${s ? `?${s}` : ""}`, { signal });
   },
+  /** 收藏 / 取消收藏一条快讯(存在本机业务库) */
+  newsFlashFavorite: (id: string, favorite: boolean) =>
+    call<NewsFlashFavoriteResult>("/view/news_flash", { method: "POST", body: JSON.stringify({ action: "favorite", id, favorite }) }),
   /** 立即抓一次快讯(后台有单飞、最小间隔、限流退避保护) */
   newsFlashRefresh: (signal?: AbortSignal) =>
     call<NewsFlashResponse>("/view/news_flash", { method: "POST", signal, body: JSON.stringify({ action: "refresh" }) },

@@ -15,7 +15,11 @@ export interface NewsFlashItem {
   source: string;
   stocks: string[];
   fetched_at: string;
+  /** 是否已收藏（本机业务库） */
+  favorite: boolean;
 }
+
+export type NewsFlashFilter = "all" | "favorite";
 
 export interface NewsFlashState {
   last_fetch_at: string | null;
@@ -40,10 +44,20 @@ export interface NewsFlashView {
   items: NewsFlashItem[];
   total: number;
   has_more: boolean;
+  favorite_total: number;
+  page: number;
+  page_size: number;
+  page_count: number;
   source: string;
   generated_at: string;
   state: NewsFlashState;
   schedule: NewsFlashSchedule;
+}
+
+export interface NewsFlashFavoriteResult {
+  ok: boolean;
+  id: string;
+  favorite: boolean;
 }
 
 export interface NewsFlashRefreshResult {
@@ -56,6 +70,14 @@ export interface NewsFlashRefreshResult {
 
 export interface NewsFlashResponse extends NewsFlashView {
   refresh?: NewsFlashRefreshResult;
+}
+
+/** 复制一条快讯的文字：时间 + 标题 + 正文（与标题不同时）+ 原文链接 */
+export function newsCopyText(it: NewsFlashItem): string {
+  const lines = [`【${it.published_at}】${it.title}`];
+  if (it.summary && it.summary !== it.title) lines.push(it.summary);
+  if (it.url) lines.push(it.url);
+  return lines.join("\n");
 }
 
 /** 「2026-12-30 11:44:00」→「11:44」；不是今天的带日期。纯前端展示用。 */
