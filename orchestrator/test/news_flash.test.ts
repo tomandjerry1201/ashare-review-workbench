@@ -101,7 +101,7 @@ test("新闻快讯:刷新固定指纹、幂等写入业务 SQLite、重复抓取
     assert.equal(r2.ok, true);
     assert.equal(r2.inserted, 0, "同一条 foot 快讯不会重复写");
 
-    const view = await newsFlashView(ctx, { limit: 10 }, undefined, now0);
+    const view = await newsFlashView(ctx, { limit: "10" }, undefined, now0);
     assert.equal(view.items.length, 2);
     assert.equal(view.total, 2);
     assert.equal(view.has_more, false);
@@ -137,7 +137,7 @@ test("新闻快讯:翻页带上源端 sortEnd 游标，直到页面不满或遇�
     assert.equal(r.inserted, 52);
     assert.equal(new URL(calls[0]!).searchParams.get("sortEnd"), "");
     assert.equal(new URL(calls[1]!).searchParams.get("sortEnd"), "1798599999999999");
-    const view = await newsFlashView(ctx, { limit: 200 }, undefined, now0);
+    const view = await newsFlashView(ctx, { limit: "200" }, undefined, now0);
     assert.equal(view.items.length, 52);
   } finally {
     resetNewsFlashRuntimeForTests();
@@ -154,11 +154,11 @@ test("新闻快讯:关键词搜索、游标翻页与手动刷新动作", async (
   const fetchImpl = (async () => jsonResponse({ code: "1", data: { fastNewsList: list } })) as typeof fetch;
   try {
     await refreshNewsFlash(ctx, { fetchImpl, now: () => now0, sleep: async () => {} });
-    const page1 = await newsFlashView(ctx, { limit: 2 }, undefined, now0);
+    const page1 = await newsFlashView(ctx, { limit: "2" }, undefined, now0);
     assert.equal(page1.items.length, 2);
     assert.equal(page1.has_more, true);
     assert.equal(page1.total, 3);
-    const page2 = await newsFlashView(ctx, { limit: 2, before: page1.items[page1.items.length - 1]!.sort_key }, undefined, now0);
+    const page2 = await newsFlashView(ctx, { limit: "2", before: String(page1.items[page1.items.length - 1]!.sort_key) }, undefined, now0);
     assert.equal(page2.items.length, 1);
     assert.equal(page2.has_more, false);
     const searched = await newsFlashView(ctx, { q: "半导体" }, undefined, now0);
