@@ -503,7 +503,12 @@ def _kline_endpoints(prefer: str):
     tx = ("tx_kline", "tencent", tencent_kline)
     ths = ("ths_kline", "ths", ths_kline)
     if prefer == "ths":
-        return [ths]
+        try:
+            from sources.astock_defaults import index_daily
+        except ImportError:
+            return [ths]
+        # 北证50(899050) 同花顺无行情时用中证官网官方指数日线兜底(已登记端点 index_daily)
+        return [ths, ("index_daily", "csindex", index_daily)]
     return [tx, ths]
 
 
@@ -516,6 +521,11 @@ def _fetch_one_kline(symbol: str, start: str, end: str, prefer: str, out_dir: st
             with capture(out_dir, source, endpoint) as cap:
                 if endpoint == "tx_kline":
                     df = fn(symbol, period="day", adjust="", start=start, end=end, count=640)
+                elif endpoint == "index_daily":
+                    # 中证官方接口在较长区间下会少返回近端日期；用目标日前 7 天的小窗口取（含前一交易日）
+                    from datetime import date as _date, timedelta as _timedelta
+                    narrow = (date.fromisoformat(target_date) - _timedelta(days=7)).isoformat() if target_date else start
+                    df = fn(symbol[-6:], start=narrow, end=end)
                 else:
                     df = fn(symbol, period="day", adjust="", start=start, end=end)
                 rows = _frame_rows(df)

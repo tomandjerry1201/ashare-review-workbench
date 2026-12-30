@@ -8,7 +8,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { useArchiveThenRefresh } from "../../../core/data/useArchiveThenRefresh";
 import { GlassCard } from "@/components/ui/GlassCard";
-import { EmptyState, LoadingState } from "@/components/ui/Feedback";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { StaleBadge } from "@/components/ui/StaleBadge";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { SaveNoteButton } from "@/components/ui/SaveNoteButton";
@@ -523,9 +523,11 @@ function EventsPanel() {
     useArchiveThenRefresh<MacroProbability>((r, signal) => api.macroProbability(r, signal), []);
 
   if (loading) return <LoadingState framed={false} message="正在取…（这一页还没有存档）" minH="min-h-[6rem]" rows={2} className="mt-4" />;
-  if (err) return <p className="mt-4 text-sm text-destructive">{err}</p>;
+  if (err) return <div className="mt-4"><EmptyState compact tone="warning" title="事件概率没取到" detail={err}
+    action={<RetryButton onClick={refresh} busy={refreshing} />} /></div>;
   if (!data || data.items.length === 0)
-    return <div className="mt-4"><EmptyState compact title="这一轮没取到合约报价（上游可能暂时不可用），不代表没有相关事件。" /></div>;
+    return <div className="mt-4"><EmptyState compact tone="warning" title="这一轮没取到合约报价（上游可能暂时不可用），不代表没有相关事件。"
+      action={<RetryButton onClick={refresh} busy={refreshing} />} /></div>;
 
   const byTopic = new Map<string, MacroProbItem[]>();
   for (const it of data.items) byTopic.set(it.topic, [...(byTopic.get(it.topic) ?? []), it]);

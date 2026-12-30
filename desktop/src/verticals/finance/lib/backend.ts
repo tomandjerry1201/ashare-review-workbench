@@ -35,6 +35,9 @@ import type { ReportSource, ToolReceipt } from "./chatSources.ts";
 import type { UpdateActionName, UpdateInfo } from "./update.ts";
 import type { NewsFlashFavoriteResult, NewsFlashResponse, NewsFlashView } from "./newsFlash.ts";
 import type { PlatformHotView } from "./platformHot.ts";
+import type {
+  ChartMode, LinkagePool, LinkageRun, PoolFilter, PoolKey, StockChartResult, StockLinkageResult, StockReviewResult,
+} from "../stockReview/types.ts";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -107,8 +110,8 @@ export function friendlyAgentError(error: unknown): string {
 const isAgentPath = (path: string): boolean =>
   path === "/chat" || path.startsWith("/chat/") || path.startsWith("/tasks") || path === "/research" || path.startsWith("/debate") ||
   path === "/import" || path === "/llm-probe" || path === "/translate-headlines" || path.startsWith("/guided-tool/") ||
-  // 情绪复盘 · AI 复盘 / AI 周报的开工 / 停止(只认 POST 那个不带查询串的地址;按日期查进度的 GET 是普通视图)
-  path === "/view/shortline_review" || path === "/view/shortline_weekly_review";
+  // 情绪复盘 · AI 复盘 / AI 周报 / 个股复盘分时联动的开工 / 停止(只认 POST 那个不带查询串的地址;按日期查进度的 GET 是普通视图)
+  path === "/view/shortline_review" || path === "/view/shortline_weekly_review" || path === "/view/stock_review_linkage";
 
 export type TaskMode = "auto" | "quick" | "deep";
 export type TaskRouteTarget = "deterministic" | "quick" | "deep";
@@ -330,6 +333,22 @@ async function startShortlineAi<T>(view: "shortline_review" | "shortline_weekly_
   });
 }
 
+/** 个股复盘 · 分时联动开工:和 AI 复盘一样先确认选中的本地订阅能用,再带上 AI 配置发给后端 */
+async function startStockReviewLinkage<T>(date: string, pool: LinkagePool, signal?: AbortSignal): Promise<T> {
+  const runtime = requestRuntime();
+  await ensureSelectedLocalAgentReady(runtime.llm, signal);
+  signal?.throwIfAborted();
+  return await call<T>("/view/stock_review_linkage", {
+    method: "POST", signal,
+    body: JSON.stringify({
+      action: "start", date, pool,
+      ai: aiSourceName(String((runtime.llm as { provider?: unknown } | null)?.provider ?? "")),
+      llm: runtime.llm, executionMode: runtime.executionMode,
+    }),
+    // 开工时后端可能先同步准备 1 分钟数据(20-40 秒),给足超时;不超过现有 agent 超时约定(300 秒)
+  }, { timeoutMs: REQUEST_TIMEOUT_MS.upload });
+}
+
 export const backend = {
   importPositions: (files: { name: string; content_base64: string }[], signal?: AbortSignal) => {
     const runtime = requestRuntime();
@@ -512,6 +531,48 @@ export const backend = {
   shortlineWeeklyReviewStart: <T>(date: string, signal?: AbortSignal) => startShortlineAi<T>("shortline_weekly_review", date, signal),
   shortlineWeeklyReviewCancel: <T>(id: string) =>
     call<T>("/view/shortline_weekly_review", { method: "POST", body: JSON.stringify({ action: "cancel", id }) }),
+  /**
+   * 个股复盘(短线):涨跌停池 / 全市场严格 >5% 或 <-5% 异动个股表格。
+   * 历史日期、分页、排序、筛选都交给后端;refresh=true 不使用在途去重,重新取一次。
+   */
+  stockReview: (query: {
+    date?: string | null;
+    pool?: PoolKey;
+    filter?: PoolFilter;
+    page?: number;
+    page_size?: number;
+    sort?: string | null;
+    order?: "asc" | "desc" | null;
+    refresh?: boolean;
+  } = {}, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (query.date) qs.set("date", query.date);
+    if (query.pool) qs.set("pool", query.pool);
+    if (query.filter) qs.set("filter", query.filter);
+    if (query.page !== undefined) qs.set("page", String(query.page));
+    if (query.page_size !== undefined) qs.set("page_size", String(query.page_size));
+    if (query.sort) qs.set("sort", query.sort);
+    if (query.order) qs.set("order", query.order);
+    const s = qs.toString();
+    return call<StockReviewResult>(`/view/stock_review${s ? `?${s}` : ""}`, { signal },
+      { dedupe: !query.refresh, timeoutMs: REQUEST_TIMEOUT_MS.fetch });
+  },
+  /** 个股复盘 · 单只股票图:分时 / 日K / 1 分钟K / 5 分钟K(按 date 取历史日) */
+  stockReviewChart: (query: { date: string; code: string; mode: ChartMode }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ date: query.date, code: query.code, mode: query.mode });
+    return call<StockChartResult>(`/view/stock_review_chart?${qs}`, { signal }, { timeoutMs: REQUEST_TIMEOUT_MS.fetch });
+  },
+  /** 个股复盘 · 分时联动:按日期和池查已有版本 / 正在跑的那次(不给 date 由后端解析默认复盘日) */
+  stockReviewLinkage: (query: { date?: string | null; pool: LinkagePool }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ pool: query.pool });
+    if (query.date) qs.set("date", query.date);
+    return call<StockLinkageResult>(`/view/stock_review_linkage?${qs}`, { signal }, { timeoutMs: REQUEST_TIMEOUT_MS.fetch });
+  },
+  /** 让 AI 分析某天某池的分时联动(后台写,进度按日期+池查 stockReviewLinkage) */
+  stockReviewLinkageStart: <T = LinkageRun>(date: string, pool: LinkagePool, signal?: AbortSignal) =>
+    startStockReviewLinkage<T>(date, pool, signal),
+  stockReviewLinkageCancel: <T = LinkageRun>(id: string) =>
+    call<T>("/view/stock_review_linkage", { method: "POST", body: JSON.stringify({ action: "cancel", id }) }),
   /**
    * 盯盘 · 实时动态:页面开着时每隔几秒问一次,后台取行情、判断异动(几个窗口共用一份,不会重复报)。
    * 下一次隔多久听后端回的 `poll_ms`。类型见 shortline/watchTypes.ts。

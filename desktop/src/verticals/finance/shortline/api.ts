@@ -66,9 +66,14 @@ const failed = (e: unknown): Panel<never> => ({
 export interface DayHead { context: PageContext | null; contextError: string | null; day: string | null }
 
 /** 第一步:业务日 + 情绪四项。`date` 不给 = 后端解析的默认那天 */
-export async function loadEmotion(opts: { date?: string; refresh?: boolean }) {
+export async function loadEmotion(opts: { date?: string; refresh?: boolean; signal?: AbortSignal }) {
   try {
-    const page = await backend.page("shortline", { slim: true, ...(opts.refresh ? { refresh: true } : {}), ...(opts.date ? { blockArgs: { emotion: { date: opts.date } } } : {}) });
+    const page = await backend.page("shortline", {
+      slim: true,
+      ...(opts.refresh ? { refresh: true } : {}),
+      ...(opts.date ? { blockArgs: { emotion: { date: opts.date } } } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
     const ctx = page.context as (PageContext & { error?: string }) | null;
     const contextError = ctx && typeof ctx.error === "string" ? ctx.error : null;
     const emotion = panelOf<EmotionResult>(page.blocks.find((b) => b.id === "emotion"));
@@ -84,9 +89,27 @@ export async function loadEmotion(opts: { date?: string; refresh?: boolean }) {
 /** 第二步:同一天的其余面板,各自回来各自显示 */
 export type BlockQuery = "shortline_facts" | "shortline_themes" | "shortline_cycle" | "shortline_ladder" | "shortline_rotation";
 
-export async function loadBlocks(query: BlockQuery, ids: string[], date: string, refresh: boolean): Promise<Record<string, Panel<unknown>>> {
+export type TodayPanelId = "emotion" | "facts" | "themes" | "firstboard" | "cycle" | "ladder";
+
+/** 今日情绪的单块重试:每张卡片只对应一个查询 / 块;情绪四项走表头查询 shortline */
+export const PANEL_QUERY: Record<Exclude<TodayPanelId, "emotion">, BlockQuery> = {
+  facts: "shortline_facts",
+  themes: "shortline_themes",
+  firstboard: "shortline_themes",
+  cycle: "shortline_cycle",
+  ladder: "shortline_ladder",
+};
+
+export async function loadBlocks(query: BlockQuery, ids: string[], date: string, refresh: boolean, signal?: AbortSignal): Promise<Record<string, Panel<unknown>>> {
   try {
-    const page = await backend.page(query, { slim: true, ...(refresh ? { refresh: true } : {}), blockArgs: Object.fromEntries(ids.map((id) => [id, { date }])) });
+    const page = await backend.page(query, {
+      slim: true,
+      // 只请求指定的块:单块重试时后端只跑这一块、不连累已加载的兄弟块(如 themes / firstboard 同属一个查询)
+      blockIds: ids,
+      ...(refresh ? { refresh: true } : {}),
+      ...(signal ? { signal } : {}),
+      blockArgs: Object.fromEntries(ids.map((id) => [id, { date }])),
+    });
     return Object.fromEntries(ids.map((id) => [id, panelOf(page.blocks.find((b) => b.id === id))]));
   } catch (e) {
     return Object.fromEntries(ids.map((id) => [id, failed(e)]));

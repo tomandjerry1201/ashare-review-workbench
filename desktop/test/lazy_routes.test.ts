@@ -5,9 +5,11 @@ import test from "node:test";
 test("保留全部路由，但非首屏业务按需加载并保留加载/错误反馈", () => {
   const source = readFileSync(new URL("../src/verticals/finance/router.tsx", import.meta.url), "utf8");
   const paths = [...source.matchAll(/path: "([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(paths, ["/", "/watch", "/watch/intraday", "/shortline", "/shortline/:tab", "/journal", "/journal/:tab", "/daily-review", "/intel", "/intel/:tab", "/signals", "/signals/:tab", "/news-flash", "/hot-rank", "/sectors", "/sectors/:key", "/candidates", "/my-stocks", "/calendar", "/backtest", "/research", "/debate", "/my-reports", "/notes", "/inbox", "/settings",
+  assert.deepEqual(paths, ["/", "/watch", "/watch/intraday", "/shortline", "/shortline/:tab", "/stock-review", "/stock-linkage", "/journal", "/journal/:tab", "/daily-review", "/intel", "/intel/:tab", "/signals", "/signals/:tab", "/news-flash", "/hot-rank", "/sectors", "/sectors/:key", "/candidates", "/my-stocks", "/calendar", "/backtest", "/research", "/debate", "/my-reports", "/notes", "/inbox", "/settings",
     "/stock-data", "/watchlist", "/portfolio"]);
-  assert.equal((source.match(/lazy: async/g) ?? []).length, 24);
+  assert.equal((source.match(/lazy: async/g) ?? []).length, 26);
+  assert.match(source, /path: "\/stock-review", lazy: async \(\) => \(\{ Component: \(await import\("@\/pages\/StockReview"\)\)\.StockReview \}\)/);
+  assert.match(source, /path: "\/stock-linkage", lazy: async \(\) => \(\{ Component: \(await import\("@\/pages\/StockLinkage"\)\)\.StockLinkage \}\)/);
   // 旧地址都还能打开：跳到新页面对应的分页，原来的查询参数照带
   assert.match(source, /path: "\/stock-data", element: <Moved to="\/research" \/>/);
   assert.match(source, /path: "\/watchlist", element: <Moved to="\/my-stocks" tab="watch" \/>/);

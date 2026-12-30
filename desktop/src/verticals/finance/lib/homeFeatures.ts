@@ -9,6 +9,8 @@ export const HOME_FEATURE_GROUPS = [
   ] },
   { title: "复盘", detail: "收盘后回头看今天", features: [
     { to: "/shortline", title: "情绪复盘", detail: "赚钱效应、晋级率、亏钱效应与题材延续" },
+    { to: "/stock-review", title: "个股复盘", detail: "涨停 / 炸板 / 跌停池与全市场 >5% / <-5% 异动，默认分时图与日K / 分钟K" },
+    { to: "/stock-linkage", title: "分时联动", detail: "涨停/炸板/跌停池分钟收益相关、领先滞后、同步异动与跷跷板 AI 解读" },
     { to: "/daily-review", title: "每日复盘", detail: "盘面表现、资金、连板与涨停分档" },
   ] },
   { title: "交易日志", detail: "自己的单子对上当时的情绪", features: [

@@ -6,7 +6,7 @@ import { CalendarPicker } from "@/components/ui/CalendarPicker";
 import { PageTabs, type PageTab } from "@/components/ui/PageTabs";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { cn } from "@/lib/utils";
-import { LOADING, badDayReason, loadBlocks, loadEmotion, type BlockQuery, type DayHead, type Panel } from "@/shortline/api";
+import { LOADING, PANEL_QUERY, badDayReason, loadBlocks, loadEmotion, type BlockQuery, type DayHead, type Panel, type TodayPanelId } from "@/shortline/api";
 import { TodayTab, type TodayPanels } from "@/shortline/TodayTab";
 import { WeeklyTab } from "@/shortline/WeeklyTab";
 import { HistoryTab } from "@/shortline/HistoryTab";
@@ -65,9 +65,15 @@ export function Shortline() {
   const [defaultDay, setDefaultDay] = useState<string | null>(null);
   const [panels, setPanels] = useState<TodayPanels>(ALL_LOADING);
   const [headBusy, setHeadBusy] = useState(false);
+  const [headRefreshErr, setHeadRefreshErr] = useState<string | null>(null);
   // 今日情绪的四组块各自完成各自更新;刷新按钮只受表头 / 当前分页请求阻塞,不再被最慢的一块拖住
   const [pendingBlocks, setPendingBlocks] = useState(0);
   const [tabBusy, setTabBusy] = useState(false);
+  // 今日情绪单块重试:只重取失败的那块,已加载的卡片保持原样;换日期 / 整页刷新时作废
+  const [retrying, setRetrying] = useState<Partial<Record<TodayPanelId, boolean>>>({});
+  const retryCtl = useRef<Partial<Record<TodayPanelId, AbortController>>>({});
+  const retrySeq = useRef<Partial<Record<TodayPanelId, number>>>({});
+  const loadGen = useRef(0);
   // 其余分页的「刷新」:只让当前分页带 refresh=1 重取
   const [refreshNonce, setRefreshNonce] = useState(0);
   // 换日期 / 刷新时旧请求可能晚回来:只认最后一次
@@ -76,23 +82,53 @@ export function Shortline() {
   // 今日情绪的其余几块只在打开「今日情绪」时取,且同一次表头只取一次
   const blocksFor = useRef<DayHead | null>(null);
   const refreshBlocks = useRef(false);
+  const headRef = useRef<DayHead | null>(null);
+  headRef.current = head;
 
   const loadHead = useCallback(async (refresh: boolean) => {
     const my = ++headSeq.current;
     ++blockSeq.current;
+    ++loadGen.current;
+    for (const c of Object.values(retryCtl.current)) c?.abort();
+    retryCtl.current = {};
+    retrySeq.current = {};
+    setRetrying({});
+    // 手动刷新且这一屏已经加载过:保留每张卡片，等各自的新结果回来再替换；只有首次 / 换日期才清空
+    const preserve = refresh && headRef.current !== null;
     blocksFor.current = null;
     setHeadBusy(true);
     setPendingBlocks(0);
-    setPanels(ALL_LOADING);
+    setHeadRefreshErr(null);
+    if (!preserve) setPanels(ALL_LOADING);
     const r = await loadEmotion({ date, refresh });
     if (my !== headSeq.current) return;
     if (r.defaultDay) setDefaultDay(r.defaultDay);
-    setPanels((p) => ({ ...p, emotion: r.emotion as Panel<EmotionResult> }));
+    // 已有旧表头时刷新失败:保留旧业务日和旧卡片，只把这次失败说出来；不把整页清空成「没取到」
+    if (preserve && r.head.contextError) {
+      setHeadRefreshErr(r.head.contextError);
+      blocksFor.current = headRef.current;
+      refreshBlocks.current = false;
+      setHeadBusy(false);
+      return;
+    }
+    const nextEmotion = r.emotion as Panel<EmotionResult>;
+    setPanels((p) => {
+      const oldEmotion = p.emotion;
+      if (preserve && oldEmotion.state === "done" && oldEmotion.result && nextEmotion.state === "done" && !nextEmotion.result) {
+        return { ...p, emotion: { ...oldEmotion, stale: true, stale_reason: `这次刷新没取到(${nextEmotion.why || "原因不明"}),显示上次数据` } };
+      }
+      return { ...p, emotion: nextEmotion };
+    });
     setHead(r.head);
     setHeadBusy(false);
   }, [date]);
 
   useEffect(() => { void loadHead(false); }, [loadHead]);
+  useEffect(() => () => {
+    ++loadGen.current;
+    for (const c of Object.values(retryCtl.current)) c?.abort();
+    retryCtl.current = {};
+  }, []);
 
   const day = head?.day ?? null;
   // 这天不能复盘(不是交易日 / 还没到)或没拿到复盘日:整页一句话,其余分页也不去取
@@ -115,7 +151,26 @@ export function Shortline() {
     let remaining = 4;
     setPendingBlocks(remaining);
     const put = (got: Record<string, Panel<unknown>>) => {
-      if (my === blockSeq.current) setPanels((p) => ({ ...p, ...got } as TodayPanels));
+      if (my !== blockSeq.current) return;
+      setPanels((p) => {
+        const next = { ...p, ...got } as TodayPanels;
+        // 手动刷新时某块失败:保留上一次成功的同一张卡片并标成旧数据，别让一次刷新抖掉已经看到的内容
+        if (refresh) {
+          const nextRecord = next as unknown as Record<string, Panel<unknown>>;
+          for (const id of Object.keys(got) as (keyof TodayPanels)[]) {
+            const old = p[id];
+            const fresh = got[id] as Panel<unknown>;
+            if (old.state === "done" && old.result && fresh.state === "done" && !fresh.result) {
+              nextRecord[id] = {
+                ...old,
+                stale: true,
+                stale_reason: `这次刷新没取到(${fresh.why || "原因不明"}),显示上次数据`,
+              };
+            }
+          }
+        }
+        return next;
+      });
     };
     const settle = () => {
       remaining = Math.max(0, remaining - 1);
@@ -130,6 +185,32 @@ export function Shortline() {
       run("shortline_ladder", ["ladder"]),
     ]);
   }, [tab, head, headBusy, blocked, day]);
+
+  // 刷新按钮只被表头请求(或当前分页自己的请求)阻塞;今日情绪各块完成由各自面板更新
+  const retryPanel = useCallback(async (id: TodayPanelId) => {
+    if (!day || headBusy || retryCtl.current[id]) return;
+    const gen = loadGen.current;
+    const my = (retrySeq.current[id] = (retrySeq.current[id] ?? 0) + 1);
+    const ctl = new AbortController();
+    retryCtl.current[id] = ctl;
+    setRetrying((r) => ({ ...r, [id]: true }));
+    try {
+      if (id === "emotion") {
+        const r = await loadEmotion({ date: day, refresh: true, signal: ctl.signal });
+        if (gen !== loadGen.current || my !== retrySeq.current[id] || ctl.signal.aborted) return;
+        setPanels((p) => ({ ...p, emotion: r.emotion as Panel<EmotionResult> }));
+      } else {
+        const got = await loadBlocks(PANEL_QUERY[id], [id], day, true, ctl.signal);
+        if (gen !== loadGen.current || my !== retrySeq.current[id] || ctl.signal.aborted) return;
+        setPanels((p) => ({ ...p, ...got } as TodayPanels));
+      }
+    } finally {
+      if (gen === loadGen.current && my === retrySeq.current[id]) {
+        if (retryCtl.current[id] === ctl) delete retryCtl.current[id];
+        setRetrying((r) => ({ ...r, [id]: false }));
+      }
+    }
+  }, [day, headBusy]);
 
   // 刷新按钮只被表头请求(或当前分页自己的请求)阻塞;今日情绪各块完成由各自面板更新
   const busy = refreshBlocked(headBusy, tab, tabBusy);
@@ -181,6 +262,11 @@ export function Shortline() {
         }
       />
 
+      {headRefreshErr && (
+        <p role="status" className="mb-3 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+          这次刷新没成功：{headRefreshErr}（下面是上一次取到的内容）
+        </p>
+      )}
       {head?.contextError && (
         <p className="mb-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           没拿到交易日历:{head.contextError}。{date ? "按你选的日期去取。" : "选一个日期再看。"}
@@ -195,7 +281,7 @@ export function Shortline() {
       <div aria-busy={contentBusy}>
         {bad ? <BadDay why={bad} onReset={date ? () => setDate(null) : null} />
           : noDay ? <p role="status" className="glass p-6 text-sm text-muted-foreground">没拿到复盘日({noDay}),先不取数。选一个日期再看,或点右上角刷新重试。</p>
-          : tab === "today" ? <TodayTab day={day} panels={panels} onRetry={() => void refresh()} />
+          : tab === "today" ? <TodayTab day={day} panels={panels} onRetry={(id) => void retryPanel(id)} retrying={retrying} />
           : !viewProps ? <p role="status" className="glass p-6 text-sm text-muted-foreground">正在确定复盘日…</p>
           : tab === "review" ? <ReviewTab key={day} {...viewProps} />
           : tab === "weekreview" ? <WeeklyReviewTab key={day} {...viewProps} />

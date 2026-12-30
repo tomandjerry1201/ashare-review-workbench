@@ -90,15 +90,18 @@ export function Notes({ items, kind = "muted" }: { items: readonly (string | nul
 }
 
 /** 慢视图的三种状态 */
-export function Slot<T>({ st, label, onRetry, children }: { st: Load<T>; label: string; onRetry?: () => void; children: (d: T) => ReactNode }) {
+export function Slot<T>({ st, label, onRetry, busy, children }: { st: Load<T>; label: string; onRetry?: () => void; busy?: boolean; children: (d: T) => ReactNode }) {
   if (st.state === "loading") {
     return <LoadingState label={label} minH="min-h-[8rem]" rows={2} />;
   }
   if (st.state === "failed") {
     return <div className="glass p-5"><EmptyState compact tone="warning" title={`${label}这次没取到`} detail={st.why || "原因不明"}
-      action={onRetry ? <RetryButton onClick={onRetry} /> : undefined} /></div>;
+      action={onRetry ? <RetryButton onClick={onRetry} busy={busy} /> : undefined} /></div>;
   }
-  return <>{children(st.data)}</>;
+  return <>
+    {st.stale && <p role="status" className="mb-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">{label}最近一次刷新没取到:{st.stale}。下面是上一次取到的内容。</p>}
+    {children(st.data)}
+  </>;
 }
 
 /** 按计划 / 计划外 / 不填 三态切换 */

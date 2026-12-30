@@ -61,7 +61,7 @@ export function Journal() {
 
       {st.state === "loading" ? <LoadingState label="交易日志" minH="min-h-[8rem]" rows={3} />
         : st.state === "failed" ? <div className="glass p-6"><EmptyState compact tone="warning" title="交易日志没读到" detail={st.why}
-          action={<RetryButton onClick={reload} />} /></div>
+          action={<RetryButton onClick={reload} busy={busy} />} /></div>
         : !st.data.available ? (
           <div className="space-y-4">
             <Panel title="交易日志的设置有问题,先修好才能算">
@@ -71,9 +71,9 @@ export function Journal() {
             <Panel title="你自己的规矩"><RulesEditor settings={st.data.settings} act={act} /></Panel>
           </div>
         )
-        : tab === "records" ? <RecordsTab v={st.data} env={env.st} envRetry={env.reload} hide={hide} act={act} />
+        : tab === "records" ? <RecordsTab v={st.data} env={env.st} envRetry={env.reload} envBusy={env.busy} hide={hide} act={act} />
         : tab === "risk" ? <RiskTab v={st.data} hide={hide} act={act} />
-        : tab === "review" ? <ReviewTab inbox={st.data.inbox} excursion={excursion.st} attribution={attribution.st} excursionRetry={excursion.reload} attributionRetry={attribution.reload} hide={hide} />
+        : tab === "review" ? <ReviewTab inbox={st.data.inbox} excursion={excursion.st} attribution={attribution.st} excursionRetry={excursion.reload} attributionRetry={attribution.reload} excursionBusy={excursion.busy} attributionBusy={attribution.busy} hide={hide} />
         : <ModesTab modes={st.data.modes} playbooks={st.data.playbooks} act={act} />}
 
       <p className="mt-6 border-t border-border pt-4 text-xs text-muted-foreground/80">

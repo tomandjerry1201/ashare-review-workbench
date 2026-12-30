@@ -11,6 +11,7 @@
  */
 import type { LedgerKindDef } from "../plugin.ts";
 import { CITED_MAX, MAX_CONDITIONS, REVIEW_SECTIONS, REVIEW_SECTION_IDS, REVIEW_SECTION_STATUSES, SECTION_TEXT_MAX, WEEKLY_SECTIONS, WEEKLY_SECTION_IDS } from "./shortline/review_defs.ts";
+import { LINKAGE_SECTIONS, LINKAGE_SECTION_IDS } from "./shortline/stock_review_defs.ts";
 import { DIRECTIONS, DIRECTION_LABELS, VERIFY_METRICS, VERIFY_METRIC_KEYS } from "./shortline/verify_metrics.ts";
 import { DEFAULT_RULES, PLAYBOOKS, isFractionRule, type RuleKey } from "./journal/defs.ts";
 import { MAX_RATE } from "./journal/fees.ts";
@@ -342,6 +343,27 @@ export const FINANCE_LEDGER_KINDS: Record<string, LedgerKindDef> = {
       migrated_from: TEXT(80),
     },
     required: ["date", "sections"],
+  },
+
+  /**
+   * 个股复盘 · 分时联动:涨停 / 炸板 / 跌停池内个股 1 分钟收益的相关、领先滞后、同步事件与跷跷板解读。
+   * 由「个股复盘 · 分时联动」写入(程序先做确定性计算并核对数字与引用),每次一版,不覆盖旧版。
+   */
+  stock_review_linkage: {
+    label: "个股复盘 · 分时联动",
+    managedWrites: true,
+    properties: {
+      date: { type: "string", format: "date" },
+      pool: { type: "string", enum: ["zt", "zb", "dt"] },
+      /** 写的时候那一天收盘了没有;false = 盘中写的,数字后来还会变 */
+      settled: { type: "boolean" },
+      ai: TEXT(80),
+      started_at: TEXT(40),
+      finished_at: TEXT(40),
+      sections: { type: "array", minItems: 1, maxItems: LINKAGE_SECTIONS.length, items: reviewSection(LINKAGE_SECTION_IDS) },
+      gaps: { type: "array", maxItems: 80, items: TEXT(400) },
+    },
+    required: ["date", "pool", "sections"],
   },
 
   /** AI 周报:一周(周一起)的情绪走势、题材轮动、明日验证对账回看 + 汇总。只看市场数据,不含个人交易 */

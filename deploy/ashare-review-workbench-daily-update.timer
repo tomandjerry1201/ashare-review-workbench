@@ -1,15 +1,15 @@
-# Ashare Review Workbench 每日核心维护定时器（交易日 Mon..Fri 16:05，北京时间）。
-# OnCalendar 末尾显式写 Asia/Shanghai（systemd 257 支持；旧版本可改为等价 UTC 08:05:00）。
+# Ashare Review Workbench 每日核心维护定时器（交易日 Mon..Fri 19:00，北京时间）。
+# OnCalendar 末尾显式写 Asia/Shanghai（systemd 257 支持；旧版本可改为等价 UTC 11:00:00）。
 # Persistent=true: 机器/服务停机错过时点后，下次启动补跑；runner 会按最近 BACKFILL_WINDOW_DAYS 天
 # 只补本地日历中缺失的交易日，已完成日期幂等跳过，避免无限回补。
 
 [Unit]
-Description=Ashare Review Workbench daily core maintenance timer (16:05 Asia/Shanghai)
+Description=Ashare Review Workbench daily core maintenance timer (19:00 Asia/Shanghai)
 
 RequiresMountsFor=/mnt/storage /mnt/storage/projects/ashare-review-workbench
 
 [Timer]
-OnCalendar=Mon..Fri *-*-* 16:05:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 19:00:00 Asia/Shanghai
 Persistent=true
 AccuracySec=1min
 Unit=ashare-review-workbench-daily-update.service

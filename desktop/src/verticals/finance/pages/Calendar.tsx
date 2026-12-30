@@ -53,15 +53,20 @@ export function Calendar() {
   const seq = useRef(0);
   const [verdicts, setVerdicts] = useState<VerdictResult | null>(null);
   const [vErr, setVErr] = useState("");
+  const [vLoading, setVLoading] = useState(false);
   const vSeq = useRef(0);
 
   const loadVerdicts = useCallback(async (refresh: boolean) => {
     const my = ++vSeq.current;
+    setVLoading(true);
     try {
       const r = await backend.verdicts({ refresh });
       if (my === vSeq.current) { setVerdicts(r); setVErr(""); }
     } catch (e) {
+      // 刷新失败保留上一次的判据，只把原因说出来
       if (my === vSeq.current) setVErr(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+    } finally {
+      if (my === vSeq.current) setVLoading(false);
     }
   }, []);
   useEffect(() => { void loadVerdicts(false); }, [loadVerdicts]);
@@ -117,7 +122,7 @@ export function Calendar() {
       subtitle="只列来源给的日期，不打分、不给买卖建议"
       actions={<>
         <SegmentedToggle label="看多少天" value={days} options={[...DAY_OPTIONS]} onChange={(v) => { setDays(v); storageSet("vr-calendar-days", v); }} disabled={loading} />
-        <button type="button" onClick={() => { void load(true); void loadVerdicts(true); }} disabled={loading} className={BTN}><RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />{loading ? "取数中…" : "重新取数"}</button>
+        <button type="button" onClick={() => { void load(true); void loadVerdicts(true); }} disabled={loading || vLoading} className={BTN}><RefreshCw className={cn("h-3.5 w-3.5", (loading || vLoading) && "animate-spin")} />{loading || vLoading ? "取数中…" : "重新取数"}</button>
       </>} />
 
     <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
@@ -135,7 +140,7 @@ export function Calendar() {
     {data && <div className="space-y-5">
       {noSymbols && <GlassCard><p className="text-sm text-muted-foreground">自选和持仓都是空的，只显示台账里的日子{groups.has("macro") ? "和宏观日历" : ""}。可以先到 <Link to="/my-stocks?tab=watch" className="text-primary hover:underline">自选股</Link> 添加。</p></GlassCard>}
 
-      <VerdictPanel data={verdicts} error={vErr} onChanged={afterVerdict} />
+      <VerdictPanel data={verdicts} error={vErr} onChanged={afterVerdict} onRetry={() => void loadVerdicts(true)} busy={vLoading} />
 
       {overdueOther.length > 0 && <GlassCard className="border-warning/40">
         <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold"><AlertTriangle className="h-4 w-4 text-warning" />已经过了日子、还没处理({overdueOther.length})</h2>

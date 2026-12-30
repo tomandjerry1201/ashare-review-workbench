@@ -341,9 +341,9 @@ test("刷新按钮只受表头/当前分页阻塞，今日情绪其余块仍在�
   });
 });
 
-test("短线前端取数显式请求精简模式 slim:true", async () => {
+test("短线前端取数显式请求精简模式 slim:true，单块重试只请求指定的块", async () => {
   await withRenderer(async (r) => {
-    const { loadBlocks, loadEmotion } = await r.load("/src/verticals/finance/shortline/api.ts");
+    const { loadBlocks, loadEmotion, PANEL_QUERY } = await r.load("/src/verticals/finance/shortline/api.ts");
     const bodies: string[] = [];
     const prev = globalThis.fetch;
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -355,12 +355,34 @@ test("短线前端取数显式请求精简模式 slim:true", async () => {
     try {
       await loadEmotion({ date: "2026-12-28" });
       await loadBlocks("shortline_facts", ["facts"], "2026-12-28", false);
+      await loadBlocks("shortline_themes", ["themes"], "2026-12-28", true);
     } finally {
       globalThis.fetch = prev;
     }
-    assert.equal(bodies.length, 2);
+    assert.equal(bodies.length, 3);
     assert.equal(JSON.parse(bodies[0]!).slim, true, "loadEmotion 请求 slim");
     assert.equal(JSON.parse(bodies[1]!).slim, true, "loadBlocks 请求 slim");
+    assert.deepEqual(JSON.parse(bodies[1]!).blockIds, ["facts"], "初始取数也明确要哪些块");
+    const retry = JSON.parse(bodies[2]!);
+    assert.equal(retry.refresh, true);
+    assert.deepEqual(retry.blockIds, ["themes"], "单块重试只取 themes，不连带 firstboard");
+    assert.deepEqual(retry.blockArgs, { themes: { date: "2026-12-28" } });
+    assert.deepEqual(PANEL_QUERY, {
+      facts: "shortline_facts", themes: "shortline_themes", firstboard: "shortline_themes",
+      cycle: "shortline_cycle", ladder: "shortline_ladder",
+    });
+  });
+});
+
+test("今日情绪：单块重试进行中按钮显示刷新中，避免连点重复请求", async () => {
+  await withRenderer(async (r) => {
+    const { Slot } = await r.load("/src/verticals/finance/shortline/TodayTab.tsx");
+    const failedPanel = { state: "done", status: "failed", result: null, why: "东财接口 502", settled: null, cached: false, fetched_at: null };
+    const html = r.html(Slot, { p: failedPanel, title: "盘面事实", onRetry: () => {}, busy: true, children: () => null });
+    const t = textOf(html);
+    assert.match(t, /盘面事实这次没取到/);
+    assert.match(t, /刷新中…/);
+    assert.doesNotMatch(t, /重新刷新/);
   });
 });
 

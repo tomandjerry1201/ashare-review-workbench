@@ -5,7 +5,7 @@ import { ReportAnswer } from "../components/ReportAnswer";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
-import { EmptyState } from "@/components/ui/Feedback";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { api, ApiError, downloadReport, type MyReport } from "@/lib/api";
 import {
@@ -75,6 +75,7 @@ export function MyReports() {
   };
   const [err, setErr] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [listBusy, setListBusy] = useState(true);
   useEffect(() => {
     if (!linkedReport) { openedCitation.current = ""; return; }
     const key = `${linkedReport}:${linkedPage ?? ""}`;
@@ -98,12 +99,15 @@ export function MyReports() {
   const taskAbortRef = useRef<AbortController | null>(null);
 
   const load = async () => {
+    setListBusy(true);
     try {
       setReports(await api.myReports());
       setLoaded(true);
       setErr(null);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : "加载研报列表失败");
+    } finally {
+      setListBusy(false);
     }
   };
   useEffect(() => {
@@ -375,7 +379,7 @@ export function MyReports() {
         </div>
       </GlassCard>
 
-      {err && (
+      {err && loaded && (
         <div className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
           {err}
         </div>
@@ -401,7 +405,14 @@ export function MyReports() {
       </dialog>}
 
       {/* 列表（按正文里识别到的标的代码分组） */}
-      {reports.length === 0 ? (
+      {!loaded && !err ? (
+        <LoadingState label="研报列表" minH="min-h-[8rem]" rows={3} />
+      ) : !loaded ? (
+        <GlassCard>
+          <EmptyState tone="warning" title="研报列表没读出来" detail={err ?? undefined}
+            action={<RetryButton onClick={() => void load()} busy={listBusy} />} />
+        </GlassCard>
+      ) : reports.length === 0 ? (
         <GlassCard>
           <EmptyState icon={FolderOpen} title="还没有归档的研报。" />
         </GlassCard>

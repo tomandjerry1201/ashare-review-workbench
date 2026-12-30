@@ -49,6 +49,8 @@ export const NAV_SECTIONS: NavSection[] = [
   ] },
   { label: "复盘", icon: "Flame", pages: [
     { to: "/shortline", label: "情绪复盘", icon: "Flame" },
+    { to: "/stock-review", label: "个股复盘", icon: "CandlestickChart" },
+    { to: "/stock-linkage", label: "分时联动", icon: "Radar" },
     { to: "/daily-review", label: "每日复盘", icon: "Activity" },
   ] },
   { label: "交易日志", icon: "BookOpenCheck", pages: [{ to: "/journal", label: "交易日志", icon: "BookOpenCheck" }] },

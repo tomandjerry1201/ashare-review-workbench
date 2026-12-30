@@ -6,7 +6,7 @@
  */
 import type { ReactNode } from "react";
 import { useAiPage } from "../../../core/ai/pageContext";
-import type { Panel } from "./api";
+import type { Panel, TodayPanelId } from "./api";
 import { StaleBadge } from "@/components/ui/StaleBadge";
 import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { BoardLadderPanel } from "./BoardLadderPanel";
@@ -26,7 +26,7 @@ export interface TodayPanels {
 }
 
 /** 一块还在取 / 没取到时占的位;取到了才把内容画出来 */
-export function Slot<T>({ p, title, onRetry, children, minH = "min-h-[8rem]" }: { p: Panel<T>; title: string; onRetry?: () => void; children: (r: T) => ReactNode; minH?: string }) {
+export function Slot<T>({ p, title, onRetry, busy, children, minH = "min-h-[8rem]" }: { p: Panel<T>; title: string; onRetry?: () => void; busy?: boolean; children: (r: T) => ReactNode; minH?: string }) {
   if (p.state === "loading") {
     return <LoadingState label={title} minH={minH} rows={3} />;
   }
@@ -35,7 +35,7 @@ export function Slot<T>({ p, title, onRetry, children, minH = "min-h-[8rem]" }: 
       <div className={`glass p-4 ${minH}`}>
         <h3 className="mb-1 text-sm font-semibold">{title}</h3>
         <EmptyState compact tone="warning" title={`${title}这次没取到`} detail={p.why || "原因不明"}
-          action={onRetry ? <RetryButton onClick={onRetry} /> : undefined} />
+          action={onRetry ? <RetryButton onClick={onRetry} busy={busy} /> : undefined} />
       </div>
     );
   }
@@ -49,9 +49,15 @@ export function Slot<T>({ p, title, onRetry, children, minH = "min-h-[8rem]" }: 
 
 const OFF = { available: false } as const;
 
-export function TodayTab({ day, panels, onRetry }: { day: string | null; panels: TodayPanels; onRetry?: () => void }) {
+export function TodayTab({ day, panels, onRetry, retrying }: {
+  day: string | null; panels: TodayPanels;
+  /** 单块重试:只重取这张卡片对应的块,已加载的其它卡片不动 */
+  onRetry?: (id: TodayPanelId) => void;
+  retrying?: Partial<Record<TodayPanelId, boolean>>;
+}) {
   const { emotion, facts, themes, firstboard, cycle, ladder } = panels;
   const e = emotion.state === "done" ? emotion.result : null;
+  const retry = (id: TodayPanelId) => (onRetry ? { onRetry: () => onRetry(id), busy: !!retrying?.[id] } : {});
 
   useAiPage(day ? {
     key: `shortline:today:${day}`,
@@ -82,7 +88,7 @@ export function TodayTab({ day, panels, onRetry }: { day: string | null; panels:
       )}
 
       {/* 1. 昨天涨停的今天赚不赚钱 */}
-      <Slot p={emotion} title="情绪四项" onRetry={onRetry} minH="min-h-[10rem]">
+      <Slot p={emotion} title="情绪四项" {...retry("emotion")} minH="min-h-[10rem]">
         {(r) => (
           <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-4">
             <MoneyEffectCard me={r.money_effect ?? (OFF as MoneyEffect)} />
@@ -94,10 +100,10 @@ export function TodayTab({ day, panels, onRetry }: { day: string | null; panels:
       </Slot>
 
       {/* 2. 各个高度有谁、昨天那层接上了几只 */}
-      <Slot p={ladder} title="连板天梯" onRetry={onRetry}>{(l) => <BoardLadderPanel r={l} />}</Slot>
+      <Slot p={ladder} title="连板天梯" {...retry("ladder")}>{(l) => <BoardLadderPanel r={l} />}</Slot>
 
       {/* 3. 钱亏在哪个板位、板封得结不结实 */}
-      <Slot p={facts} title="盘面事实" onRetry={onRetry}>
+      <Slot p={facts} title="盘面事实" {...retry("facts")}>
         {(f) => (
           <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
             <Matrix fm={f.feedback} />
@@ -111,9 +117,9 @@ export function TodayTab({ day, panels, onRetry }: { day: string | null; panels:
 
       {/* 4. 钱在哪些题材 */}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <Slot p={themes} title="题材事件树" onRetry={onRetry}>{(t) => <ThemeTreeView t={t.tree} />}</Slot>
+        <Slot p={themes} title="题材事件树" {...retry("themes")}>{(t) => <ThemeTreeView t={t.tree} />}</Slot>
         <div className="space-y-4">
-          <Slot p={cycle} title="情绪周期" onRetry={onRetry}>{(c) => <CycleCard cy={c.cycle ?? OFF} />}</Slot>
+          <Slot p={cycle} title="情绪周期" {...retry("cycle")}>{(c) => <CycleCard cy={c.cycle ?? OFF} />}</Slot>
           {facts.state === "done" && facts.result && <Themes ts={facts.result.themes} />}
         </div>
       </div>
@@ -127,7 +133,7 @@ export function TodayTab({ day, panels, onRetry }: { day: string | null; panels:
       )}
 
       {/* 6. 涨停池(下方炸板池 / 跌停池) */}
-      <Slot p={firstboard} title="涨停池" onRetry={onRetry}>{(fb) => <FirstBoardPanel fb={fb} />}</Slot>
+      <Slot p={firstboard} title="涨停池" {...retry("firstboard")}>{(fb) => <FirstBoardPanel fb={fb} />}</Slot>
     </div>
   );
 }

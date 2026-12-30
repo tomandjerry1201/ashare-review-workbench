@@ -580,7 +580,7 @@ export function Settings() {
           <ExaKeyCard />
           <SecContactCard />
           <TdxKeyCard />
-          <div className="lg:col-span-2"><VaImportCard /></div>
+          <VaImportCard />
         </div>
       </section>
 

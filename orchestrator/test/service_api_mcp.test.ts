@@ -1042,8 +1042,8 @@ test("🔴 主库被换成符号链接:台账服务报 corrupt,不读取也不�
 test("🔴 垂类自管的台账种类(managedWrites)不许经通用接口写或删,读照常;别的种类不受影响", async () => {
   const ctx = svcCtx();
   const managed = Object.entries(currentPlugin().ledger?.kinds ?? {}).filter(([, d]) => d.managedWrites === true).map(([k]) => k);
-  // 金融包:明日验证有 09:15 时间锁,AI 复盘 / 周报只由自己的流程写(连同数字核对结果)
-  assert.deepEqual(managed.sort(), ["shortline_review", "shortline_weekly_review", "verification"]);
+  // 金融包:明日验证有 09:15 时间锁,AI 复盘 / 周报 / 个股复盘分时联动只由自己的流程写(连同数字核对结果)
+  assert.deepEqual(managed.sort(), ["shortline_review", "shortline_weekly_review", "stock_review_linkage", "verification"]);
   // 内部写入照常(页面自己的写入流程走这些)
   const seeded = ledgerUpsert(ctx, { kind: "verification", record: { date: "2026-10-09", metric: VERIFY_METRIC_KEYS[0]!, direction: DIRECTIONS[0]! } });
   const server = createApiServer(ctx, { token: "t-test-token-0123456789" });

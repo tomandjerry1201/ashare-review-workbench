@@ -4,6 +4,7 @@ import { CandlestickChart, Loader2 } from "lucide-react";
 import { EChart } from "@/components/ui/EChart";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
+import { RetryButton } from "@/components/ui/Feedback";
 import { usePalette } from "@/components/ui/chartPalette";
 import { ApiError, backend } from "@/lib/backend";
 import { fmtChange, fmtPrice, fmtVolume, klineOption, parseKline, type KlineResult } from "@/lib/klineView";
@@ -29,6 +30,7 @@ export function KlineCard({ symbol, title, action }: { symbol: string; title?: s
   const [got, setGot] = useState<{ symbol: string; res: KlineResult } | null>(null);
   const res = got?.symbol === symbol ? got.res : null;
   const [loading, setLoading] = useState(false);
+  const [tick, setTick] = useState(0);
 
   const aShareCode = looksLikeAShare(symbol);
   useEffect(() => {
@@ -45,7 +47,7 @@ export function KlineCard({ symbol, title, action }: { symbol: string; title?: s
       .finally(() => { if (!ctl.signal.aborted) setLoading(false); });
     // 切代码 / 周期 / 复权时丢掉上一次还没回来的请求，免得慢的那次后到把新图盖掉
     return () => ctl.abort();
-  }, [symbol, period, adjust, aShareCode]);
+  }, [symbol, period, adjust, aShareCode, tick]);
 
   const view = res?.ok ? res.view : null;
   const option = useMemo(() => (view ? klineOption(view, palette) : null), [view, palette]);
@@ -70,7 +72,12 @@ export function KlineCard({ symbol, title, action }: { symbol: string; title?: s
         </div>
       </div>
 
-      {res && !res.ok && <p role="alert" className="text-sm text-muted-foreground">K 线没有画出来：{res.error}</p>}
+      {res && !res.ok && (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <span role="alert">K 线没有画出来：{res.error}</span>
+          <RetryButton onClick={() => setTick((n) => n + 1)} busy={loading} label="重新取" />
+        </div>
+      )}
       {!res && loading && <p className="text-sm text-muted-foreground">正在取 K 线…</p>}
 
       {view && s && option && (

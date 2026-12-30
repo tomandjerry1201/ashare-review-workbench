@@ -6,7 +6,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { PageTabs } from "@/components/ui/PageTabs";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { GlassCard } from "@/components/ui/GlassCard";
-import { EmptyState } from "@/components/ui/Feedback";
+import { EmptyState, RetryButton } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { backend, ApiError, type RunListItem, type ResearchStatus } from "@/lib/backend";
@@ -150,6 +150,7 @@ export function Research() {
   /** 🔴 `null` = 还没取回；`[]` = 真的一次都没跑过。**两者不能混** ——
    *  接口挂了却渲染成"还没有研究运行",就是把故障说成了事实。 */
   const [runsErr, setRunsErr] = useState<string | null>(null);
+  const [runsBusy, setRunsBusy] = useState(false);
   /** 归档删除:正在删的 run_id / 删除错误(不写成空,避免把故障说成"删掉了") */
   const [deleting, setDeleting] = useState<string | null>(null);
   const [delErr, setDelErr] = useState("");
@@ -171,11 +172,14 @@ export function Research() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chartSymbol]);
 
-  const loadRuns = () =>
-    backend.runs(30)
+  const loadRuns = () => {
+    setRunsBusy(true);
+    return backend.runs(30)
       .then((r) => { setRuns(r); setRunsErr(null); })
       // 🔴 不写成空数组 —— 空数组会被读成"确实一次都没跑过"
-      .catch((e) => setRunsErr(e instanceof ApiError ? e.message : String(e)));
+      .catch((e) => setRunsErr(e instanceof ApiError ? e.message : String(e)))
+      .finally(() => setRunsBusy(false));
+  };
   useEffect(() => {
     void loadRuns();
     // 组件卸载要停掉轮询，否则它会在后台一直打接口
@@ -595,7 +599,10 @@ export function Research() {
         </div>
         {runsErr ? (
           // 🔴 取不到 ≠ 没有:接口挂了要说是挂了,不能显示成"还没有研究运行"
-          <p className="text-sm text-destructive">归档列表没取到：{runsErr}</p>
+          <div className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+            <span role="alert">归档列表没取到：{runsErr}</span>
+            <RetryButton onClick={() => void loadRuns()} busy={runsBusy} label="重新读取归档" />
+          </div>
         ) : runs.length === 0 ? (
           <EmptyState compact title="还没有研究运行。选好股票点「开始」就能跑第一次。" />
         ) : shownRuns.length === 0 ? (

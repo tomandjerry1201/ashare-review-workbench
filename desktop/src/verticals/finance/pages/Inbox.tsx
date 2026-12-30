@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Bell, BellOff, CheckCheck, Clock, Inbox as InboxIcon, Play, Plus, Send, Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { GlassCard } from "@/components/ui/GlassCard";
-import { EmptyState, LoadingState } from "@/components/ui/Feedback";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { backend, ApiError } from "@/lib/backend";
 import { NOTIFY_CHANGED, WEBHOOK_KINDS, barkPushUrl, formatInboxTime, jobStatusLabel, type NotifyJob, type NotifyOverview, type WebhookKind } from "@/lib/notify";
@@ -99,10 +99,14 @@ export function Inbox() {
   const [actError, setActError] = useState("");
   const error = actError || loadError;
   const [busy, setBusy] = useState<string | null>(null);
+  const [loadBusy, setLoadBusy] = useState(false);
   const [testResult, setTestResult] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
-    try { setData(await backend.notify()); setLoadError(""); } catch (e) { setLoadError(errText(e)); }
+    setLoadBusy(true);
+    try { setData(await backend.notify()); setLoadError(""); }
+    catch (e) { setLoadError(errText(e)); }
+    finally { setLoadBusy(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
 
@@ -156,7 +160,12 @@ export function Inbox() {
       {sched?.gate?.status === "unavailable" && <p className="text-warning">今天({sched.gate.day})还没判断出该不该运行:{sched.gate.reason}</p>}
     </div>
 
-    {error && <p role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">{error}</p>}
+    {error && (
+      <div role="alert" className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">
+        <span>{error}</span>
+        {!data && <RetryButton onClick={() => void load()} busy={loadBusy} />}
+      </div>
+    )}
     {!data && !error && <LoadingState framed={false} message="正在读取…" minH="min-h-[8rem]" rows={2} />}
 
     {data && <div className="grid gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">

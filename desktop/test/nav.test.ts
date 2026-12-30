@@ -31,6 +31,16 @@ test("当前页归属：本身和子路径都算它，首页只认 /，认不出
   assert.equal(navPageOf("/news-flash")?.page.label, "新闻快讯");
   assert.equal(navPageOf("/hot-rank")?.section.label, "新闻热榜");
   assert.equal(navPageOf("/hot-rank")?.page.label, "平台热榜");
+  assert.equal(navPageOf("/stock-review")?.section.label, "复盘");
+  assert.equal(navPageOf("/stock-review")?.page.label, "个股复盘");
+  assert.equal(navPageOf("/stock-review")?.page.to, "/stock-review");
+  assert.equal(navTitle("/stock-review"), "个股复盘");
+  assert.equal(navPageOf("/stock-linkage")?.section.label, "复盘");
+  assert.equal(navPageOf("/stock-linkage")?.page.label, "分时联动");
+  assert.equal(navPageOf("/stock-linkage")?.page.to, "/stock-linkage");
+  assert.equal(navTitle("/stock-linkage"), "分时联动");
+  assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "复盘")!.pages.map((p) => p.to), ["/shortline", "/stock-review", "/stock-linkage", "/daily-review"]);
+  assert.equal(sectionHome(NAV_SECTIONS.find((s) => s.label === "复盘")!), "/shortline", "点复盘仍默认进情绪复盘");
   // 前缀相同但不是子路径的不能算进去（/notes 不是 /no 的子页）
   assert.equal(navPageOf("/intelx"), null);
   assert.equal(navPageOf("/stock-data"), null);

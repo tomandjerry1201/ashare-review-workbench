@@ -8,7 +8,7 @@ import { ApiError, backend } from "@/lib/backend";
 import type { JournalView } from "@/lib/journal";
 import { serialQueue } from "@/lib/serialQueue";
 
-export type Load<T> = { state: "loading" } | { state: "done"; data: T } | { state: "failed"; why: string };
+export type Load<T> = { state: "loading" } | { state: "done"; data: T; stale?: string } | { state: "failed"; why: string };
 export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export type JournalAction = Parameters<typeof backend.journalAct>[0];
@@ -74,7 +74,12 @@ export function useJournalExtra<T>(id: "journal_excursion" | "journal_attributio
     setBusy(true);
     backend.journalExtra<T>(id, c.signal)
       .then((data) => { if (!c.signal.aborted) setSt({ state: "done", data }); })
-      .catch((e: unknown) => { if (!c.signal.aborted) setSt({ state: "failed", why: errText(e) }); })
+      .catch((e: unknown) => {
+        if (c.signal.aborted) return;
+        const why = errText(e);
+        // 已经有内容时重读失败:保留旧内容并标明；没有内容才显示成没取到
+        setSt((prev) => (prev.state === "done" ? { ...prev, stale: why } : { state: "failed", why }));
+      })
       .finally(() => { if (!c.signal.aborted) setBusy(false); });
     return () => { c.abort(); setBusy(false); };
   }, [id, revision, enabled, tick]);

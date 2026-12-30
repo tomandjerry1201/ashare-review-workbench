@@ -244,7 +244,7 @@ sh scripts/security-audit
 
 ## 9. 每日自动维护（staging 副本 + systemd timer）
 
-> 模板与脚本已就绪，**未在本机安装/启用 timer**。首次上线前在批准的维护窗口验收：先 `--mode check` / `--mode dry-run`，再手动跑一次 `--mode core` 观察日志与健康检查，确认无误后再 `enable --now` 定时器。
+> 模板与脚本已就绪，**已于 2026-12-30 完成首次真实维护并安装/启用 timer**（core 19:00，lhb 17:20/18:35，下次触发 2026-12-31）。首次上线验收流程：先 `--mode check` / `--mode dry-run`，再手动跑一次 `--mode core` 观察日志与健康检查，确认无误后再 `enable --now` 定时器（已按此验收并执行）。
 >
 > 原 §5 的「停服务 → 备份 → 加锁 → 写入 → 重启」维护协议仍然有效。本节的 runner 把同一协议自动化：更新在 **staging 副本** 上完成（服务全程在线），成功后才短暂停服做同目录原子 rename 切换。**不要**在 runner 运行时同时手动写库或运行另一个维护脚本；生产维护锁只在切换阶段短暂持有。
 
@@ -254,7 +254,7 @@ sh scripts/security-audit
 |---|---|
 | `scripts/astock/daily_update_runner.sh` | 主入口：只读计划 → staging 更新 → 校验 → 短暂停服/指纹复核/维护锁/备份/rename 切换 → 启动 → 健康检查 → 失败自动回滚；含 runner flock、磁盘/权限/属主检查、备份保留与过期 staging 清理 |
 | `scripts/astock/daily_update_runner_json.mjs` | runner 使用的 JSON 解析小工具（不依赖 jq；除内部 `lock-token` 外不输出 token；只输出受控 key 的 readiness 摘要） |
-| `deploy/ashare-review-workbench-daily-update.service` / `.timer` | 核心阶段（`calendar,daily,auction,pools,index,fund,derived,ref`），Mon..Fri 16:05 Asia/Shanghai |
+| `deploy/ashare-review-workbench-daily-update.service` / `.timer` | 核心阶段（`calendar,daily,auction,pools,index,fund,derived,ref`），Mon..Fri 19:00 Asia/Shanghai |
 | `deploy/ashare-review-workbench-daily-lhb.service` / `.timer` | `calendar,lhb` 阶段：Mon..Fri 17:20 首抓、18:35 日终兜底，均 Asia/Shanghai |
 | `scripts/astock/tests/test_daily_update_runner.py` | 离线测试：临时 DB + fake `systemctl`/`curl`/`df`/`cp`/CLI，不触碰真实库和服务 |
 
@@ -287,7 +287,7 @@ sh scripts/security-audit
 - 生产锁路径：默认 `<db>.maintenance.lock`；若环境设置 `ASTOCK_HISTORY_LOCK_FILE`，swap 阶段尊重该路径并记录 `prod_lock_file_override`；staging CLI 始终清除该环境变量。
 - fund 代码只由 `daily_update.ts` 从 `ASTOCK_FUND_CODES` / `ASTOCK_FUND_CODES_FILE` 或默认 `~/.config/ashare-review-workbench/fund_codes.txt` 读取；runner 不打印、不复制。未配置时 `fund` 阶段跳过并记缺口（不算失败）。本机目前没有默认基金文件，按需创建（0600）或设置 `ASTOCK_FUND_CODES_FILE`（不要把代码写进仓库/日志）。
 - staging CLI 环境：显式清除 `ASTOCK_HISTORY_LOCK_FILE`；沿用与 `ashare-review-workbench.service` 一致的环境变量（unit 已设置 `ASTOCK_HISTORY_DB`、`VRA_STATE_DIR`、`VRA_FETCH_CONCURRENCY=4`、`VRA_FETCH_QUEUE_TIMEOUT_MS=30000`、`VRA_FETCH_MAX_BUFFER_MB=12`、`VRA_EM_LOCK_TIMEOUT_SEC=45`、`VRA_HTTP_CROSS_PROCESS_THROTTLE=1`）。手动以 admin 运行时未设置的变量由 runner 按相同默认值导出（`VRA_STATE_DIR` 默认 `$REPO/.local/state`）。
-- 调度时区：timer 的 `OnCalendar` 显式带 `Asia/Shanghai`（本机 systemd 257 已验证；旧版若不支持该后缀，改写为等价 UTC：16:05→08:05、17:20→09:20、18:35→10:35）。`Persistent=true` 与 runner 的窗口/幂等保证机器或服务停机后补最近缺失交易日（最多 `BACKFILL_WINDOW_DAYS` 天，默认 7，范围 1..60），不会无限回补。
+- 调度时区：timer 的 `OnCalendar` 显式带 `Asia/Shanghai`（本机 systemd 257 已验证；旧版若不支持该后缀，改写为等价 UTC：19:00→11:00、17:20→09:20、18:35→10:35）。`Persistent=true` 与 runner 的窗口/幂等保证机器或服务停机后补最近缺失交易日（最多 `BACKFILL_WINDOW_DAYS` 天，默认 7，范围 1..60），不会无限回补。
 - systemd 单元：两个 service 与两个 timer 均加 `RequiresMountsFor=/mnt/storage /mnt/storage/projects/ashare-review-workbench`；service 不写 `[Install] WantedBy`（只 `enable` timer）。
 
 ### 9.3 首次部署与 schema 迁移
@@ -305,7 +305,7 @@ node scripts/astock/schema_migrate.ts --db /mnt/storage/data/astock/astock.db --
   3. `sudo systemctl start ashare-review-workbench-daily-update.service`（等价 `--mode core`；观察 `journalctl -u ...` 与 `.local/state/daily-update/last-status.json`，确认 `status=swapped`、`/health` 与 `/health/ready` 正常、`astock.db` 已更新且备份存在）
   4. 再安装并 `enable --now` 两个 timer（见 9.4）。
 
-### 9.4 安装、启用与超时余量（上线时人工执行；开发环境未安装）
+### 9.4 安装、启用与超时余量（已于 2026-12-30 安装并启用；下次触发 2026-12-31）
 
 ```bash
 cd /mnt/storage/projects/ashare-review-workbench
@@ -316,18 +316,18 @@ sudo cp deploy/ashare-review-workbench-daily-lhb.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now ashare-review-workbench-daily-update.timer ashare-review-workbench-daily-lhb.timer
 systemctl list-timers 'ashare-review-workbench-*'
-systemd-analyze calendar 'Mon..Fri *-*-* 16:05:00 Asia/Shanghai' 'Mon..Fri *-*-* 17:20:00 Asia/Shanghai' 'Mon..Fri *-*-* 18:35:00 Asia/Shanghai'
+systemd-analyze calendar 'Mon..Fri *-*-* 19:00:00 Asia/Shanghai' 'Mon..Fri *-*-* 17:20:00 Asia/Shanghai' 'Mon..Fri *-*-* 18:35:00 Asia/Shanghai'
 ```
 
 - 两个 service 是 oneshot，不带 `[Install]`，只 `enable` timer（`WantedBy=timers.target`）。
 - 超时余量约定：`TimeoutStartSec > UPDATE_TIMEOUT_SEC + RUNNER_LOCK_WAIT_SEC + 复制/回滚/健康检查/清理余量`；`TimeoutStopSec=5min`。
   | 单元 | `UPDATE_TIMEOUT_SEC` | `RUNNER_LOCK_WAIT_SEC` | `TimeoutStartSec` | `TimeoutStopSec` |
   |---|---|---|---|---|
-  | core（16:05） | 10800（3h） | 0 | 5h | 5min |
+  | core（19:00） | 10800（3h） | 0 | 5h | 5min |
   | lhb（17:20/18:35） | 3000（50m） | 900（15m） | 2h | 5min |
 - 查看状态/日志：`systemctl status ashare-review-workbench-daily-update.timer ashare-review-workbench-daily-lhb.timer`、`journalctl -u ashare-review-workbench-daily-update.service -u ashare-review-workbench-daily-lhb.service -f`。
 - 手动触发（等价 timer 到点）：`sudo systemctl start ashare-review-workbench-daily-update.service` / `sudo systemctl start ashare-review-workbench-daily-lhb.service`。不要用 `restart` 制造并发。
-- **lhb 与 core 长耗时重叠**：两者共用 runner flock。16:05 核心维护若仍在运行，17:20/18:35 的 lhb 会等待最多 900 秒；仍拿不到锁则以 `status=skipped_locked`（退出 0，写 status.json/last-status.json）跳过。若核心维护拖过 18:35，当天龙虎榜会在下一个工作日 lhb timer 的 7 天窗口内作为历史交易日补抓/定稿（历史日不受 18:30 日终限制），也可手动 `sudo systemctl start ashare-review-workbench-daily-lhb.service` 或 `--mode lhb` 补抓；core 模式本身不包含 lhb，不要依赖 core 补龙虎榜。
+- **lhb 与 core 长耗时重叠**：两者共用 runner flock。核心维护 19:00 启动（2026-12-30 实测：baostock 当日全市场日 K 约 17:30 后发布、中证官方北证 50 日线实测 17:33 仍不可用、18:33 已可用（约 18:30 前发布），16:05 过早会因当日无数据失败），正常一个交易日约 30–60 分钟；若某次补数窗口较长仍未结束，下一个交易日 17:20 的 lhb 会等待最多 900 秒，仍拿不到锁则以 `status=skipped_locked`（退出 0，写 status.json/last-status.json）跳过，后续 lhb 窗口会按 7 天窗口补抓历史日（历史日不受 18:30 日终限制），也可手动 `sudo systemctl start ashare-review-workbench-daily-lhb.service` 或 `--mode lhb` 补抓；core 模式本身不包含 lhb，不要依赖 core 补龙虎榜。
 - 暂停调度（不删模板）：`sudo systemctl stop ashare-review-workbench-daily-update.timer ashare-review-workbench-daily-lhb.timer`；回滚/清理前先停 timer。
 
 ### 9.5 手动命令与只读演练
@@ -353,6 +353,7 @@ scripts/astock/daily_update_runner.sh --mode core --keep-staging
 
 - 以 `admin` 身份执行（例如 `sudo -u admin -H bash -c 'cd /mnt/storage/projects/ashare-review-workbench && scripts/astock/daily_update_runner.sh --mode check'`），不要用 root 直接跑生产路径。
 - 结构化事件写入 stdout/journal 与 `.local/state/daily-update/logs/<runid>.log`；每次运行摘要写入 `.local/state/daily-update/runs/<runid>/{plan.json,plan.stderr,update.json,update.stderr,status.json}` 与 `last-status.json`（目录 0700、文件 0600；`update.json` 可能含缺口/表名/日期，不含 token/key，只留本机 `.local`）。
+- 人工运维可选：`DAILY_UPDATE_STAGES_OVERRIDE="calendar,daily,auction,pools,fund,derived,ref"` 可临时覆盖阶段列表（例如某外部源当日尚未发布时先跳过该阶段、后续再补；默认不设，systemd 单元不要设置）。
 - 退出码：`0` 成功/无需变更/`lhb_not_ready`/`no_swap`/`skipped_locked`/`skipped_maintenance_lock`/只读模式；`2` 参数或环境前置条件（root/属主/权限不安全、token/key 0600 校验失败、磁盘不足等）；`3` 更新失败或校验失败；`1` 致命错误/切换或回滚失败。具体看 `status`/`last-status.json` 与日志 `status=`（`swapped`、`noop`、`lhb_not_ready`、`lhb_waiting`、`skipped_maintenance_lock`、`skipped_locked`、`update_failed`、`update_validation_failed`、`update_timeout`、`disk_insufficient`、`rolled_back`、`rollback_failed` 等）以及 `service_left_stopped=1` 字段。
 
 ### 9.6 备份保留、回滚与恢复
@@ -409,7 +410,7 @@ shellcheck -S warning scripts/astock/daily_update_runner.sh
 node --check scripts/astock/daily_update_runner_json.mjs
 systemd-analyze verify deploy/ashare-review-workbench-daily-update.service deploy/ashare-review-workbench-daily-update.timer \
   deploy/ashare-review-workbench-daily-lhb.service deploy/ashare-review-workbench-daily-lhb.timer
-systemd-analyze calendar 'Mon..Fri *-*-* 16:05:00 Asia/Shanghai' \
+systemd-analyze calendar 'Mon..Fri *-*-* 19:00:00 Asia/Shanghai' \
   'Mon..Fri *-*-* 17:20:00 Asia/Shanghai' 'Mon..Fri *-*-* 18:35:00 Asia/Shanghai'
 ```
 
@@ -417,9 +418,9 @@ systemd-analyze calendar 'Mon..Fri *-*-* 16:05:00 Asia/Shanghai' \
 
 ### 9.9 上线前风险/未完成项
 
-- 本机 systemd timer 尚未安装/启用（需仓库主人在维护窗口执行 §9.4）。
-- 首次真实运行会迁移 7 张新表并写入首个交易日数据，耗时取决于 baostock/通达信/东财网络；建议先 `--mode dry-run` 并在维护窗口观察 `update.stderr`/`update.json`。
-- `daily` 阶段全市场抓取可能持续数十分钟；16:05 核心任务与 17:20/18:35 龙虎榜共用 runner flock：lhb 会等最多 900s；若核心拖过 18:35，当天龙虎榜由后续交易日 lhb 窗口补抓或手动触发（core 不补 lhb）。
+- 本机 systemd timer 已于 2026-12-30 安装并启用（core 19:00，lhb 17:20/18:35；`systemctl list-timers 'ashare-review-workbench-*'` 下次触发 2026-12-31）。
+- 首次真实运行已于 2026-12-30 晚完成（迁移 7 张新表 + 补齐 12-29/12-30 + index 12-24..12-30，记录见 `docs/DATA_SOURCES.md` §5.6）；后续每日增量由已启用的 core/lhb timer 自动执行。
+- `daily` 阶段全市场抓取可能持续数十分钟（约 27 分钟/交易日）；19:00 核心任务与 17:20/18:35 龙虎榜共用 runner flock：正常顺序是 lhb 先完成、core 后启动；若 core 拖到很晚，次日 lhb 会等最多 900s，拿不到锁则跳过并由后续交易日 lhb 窗口补抓或手动触发（core 不补 lhb）。
 - 生产 `admin` 依赖 `sudo -n systemctl` 停启主服务（当前主机已核实 `NOPASSWD: ALL`）；以后若收紧 sudo 权限，需配置 polkit 或 `SYSTEMCTL_BIN` 包装，否则 stop 失败会保持生产库/服务原样并记录错误。
 - `~/.config/ashare-review-workbench/fund_codes.txt` 当前不存在，`fund` 阶段会跳过并记录缺口；需要基金数据时按 §9.2 配置（不要提交到仓库）。
 - 生产库/目录权限或属主、token/key 0600 若被改动，runner 会按 §9.2 拒绝执行；先修正权限再运行。

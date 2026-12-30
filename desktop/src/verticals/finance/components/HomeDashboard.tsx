@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { Link } from "react-router-dom";
 import { ArrowRight, Globe, RefreshCw, Star, Wallet } from "lucide-react";
 import { GlassCard } from "@/components/ui/GlassCard";
-import { EmptyState, LoadingState } from "@/components/ui/Feedback";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { MoveButtons, PRIVATE_SORT_TITLE, ReorderToggle, SortTh } from "@/components/ui/SortTh";
 import { api } from "@/lib/api";
 import { backend } from "@/lib/backend";
@@ -148,10 +148,20 @@ function MarketStrip({ strip }: { strip: ReturnType<typeof useMarketStrip> }) {
   );
 }
 
-function LiveNote({ polling, updatedAt, error }: { polling: boolean; updatedAt: number | null; error: string | null }) {
+function LiveNote({ polling, updatedAt, error, onRefresh, busy }: { polling: boolean; updatedAt: number | null; error: string | null; onRefresh?: () => void; busy?: boolean }) {
   return (
     <span className="text-[11px] text-muted-foreground">
-      {error ? <span className="text-warning">{error}</span> : polling ? "交易时段 · 实时刷新" : "休市或页面在后台 · 不自动刷新"}
+      {error ? (
+        <span className="inline-flex items-center gap-1.5 text-warning">
+          {error}
+          {onRefresh && (
+            <button type="button" onClick={onRefresh} disabled={busy} title="重新取现价" aria-label="重新取现价"
+              className="hover:text-primary disabled:opacity-50">
+              <RefreshCw className={cn("h-3 w-3", busy && "animate-spin")} />
+            </button>
+          )}
+        </span>
+      ) : polling ? "交易时段 · 实时刷新" : "休市或页面在后台 · 不自动刷新"}
       {updatedAt && <span className="ml-1.5 font-mono" title="所显示价格中最早的取数时刻；不是成交时间，上游可能延迟">{clock(updatedAt)}</span>}
     </span>
   );
@@ -171,7 +181,7 @@ function WatchCard({ codes, quotes, live }: { codes: string[]; quotes: ReturnTyp
           <EmptyState icon={Star} title={<>还没有自选股。<Link to="/my-stocks?tab=watch" className="text-primary">去添加</Link>，代码、名称、拼音都行。</>} />
         </div>
       ) : <>
-        <div className="flex justify-end border-b border-border px-3 py-1"><LiveNote polling={live.polling} updatedAt={live.updatedAt} error={live.error} /></div>
+        <div className="flex justify-end border-b border-border px-3 py-1"><LiveNote polling={live.polling} updatedAt={live.updatedAt} error={live.error} onRefresh={live.refresh} busy={live.loading} /></div>
         <div className="overflow-x-auto">
           <table className="data-table">
             <thead><tr>
@@ -204,8 +214,10 @@ function WatchCard({ codes, quotes, live }: { codes: string[]; quotes: ReturnTyp
   );
 }
 
-export function HoldingsCard({ view, err, rows, live, pending }: {
+export function HoldingsCard({ view, err, rows, live, pending, onRetry }: {
   view: HoldingsView | null; err: string | null; rows: HomeHolding[]; live: ReturnType<typeof useLiveQuotes>; pending: (code: string) => boolean;
+  /** 持仓读不到时只重读持仓，不动指数和自选 */
+  onRetry?: () => void;
 }) {
   const { on: hide } = usePrivacyMode();
   const p = (text: string) => hideIf(hide, text);
@@ -232,7 +244,8 @@ export function HoldingsCard({ view, err, rows, live, pending }: {
         <h2 className="flex items-center gap-1.5"><Wallet className="h-3.5 w-3.5 text-primary" /> 我的持仓<span className="text-xs font-normal text-muted-foreground">（{rows.length}）</span></h2>
         <Link to="/my-stocks?tab=hold" className="inline-flex items-center gap-1 text-xs text-primary">记一笔、看收益<ArrowRight className="h-3.5 w-3.5" /></Link>
       </div>
-      {err ? <div className="px-3 py-6"><EmptyState tone="warning" title={`持仓没读出来（${err}），请稍后再试；这不表示没有持仓。`} /></div>
+      {err ? <div className="px-3 py-6"><EmptyState tone="warning" title={`持仓没读出来（${err}），请稍后再试；这不表示没有持仓。`}
+        action={onRetry ? <RetryButton onClick={onRetry} /> : undefined} /></div>
         : view === null ? <LoadingState framed={false} message="正在读持仓…" minH="min-h-[8rem]" rows={3} />
         : rows.length === 0 ? (
           <div className="px-3 py-6">
@@ -271,7 +284,7 @@ export function HoldingsCard({ view, err, rows, live, pending }: {
           <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1">
             {/* 调整中卖到只剩一只也留着「完成」，不然表头一直锁着 */}
             {reorder || rows.length > 1 ? <ReorderToggle on={reorder} onToggle={toggleReorder} /> : <span />}
-            <LiveNote polling={live.polling} updatedAt={live.updatedAt} error={live.error} />
+            <LiveNote polling={live.polling} updatedAt={live.updatedAt} error={live.error} onRefresh={live.refresh} busy={live.loading} />
           </div>
           <div className="overflow-x-auto">
             <table className="data-table">
@@ -334,14 +347,20 @@ export function HomeDashboard() {
   const [watch] = useState<string[]>(loadWatch);
   const [view, setView] = useState<HoldingsView | null>(null);
   const [holdErr, setHoldErr] = useState<string | null>(null);
-  useEffect(() => {
-    let off = false;
+  const holdSeq = useRef(0);
+  /** 只重读持仓这一块，不影响上面的指数条和自选 */
+  const loadHoldings = useCallback(() => {
+    const my = ++holdSeq.current;
+    setHoldErr(null);
     backend.holdings(readCostMethod()).then(
-      (v) => { if (!off) setView(v); },
-      (e: unknown) => { if (!off) setHoldErr(e instanceof Error ? e.message : String(e)); },
+      (v) => { if (my === holdSeq.current) setView(v); },
+      (e: unknown) => { if (my === holdSeq.current) setHoldErr(e instanceof Error ? e.message : String(e)); },
     );
-    return () => { off = true; };
   }, []);
+  useEffect(() => {
+    loadHoldings();
+    return () => { holdSeq.current += 1; };
+  }, [loadHoldings]);
   const heldCodes = useMemo(() => homeHoldings(view ?? { holdings: [], trades: [] }, {}).map((h) => h.code), [view]);
   const key = [...new Set([...watch, ...heldCodes])].join(",");
   // 🔴 按内容记：每次渲染都是新数组的话，实时行情那边会当成名单变了、立刻重取
@@ -356,7 +375,7 @@ export function HomeDashboard() {
       <MarketStrip strip={strip} />
       <div className="grid items-start gap-2.5 lg:grid-cols-5">
         <WatchCard codes={watch} quotes={live.quotes} live={live} />
-        <HoldingsCard view={view} err={holdErr} rows={rows} live={live} pending={pending} />
+        <HoldingsCard view={view} err={holdErr} rows={rows} live={live} pending={pending} onRetry={loadHoldings} />
       </div>
     </div>
   );

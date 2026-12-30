@@ -253,16 +253,22 @@ export function intradaySummary(r: IntradayResult): string {
 }
 
 export function IntradayTab({ date, refreshNonce, onBusy, active = true }: { date: string | null; refreshNonce: number; onBusy?: (b: boolean) => void; active?: boolean }) {
-  const [st, setSt] = useState<{ state: "loading" } | { state: "done"; r: IntradayResult } | { state: "failed"; why: string }>({ state: "loading" });
+  const [st, setSt] = useState<{ state: "loading" } | { state: "done"; r: IntradayResult; stale?: string } | { state: "failed"; why: string }>({ state: "loading" });
   const [reloads, setReloads] = useState(0);
   const [capturing, setCapturing] = useState(false);
   const [captureMsg, setCaptureMsg] = useState<string | null>(null);
   useEffect(() => {
     const ctl = new AbortController();
     onBusy?.(true);
+    // 刷新时保留旧内容；从「没取到」重试时才回到加载态
+    setSt((prev) => (prev.state === "done" ? prev : { state: "loading" }));
     backend.shortlineIntraday<IntradayResult>(date, ctl.signal)
       .then((r) => { if (!ctl.signal.aborted) setSt({ state: "done", r }); })
-      .catch((e: unknown) => { if (!ctl.signal.aborted) setSt({ state: "failed", why: cleanReason(e instanceof Error ? e.message : String(e)) }); })
+      .catch((e: unknown) => {
+        if (ctl.signal.aborted) return;
+        const why = cleanReason(e instanceof Error ? e.message : String(e));
+        setSt((prev) => (prev.state === "done" ? { ...prev, stale: why } : { state: "failed", why }));
+      })
       .finally(() => { if (!ctl.signal.aborted) onBusy?.(false); });
     return () => { ctl.abort(); onBusy?.(false); };
     // onBusy 是父组件的 setState,不会变
@@ -294,5 +300,12 @@ export function IntradayTab({ date, refreshNonce, onBusy, active = true }: { dat
   if (st.state === "loading") return <LoadingState label="竞价与盘中路径" minH="min-h-[10rem]" />;
   if (st.state === "failed") return <div className="glass p-6"><EmptyState tone="warning" title="竞价与盘中路径这次没取到" detail={st.why || "原因不明"}
     action={<RetryButton onClick={() => setReloads((n) => n + 1)} />} /></div>;
-  return <IntradayView r={st.r} onCapture={st.r.today ? () => void capture() : null} capturing={capturing} captureMsg={captureMsg} />;
+  return <>
+    {st.stale && (
+      <p role="status" className="mb-3 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+        这次刷新没取到：{st.stale}。下面是上一次取到的内容。
+      </p>
+    )}
+    <IntradayView r={st.r} onCapture={st.r.today ? () => void capture() : null} capturing={capturing} captureMsg={captureMsg} />
+  </>;
 }

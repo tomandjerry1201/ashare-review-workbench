@@ -165,27 +165,44 @@ export function WeeklyView({ r, rotation }: { r: WeeklyResult; rotation?: ReactN
   );
 }
 
-/** 题材轮动:同一天、同一个「刷新」;换天作废旧请求 */
-function useRotation(day: string, refreshNonce: number): [Panel<ThemeRotationResult>, () => void] {
+/** 题材轮动:同一天、同一个「刷新」;换天作废旧请求。刷新时保留旧内容，失败保留旧内容并标明 */
+function useRotation(day: string, refreshNonce: number): [Panel<ThemeRotationResult>, () => void, boolean] {
   const [p, setP] = useState<Panel<ThemeRotationResult>>(LOADING);
+  const [busy, setBusy] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const seenNonce = useRef(refreshNonce);
+  const seenRetry = useRef(retryNonce);
+  const prevDay = useRef(day);
   useEffect(() => {
-    const refresh = seenNonce.current !== refreshNonce || retryNonce > 0;
+    const refresh = seenNonce.current !== refreshNonce || seenRetry.current !== retryNonce;
     seenNonce.current = refreshNonce;
+    seenRetry.current = retryNonce;
+    const sameDay = prevDay.current === day;
+    prevDay.current = day;
     let live = true;
-    setP(LOADING);
+    setBusy(true);
+    setP((prev) => (refresh && sameDay && prev.state === "done" && prev.result ? prev : LOADING));
     void loadBlocks("shortline_rotation", ["rotation"], day, refresh).then((got) => {
-      if (live) setP(got.rotation as Panel<ThemeRotationResult>);
-    });
-    return () => { live = false; };
+      if (!live) return;
+      const next = got.rotation as Panel<ThemeRotationResult>;
+      setP((prev) => {
+        if (refresh && sameDay && prev.state === "done" && prev.result && next.state === "done" && !next.result) {
+          return { ...prev, stale: true, stale_reason: `这次刷新没取到(${next.why || "原因不明"}),显示上次数据` };
+        }
+        return next;
+      });
+    }).finally(() => { if (live) setBusy(false); });
+    return () => { live = false; setBusy(false); };
   }, [day, refreshNonce, retryNonce]);
-  return [p, () => setRetryNonce((n) => n + 1)];
+  return [p, () => setRetryNonce((n) => n + 1), busy];
 }
 
 export function WeeklyTab({ day, refreshNonce, onBusy }: ViewTabProps) {
-  const [st, reload] = useShortlineView<WeeklyResult>("shortline_weekly", day, undefined, refreshNonce, onBusy);
-  const [rot, retryRot] = useRotation(day, refreshNonce);
+  const [weeklyBusy, setWeeklyBusy] = useState(false);
+  const [st, reload] = useShortlineView<WeeklyResult>("shortline_weekly", day, undefined, refreshNonce, setWeeklyBusy);
+  const [rot, retryRot, rotBusy] = useRotation(day, refreshNonce);
+  useEffect(() => { onBusy(weeklyBusy || rotBusy); }, [weeklyBusy, rotBusy, onBusy]);
+  useEffect(() => () => { onBusy(false); }, [onBusy]);
   const r = st.state === "done" ? st.data : null;
   useAiPage(r ? {
     key: `shortline:weekly:${day}`,
@@ -193,7 +210,7 @@ export function WeeklyTab({ day, refreshNonce, onBusy }: ViewTabProps) {
     context: `${weeklySummary(r)}\n${rotationSummary(rot)}`,
     suggestions: ["这 5 天情绪是在升温还是退潮?依据是哪几项", "哪些题材连续在前排、哪些是回流或新出现的", "前几天的龙头现在离高点多远,对接力意味着什么"],
   } : null);
-  const rotation = <ThemeRotationSection p={rot} onRetry={retryRot} />;
+  const rotation = <ThemeRotationSection p={rot} onRetry={retryRot} busy={rotBusy} />;
   const body = <ViewSlot st={st} label="近 5 天热度" onRetry={reload}>{(d) => <WeeklyView r={d} rotation={rotation} />}</ViewSlot>;
   return st.state === "done" ? body : <div className="space-y-4">{body}{rotation}</div>;
 }

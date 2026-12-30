@@ -1940,9 +1940,11 @@ function buildRefPoolRows(
 ): Record<string, unknown>[] {
   const endpoint = `em_${poolType}_pool`;
   const rows: Record<string, unknown>[] = [];
+  const seenCodes = new Set<string>();
   for (const r of rawRows) {
     const code = String(r.code ?? "");
-    if (!code) continue;
+    if (!code || seenCodes.has(code)) continue;
+    seenCodes.add(code);
     const name = String(r.name ?? "");
     const missing: Record<string, string> = {};
     const pick = (key: string, v: unknown): unknown => {

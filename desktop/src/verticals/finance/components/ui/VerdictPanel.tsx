@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ClipboardCheck, History } from "lucide-react";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState, RetryButton } from "@/components/ui/Feedback";
 import { backend, ApiError } from "@/lib/backend";
 import { TYPE_LABEL, judgedRecord, reopenedRecord, verdictLabel, type Verdict, type VerdictItem, type VerdictResult } from "@/lib/verdicts";
 import { shortTime } from "@/lib/chatSources";
@@ -75,12 +76,14 @@ function DueRow({ it, today, onSaved }: { it: VerdictItem; today: string; onSave
 }
 
 /** 到期的判据 + 校准表。数据由页面取,标记后调 onChanged 让页面重取 */
-export function VerdictPanel({ data, error, onChanged }: { data: VerdictResult | null; error: string; onChanged: () => void }) {
+export function VerdictPanel({ data, error, onChanged, onRetry, busy }: { data: VerdictResult | null; error: string; onChanged: () => void; onRetry?: () => void; busy?: boolean }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [err, setErr] = useState("");
 
-  if (error) return <GlassCard><p role="alert" className="text-xs text-destructive">判据回看没取到:{error}</p></GlassCard>;
-  if (!data) return null;
+  if (!data) return error ? (
+    <GlassCard><EmptyState compact tone="warning" title="判据回看没取到" detail={error}
+      action={onRetry ? <RetryButton onClick={onRetry} busy={busy} /> : undefined} /></GlassCard>
+  ) : null;
 
   const reopen = async (id: string, record: VerdictResult["judged"][number]["record"]) => {
     setBusyId(id); setErr("");
@@ -90,6 +93,10 @@ export function VerdictPanel({ data, error, onChanged }: { data: VerdictResult |
 
   const total = data.calibration.reduce((n, r) => n + r.met + r.broken + r.dropped + r.due_unjudged + r.upcoming + r.no_due, 0);
   return <>
+    {error && <p role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+      判据最近一次刷新没取到:{error}。下面是上一次取到的内容。
+      {onRetry && <RetryButton onClick={onRetry} busy={busy} />}
+    </p>}
     {data.due.length > 0 && <GlassCard className="border-primary/30">
       <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold"><ClipboardCheck className="h-4 w-4 text-primary" />到期的判据({data.due.length})</h2>
       <ul className="space-y-3">{data.due.map((it) => <DueRow key={it.id} it={it} today={data.today} onSaved={onChanged} />)}</ul>

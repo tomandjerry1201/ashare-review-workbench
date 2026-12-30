@@ -57,7 +57,7 @@
 
 ## 2. 每日复盘（`review` 页）
 
-> 本页 12 个块中，前 5 个有随历史定稿日读 `astock.db` 的路径；其余 7 个没有 `astock.db` 表，走**外部源 + 本地快照缓存**（见 §0.1），并非每次打开都发请求。下表“缓存 TTL”来自 `datasources/registry.json` 的 `cache_max_age_sec`；括号内为真实库未迁移/未接读取的说明。
+> 本页 12 个块中，前 5 个有随历史定稿日读 `astock.db` 的路径；其余 7 个没有 `astock.db` 表，走**外部源 + 本地快照缓存**（见 §0.1），并非每次打开都发请求。下表“缓存 TTL”来自 `datasources/registry.json` 的 `cache_max_age_sec`；括号内为无历史表/尚未接运行时读取的说明。
 
 | 页面卡片 | 查询块 | 端点 | 历史定稿读表 | 实时 / 未定稿 | 快照缓存 TTL |
 |---|---|---|---|---|---:|
@@ -66,10 +66,10 @@
 | 昨日涨停今日表现 | `yzt` | `em_yzt_pool` | `daily` + `zt_pool`（昨日涨停池 + 当日 `daily`） | 东财昨日涨停池实时 | 300s |
 | 强势股原因 | `reason` | `ths_hot_reason` | **无 DB 表**（外部源 + 快照缓存） | 同花顺实时 / 历史 | 600s |
 | 龙虎榜 | `dragon` | `em_daily_dragon_tiger` | `lhb_events`（只读此表；不读 `lhb_seats` / `lhb_institution`；金额库内为元，端点映射为万元） | 东财实时 | 900s |
-| 涨跌分布 | `breadth` | `em_market_breadth` | **无 DB 表**（外部源 + 快照缓存；`market_breadth` schema 就绪但真实库未迁移，且无运行时读取） | 东财实时，只给当天 | 120s |
+| 涨跌分布 | `breadth` | `em_market_breadth` | **无 DB 表**（外部源 + 快照缓存；`market_breadth` 已建表并写入 12-24..12-30 派生行，但运行时仍不读取它） | 东财实时，只给当天 | 120s |
 | 板块资金流（行业） | `board_flow` | `em_board_fund_flow` | **无 DB 表**（外部源 + 快照缓存） | 东财 / 新浪实时，只给当天 | 900s |
 | 成交额榜 | `turnover` | `em_turnover_rank` | **无 DB 表**（外部源 + 快照缓存） | 东财 / 新浪实时，只给当天 | 300s |
-| 主要指数中长线 | `trend` | `em_market_trend` | **无 DB 表**（外部源 + 快照缓存；`index_daily` schema 就绪但真实库未迁移，且无运行时读取） | 腾讯指数 + 东财成交额实时；页面按业务日注入 `end` 截断 | 300s |
+| 主要指数中长线 | `trend` | `em_market_trend` | **无 DB 表**（外部源 + 快照缓存；`index_daily` 已建表并由每日维护写入，但运行时仍不读取它） | 腾讯指数 + 东财成交额实时；页面按业务日注入 `end` 截断 | 300s |
 | 两融余额 | `margin` | `em_market_margin` | **无 DB 表**（外部源 + 快照缓存） | 外部实时，只按 `days` 取最新窗口 | 3600s |
 | 沪深 300 估值 | `valuation` | `index_valuation` | **无 DB 表**（外部源 + 快照缓存） | 中证指数官网实时；无业务日截断 | 86400s |
 | 国债收益率 | `bond` | `chinabond_yield_curve` | **无 DB 表**（外部源 + 快照缓存） | 中债外部实时；不按业务日截断 | 3600s |
@@ -93,11 +93,11 @@
 | 盘面事实（封板质量 / 亏钱效应 / 昨日强势股反馈 / 行业结构 / 关键事件 / 分制度生态） | `shortline_facts` → `facts` → `cn_shortline_facts` | `daily` + `zt_pool` + `zb_pool` + `dt_pool` + `stock_industry` + `trading_calendar` | 东财三池实时 |
 | 题材事件树 | `shortline_themes` → `themes` → `cn_shortline_themes` | `daily` + `zt_pool` + `zb_pool` + `dt_pool` + `stock_industry`（涨停原因取 `zt_pool.涨停原因`）+ `trading_calendar` | 同花顺涨停揭秘 / 问财实时 |
 | 情绪周期 | `shortline_cycle` → `cycle` → `cn_shortline_cycle` | 近 10 个交易日 `daily` + `zt_pool` + `zb_pool` + `trading_calendar` | 东财三池实时 |
-| 首板名单 | `shortline_themes` → `firstboard` → `cn_shortline_firstboard` | `daily` + `zt_pool` + `stock_industry` + `trading_calendar` | 东财涨停池实时 |
+| 涨停池（下方炸板池 / 跌停池；原首板名单） | `shortline_themes` → `firstboard` → `cn_shortline_firstboard` | `daily` + `zt_pool` + `zb_pool` + `dt_pool` + `stock_industry` + `trading_calendar`；缺失字段（流通市值/换手率/成交额等）展示层由 `ref_eastmoney_pool`（东财参考池，独立表）或 `daily` 量价推导补齐，不回写主表，逐字段 `field_sources` 标明来源 | 东财涨停 / 炸板 / 跌停池实时 |
 
 加载顺序：页面先取 `shortline`（确定业务日 + 情绪四项），再并发取 `shortline_facts` / `shortline_themes` / `shortline_cycle` / `shortline_ladder`。
 
-可选派生表：`app_daily_readings` / `app_settled_pool` 存在时优先读取，表不存在自动禁用并回退 `computeDuckDay` / settled 现算（真实库当前未迁移这两张表，走现算）。
+可选派生表：`app_daily_readings` / `app_settled_pool` 存在时优先读取，表不存在自动禁用并回退 `computeDuckDay` / settled 现算（2026-12-30 已迁移并写入 12-24..12-30；表内缺数时自动回退现算）。
 
 ### 3.2 其他分页（后端视图）
 
@@ -117,6 +117,18 @@
 |---|---|---|
 | 盯盘 · 实时动态（急拉 / 急跌 / 封板 / 开板、昨日梯队、500 亿大票、昨日成交额前十、持仓自选） | `/view/shortline_watch`（POST `action: poll`） | 腾讯实时行情；名单来自 `cn_shortline_ladder`、`cn_shortline_turnover_top`、`cn_shortline_bigcaps`；持仓自选来自本地台账。异动追加写入 `.local/data.sqlite3` 的 `watch_alerts`，**不写 `astock.db`** |
 | 竞价与盘中路径（09:25 / 09:35 / 10:00 / 11:30 / 14:00 / 15:00 快照） | `/view/shortline_intraday`（GET 查询 / POST `action: capture`） | 腾讯实时行情 + `cn_shortline_live`（东财三池盘中情绪）+ `cn_shortline_ladder`（昨日梯队）；快照存 `.local/data.sqlite3` 的 `intraday_snapshots` / `intraday_status`，**历史日绝不重抓** |
+
+### 3.4 个股复盘（`/stock-review` 页）
+
+页面路由：`/stock-review`（`?date=YYYY-MM-DD` 可选，支持任意历史交易日；默认由后端解析最近已收盘交易日）。四个池页签：涨停 / 炸板 / 跌停 / 全市场；全市场只列当日 `pct_chg > 5` 或 `pct_chg < -5`（严格，正好 ±5% 不纳入），并可分别筛选涨幅 >5% / 跌幅 < -5%；默认每页 50 只、服务端排序分页。
+
+| 页面卡片 / 功能 | 接口 | 数据来源 / 表 |
+|---|---|---|
+| 四池逐只明细表（涨停 / 炸板 / 跌停 / 全市场） | `GET /view/stock_review`（`stock_review.ts`） | 只读 `astock.db`：三池主表 `zt_pool` / `zb_pool` / `dt_pool`（日期 `YYYYMMDD`）+ `daily` 左连接（OHLC / 量额 / 换手 / 振幅 / 量比 / 竞价 / 名称 / ST / 涨跌停规则）+ `ref_eastmoney_pool` 同日期同代码同池补缺（流通市值 / 总市值 / 行业 / 换手 / 成交额 / 首尾封时间等，仅 2026-12-24..12-30 有数据）+ `stock_industry` 申万一级（新浪）补行业；`zb_pool` 昨日连板取前一交易日 `zt_pool.连续涨停天数 + 1`；流通市值缺失时按 `close × volume ÷ (turnover_rate/100)` 推导并标 `float_mv_source=derived_turnover`；竞价覆盖判断读 `daily` / `auction` 最后一个 `open_auction_amount IS NOT NULL` 的日期（当前 2026-08-07） |
+| 个股图表：分时 / 日K / 1分钟K / 5分钟K | `GET /view/stock_review_chart`（`stock_review_chart.ts`） | 日K：`daily` 截至 date 最近 120 个交易日（不复权）；分钟：日期 ≤ 本地分钟库最大日期（2026-08-07）优先读外置 Parquet `minute/min1` / `min5`（`read_parquet`），否则按需调取数端点 `ths_kline`（`period=m1/m5`，session `stock-review`，m1 约近 2 个月、m5 约近 10 个月），解析 `raw/extracted_ths_*.json` 并缓存到 `.local/stock-review/minute/<date>/<code>_<mode>.json`；分时 1m 缺失时用 5m 近似并记 `resolution=m5`；09:30 / 15:00 分钟柱可反推早盘 / 尾盘竞价金额（`auction.source=minute_bars`） |
+| 分时联动 · AI 分析（仅涨停 / 炸板 / 跌停池） | `GET/POST /view/stock_review_linkage`（`stock_review_linkage.ts`） | 池内全部个股 1 分钟线（本地 `minute/min1` 或按需 `ths_kline` m1 + 本地缓存）；程序先算两两 Pearson 相关、5 分钟聚合领先滞后、全池 / 行业题材分组同步异动、负相关对反向异动（跷跷板），再交 AI 分 `sync` / `seesaw` / `summary` 三段解读；数字与证据编号由程序核对；结果存台账 `stock_review_linkage`（`.local`，不进 `astock.db`），每次一版不覆盖 |
+
+> 缺口：本地 `auction` / `daily` 竞价金额只到 2026-08-07（之后返回 null 不填 0）；本地分钟 Parquet 也止于 2026-08-07，且该日仅上午约 52 根部分数据（完整交易日前一交易日 2026-08-06 为 241 根）。详见 [`DATA_SOURCES.md`](DATA_SOURCES.md) §6.2/§6.3。
 
 ---
 
@@ -139,30 +151,31 @@
 
 | 表 | 运行时读取方 |
 |---|---|
-| `daily` | 所有 `cn_shortline_*`、`em_zt_pool` / `em_zb_pool` / `em_dt_pool` / `em_yzt_pool` / `em_limit_up_sentiment`、`em_daily_dragon_tiger` 辅助、`journal/environment`、`review_tiers` |
-| `zt_pool` / `zb_pool` / `dt_pool` | 三池端点、情绪端点、`cn_shortline_*`（情绪 / 事实 / 题材 / 首板 / 天梯 / 周期 / 轮动 / 结构）、`review_tiers` |
+| `daily` | 所有 `cn_shortline_*`、`em_zt_pool` / `em_zb_pool` / `em_dt_pool` / `em_yzt_pool` / `em_limit_up_sentiment`、`em_daily_dragon_tiger` 辅助、`journal/environment`、`review_tiers`、`stock_review` / `stock_review_chart` / `stock_review_linkage` |
+| `zt_pool` / `zb_pool` / `dt_pool` | 三池端点、情绪端点、`cn_shortline_*`（情绪 / 事实 / 题材 / 首板 / 天梯 / 周期 / 轮动 / 结构）、`review_tiers`、`stock_review` / `stock_review_linkage` |
 | `lhb_events` | `em_daily_dragon_tiger`（历史定稿日） |
 | `trading_calendar` | 所有历史定稿判定（`history_policy.ts` 的交易日与覆盖判定） |
-| `stock_industry` | 历史行业映射（`loadIndustryMap`；短线端点、`review_tiers`、`app_settled_pool` 预计算） |
+| `stock_industry` | 历史行业映射（`loadIndustryMap`；短线端点、`review_tiers`、`app_settled_pool` 预计算）；`stock_review` 申万一级（新浪）补行业 |
 | `lhb_seats` / `lhb_institution` | 当前**无**运行时读取端点（仅库内 / 测试 / 元数据） |
-| `auction` | 当前**无**运行时读取路径（历史竞价无页面消费） |
+| `auction` | `stock_review` 读取 `open_auction_amount IS NOT NULL` 的最大日期用于竞价覆盖判断（表格竞价金额本身取 `daily` 同源字段；2026-08-07 后为 NULL） |
+| `ref_eastmoney_pool` | `stock_review` 按日期 + 池类型 + 代码补齐三池缺失字段（流通市值 / 总市值 / 行业 / 换手 / 成交额 / 首次最后封板时间 / 开板次数 / 连板数 / 原因）；参考层仍不参与主口径统计、不回写主表 |
 | `boards` / `board_members` / `stock_basic_attr` | 当前**无**历史端点读取（当前快照，审计 / 元数据用途） |
 | `change_log` / `data_notes` / `dataset_catalog` / `build_info` / `field_provenance` | 审计与元数据；其中 `dataset_catalog.date_max` 与 `build_info` 表级水位键参与历史覆盖判定 |
-| 外置分钟 Parquet `min1` / `min5` | 当前无运行时读取路径（按需 `read_parquet`） |
+| 外置分钟 Parquet `min1` / `min5` | `stock_review_chart`（分时 / 1 分钟K / 5 分钟K）与 `stock_review_linkage`（分时联动批量读 1 分钟线）按需 `read_parquet` 读取；本地覆盖至 2026-08-07（最后一日仅部分交易时段） |
 
 ---
 
-## 6. 尚未迁移的 7 张表与页面关系
+## 6. 新迁移的 7 张表与页面关系
 
-`scripts/astock/astock_schema.ts` / `schema_migrate.ts` 已定义 schema 与幂等迁移，但真实库 `/mnt/storage/data/astock/astock.db` 仍为 19 张表（截至 2026-12-30）：
+`scripts/astock/astock_schema.ts` / `schema_migrate.ts` 定义的 7 张表已于 2026-12-30 随每日维护迁移进入真实库（26 张表），但运行时读取代码未变：
 
 | 表 | 运行时读取 / 页面关系 |
 |---|---|
-| `app_daily_readings` / `app_settled_pool` | 已有运行时读取逻辑与回退现算（`computeDuckDay` / settled 现算）；真实库未迁移，当前实际走现算 |
-| `market_breadth` | 当前无运行时读取代码；每日复盘 `breadth` 仍走 `em_market_breadth` 实时源 |
-| `index_daily` | 当前无运行时读取代码；每日复盘 `trend` 仍走 `em_market_trend` 实时源 |
-| `fund_daily` | 仅 `history_store.readBackfillKline` 会尝试发现本表，当前仅测试调用 |
-| `ref_eastmoney_pool` / `ref_eastmoney_daily` | 参考 / 审计层，不参与默认展示与统计；当前无运行时读取代码 |
+| `app_daily_readings` / `app_settled_pool` | 已有运行时读取逻辑与回退现算（`computeDuckDay` / settled 现算）；真实库已写入 12-24..12-30，表内缺数时自动回退现算 |
+| `market_breadth` | 真实库已写入 12-24..12-30 派生行；仍无运行时读取代码，每日复盘 `breadth` 继续走 `em_market_breadth` 实时源 |
+| `index_daily` | 真实库已由每日维护写入 12-24..12-30（10 只指数/日）；仍无运行时读取代码，每日复盘 `trend` 继续走 `em_market_trend` 实时源 |
+| `fund_daily` | 未配置基金代码清单，阶段跳过，当前 0 行；仅 `history_store.readBackfillKline` 会尝试发现本表，当前仅测试调用 |
+| `ref_eastmoney_pool` / `ref_eastmoney_daily` | 参考 / 审计层，不参与主口径统计与回写；`ref_eastmoney_pool` 已写入 12-24..12-30，`ref_eastmoney_daily` 因端点未登记仍为 0 行；`stock_review` 仅在展示层按日期 + 池 + 代码读取 `ref_eastmoney_pool` 补齐三池缺失字段（不参与完成水位） |
 
 ---
 

@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import type { SortDir, SortState } from "@/lib/tableSort";
 import { cn } from "@/lib/utils";
@@ -6,15 +7,15 @@ import { cn } from "@/lib/utils";
  * 可排序的表头：点一下排序，再点反过来，第三下恢复原来的顺序。
  * 数字列第一下从大到小；文字列（名称、代码）传 firstDir="asc"。
  */
-export function SortTh({ label, k, sort, onSort, firstDir = "desc", right, className, disabled, disabledTitle = "调整顺序时不按列排序", title }: {
+export function SortTh({ label, k, sort, onSort, firstDir = "desc", right, className, disabled, disabledTitle = "调整顺序时不按列排序", title, style }: {
   label: string; k: string; sort: SortState | null; onSort: (key: string, firstDir?: SortDir) => void;
   firstDir?: SortDir; right?: boolean; className?: string; disabled?: boolean; disabledTitle?: string;
   /** 这一列不是按显示的头一行排时写清楚按什么排（如「现价」一列按涨跌幅排） */
-  title?: string;
+  title?: string; style?: CSSProperties;
 }) {
   const active = sort?.key === k;
   return (
-    <th aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"} className={cn(right && "text-right", className)}>
+    <th aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"} style={style} className={cn(right && "text-right", className)}>
       <button type="button" onClick={() => onSort(k, firstDir)} disabled={disabled}
         title={disabled ? disabledTitle : `${title ?? `按${label}排序`}（再点一下反过来，第三下恢复）`}
         className={cn("inline-flex items-center gap-0.5 whitespace-nowrap hover:text-foreground disabled:cursor-default disabled:hover:text-inherit",

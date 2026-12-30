@@ -42,11 +42,11 @@ function InboxPanel({ inbox, hide }: { inbox: Inbox; hide: boolean }) {
   );
 }
 
-function ExcursionPanel({ st, onRetry }: { st: Load<ExcursionView>; onRetry?: () => void }) {
+function ExcursionPanel({ st, onRetry, busy }: { st: Load<ExcursionView>; onRetry?: () => void; busy?: boolean }) {
   const [open, setOpen] = useState(false);
   const title = "是不是总在最高点前就跑了";
   return (
-    <Slot st={st} label="最大浮盈浮亏" onRetry={onRetry}>
+    <Slot st={st} label="最大浮盈浮亏" onRetry={onRetry} busy={busy}>
       {(x) => {
         const foot = <Notes items={[x.not_counted_note && `没算进来:${x.not_counted_note}。`, x.intraday_note]} />;
         if (!x.available) return <Panel title={title}><p className="mb-2 text-[12px] text-muted-foreground">{x.reason}。</p>{foot}</Panel>;
@@ -116,10 +116,10 @@ const CELLS: { key: Quadrant; tag?: string; tint: string }[] = [
   { key: "wrong_lose", tag: "判断问题", tint: "border-border bg-muted/20" },
 ];
 
-function AttributionPanel({ st, hide, onRetry }: { st: Load<AttributionView>; hide: boolean; onRetry?: () => void }) {
+function AttributionPanel({ st, hide, onRetry, busy }: { st: Load<AttributionView>; hide: boolean; onRetry?: () => void; busy?: boolean }) {
   const title = "看错了,还是没执行好";
   return (
-    <Slot st={st} label="判断与执行归因" onRetry={onRetry}>
+    <Slot st={st} label="判断与执行归因" onRetry={onRetry} busy={busy}>
       {(a) => {
         const skips = [
           a.skipped_no_read ? `${a.skipped_no_read} 笔那天前一晚没写验证条件(或还没对账),没算进来` : null,
@@ -161,12 +161,12 @@ function AttributionPanel({ st, hide, onRetry }: { st: Load<AttributionView>; hi
   );
 }
 
-export function ReviewTab({ inbox, excursion, attribution, excursionRetry, attributionRetry, hide }: { inbox: Inbox; excursion: Load<ExcursionView>; attribution: Load<AttributionView>; excursionRetry?: () => void; attributionRetry?: () => void; hide: boolean }) {
+export function ReviewTab({ inbox, excursion, attribution, excursionRetry, attributionRetry, excursionBusy, attributionBusy, hide }: { inbox: Inbox; excursion: Load<ExcursionView>; attribution: Load<AttributionView>; excursionRetry?: () => void; attributionRetry?: () => void; excursionBusy?: boolean; attributionBusy?: boolean; hide: boolean }) {
   return (
     <div className="space-y-4">
       <InboxPanel inbox={inbox} hide={hide} />
-      <ExcursionPanel st={excursion} onRetry={excursionRetry} />
-      <AttributionPanel st={attribution} hide={hide} onRetry={attributionRetry} />
+      <ExcursionPanel st={excursion} onRetry={excursionRetry} busy={excursionBusy} />
+      <AttributionPanel st={attribution} hide={hide} onRetry={attributionRetry} busy={attributionBusy} />
     </div>
   );
 }

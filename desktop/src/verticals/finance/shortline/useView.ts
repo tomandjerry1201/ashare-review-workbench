@@ -95,14 +95,19 @@ export function useShortlineView<T>(id: ShortlineViewId, day: string | null, day
   const [reloads, setReloads] = useState(0);
   const seenNonce = useRef(refreshNonce);
   const seenReloads = useRef(reloads);
+  /** 上一次请求的键:同一天同一视图的手动刷新保留旧内容，换日期/换窗口才清空 */
+  const lastKey = useRef<string | null>(null);
   useEffect(() => {
     if (!day) return;
     const refresh = seenNonce.current !== refreshNonce;
     seenNonce.current = refreshNonce;
-    // 保存后重读:先留着旧内容(编辑框和「已保存」提示不闪掉),新的回来再换
-    const quiet = seenReloads.current !== reloads;
-    seenReloads.current = reloads;
     const key = viewCacheKey(id, day, days);
+    const sameKey = lastKey.current === key;
+    lastKey.current = key;
+    // 保存后重读:先留着旧内容(编辑框和「已保存」提示不闪掉),新的回来再换;
+    // 同一屏的手动刷新也一样:旧内容不闪成转圈，新结果回来再换，失败时留着旧的并说明原因
+    const quiet = seenReloads.current !== reloads || (refresh && sameKey);
+    seenReloads.current = reloads;
     // 手动刷新 / 保存后重读必须绕过并刷新缓存;普通切换 tab / 日期才用短期缓存
     if (!refresh && !quiet) {
       const hit = readViewCache<T>(key);
@@ -116,6 +121,7 @@ export function useShortlineView<T>(id: ShortlineViewId, day: string | null, day
     }
     const ctl = new AbortController();
     if (!quiet) setSt({ state: "loading" });
+    else setSt((prev) => (prev.state === "done" ? prev : { state: "loading" }));
     onBusy?.(true);
     backend.shortlineView<T>(id, { date: day, days, refresh }, ctl.signal)
       .then((data) => {
