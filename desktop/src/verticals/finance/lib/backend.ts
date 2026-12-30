@@ -34,6 +34,7 @@ import type { VaImportInfo, VaImportPreview, VaImportResult } from "./vaImport.t
 import type { ReportSource, ToolReceipt } from "./chatSources.ts";
 import type { UpdateActionName, UpdateInfo } from "./update.ts";
 import type { NewsFlashFavoriteResult, NewsFlashResponse, NewsFlashView } from "./newsFlash.ts";
+import type { PlatformHotView } from "./platformHot.ts";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -483,6 +484,9 @@ export const backend = {
   newsFlashRefresh: (signal?: AbortSignal) =>
     call<NewsFlashResponse>("/view/news_flash", { method: "POST", signal, body: JSON.stringify({ action: "refresh" }) },
       { timeoutMs: REQUEST_TIMEOUT_MS.fetch }),
+  /** 平台热榜:东财/股吧人气榜 + 同花顺热榜的公开关注度聚合;refresh=true 强制重新取数 */
+  platformHot: (opts: { refresh?: boolean } = {}, signal?: AbortSignal) =>
+    call<PlatformHotView>(`/view/platform_hot${opts.refresh ? "?refresh=1" : ""}`, { signal }, { timeoutMs: REQUEST_TIMEOUT_MS.fetch }),
   /** 涨停分档:复盘那天(业务日)的涨停股按行业分档;refresh=true 当天的池不用缓存 */
   /**
    * 短线(Ashare Review Workbench)的五个视图:情绪历史 / 明日验证 / 涨停样本统计 / 结构变化 / 近 5 天。
