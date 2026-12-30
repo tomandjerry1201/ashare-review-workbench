@@ -4,6 +4,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { PageTabs, type PageTab } from "@/components/ui/PageTabs";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { cn } from "@/lib/utils";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { usePrivacyMode } from "@/hooks/usePrivacyMode";
 import type { AttributionView, EnvView, ExcursionView } from "@/lib/journal";
 import { useJournal, useJournalExtra } from "@/journal/useJournal";
@@ -58,8 +59,9 @@ export function Journal() {
       )}
       <PageTabs label="交易日志的分页" value={tab} onChange={pick} options={TABS} />
 
-      {st.state === "loading" ? <p role="status" className="glass p-6 text-sm text-muted-foreground">交易日志加载中…</p>
-        : st.state === "failed" ? <p role="status" className="glass p-6 text-sm text-muted-foreground">交易日志没读到:{st.why}。可点右上角刷新重试。</p>
+      {st.state === "loading" ? <LoadingState label="交易日志" minH="min-h-[8rem]" rows={3} />
+        : st.state === "failed" ? <div className="glass p-6"><EmptyState compact tone="warning" title="交易日志没读到" detail={st.why}
+          action={<RetryButton onClick={reload} />} /></div>
         : !st.data.available ? (
           <div className="space-y-4">
             <Panel title="交易日志的设置有问题,先修好才能算">
@@ -69,9 +71,9 @@ export function Journal() {
             <Panel title="你自己的规矩"><RulesEditor settings={st.data.settings} act={act} /></Panel>
           </div>
         )
-        : tab === "records" ? <RecordsTab v={st.data} env={env.st} hide={hide} act={act} />
+        : tab === "records" ? <RecordsTab v={st.data} env={env.st} envRetry={env.reload} hide={hide} act={act} />
         : tab === "risk" ? <RiskTab v={st.data} hide={hide} act={act} />
-        : tab === "review" ? <ReviewTab inbox={st.data.inbox} excursion={excursion.st} attribution={attribution.st} hide={hide} />
+        : tab === "review" ? <ReviewTab inbox={st.data.inbox} excursion={excursion.st} attribution={attribution.st} excursionRetry={excursion.reload} attributionRetry={attribution.reload} hide={hide} />
         : <ModesTab modes={st.data.modes} playbooks={st.data.playbooks} act={act} />}
 
       <p className="mt-6 border-t border-border pt-4 text-xs text-muted-foreground/80">

@@ -240,7 +240,7 @@ test("盯盘分页常驻:实时动态一直挂着,竞价页首次切过去才挂
     assert.doesNotMatch(liveHtml, /竞价与盘中路径加载中/, "竞价页还没切过去,不挂载");
     assert.doesNotMatch(liveHtml, /<div hidden=""><div class="glass[^"]*">.*实时动态加载中/);
     const intradayHtml = r.html(() => page("/watch/intraday"), {});
-    assert.match(intradayHtml, /<div hidden=""><div class="glass[^"]*">.*实时动态加载中/, "切到竞价页时实时动态只是隐藏,不卸载");
+    assert.match(intradayHtml, /<div hidden=""><div[^>]*class="glass[^"]*">.*实时动态加载中/, "切到竞价页时实时动态只是隐藏,不卸载");
     assert.match(intradayHtml, /竞价与盘中路径加载中/, "竞价页挂载");
   });
 });

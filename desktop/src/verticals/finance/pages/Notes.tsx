@@ -6,6 +6,7 @@ import { noRemoteImages } from "../../../core/ai/noRemoteImages";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { loadNotes, deleteNote, clearNotes, addNote, type Note } from "@/lib/notes";
 import { reflectStream } from "@/lib/agents";
@@ -96,10 +97,7 @@ export function Notes() {
 
       {notes.length === 0 ? (
         <GlassCard>
-          <div className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
-            <NotebookPen className="h-8 w-8 text-muted-foreground/40" />
-            还没有记录。
-          </div>
+          <EmptyState icon={NotebookPen} title="还没有记录。" />
         </GlassCard>
       ) : (
         <div className="space-y-2">

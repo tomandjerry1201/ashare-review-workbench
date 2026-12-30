@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { PageTabs } from "@/components/ui/PageTabs";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { api, ApiError, SAVED_REFRESH_FAILED, type Holding, type PortfolioData } from "@/lib/api";
 import {
@@ -539,7 +540,7 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
           </div>
         )}
         {holdings.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground/60">还没有持仓。</p>
+          <EmptyState compact title="还没有持仓。" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -596,7 +597,7 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
       </div>
       <GlassCard className="mb-4">
         {trades.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground/60">还没有流水。</p>
+          <EmptyState compact title="还没有流水。" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

@@ -375,5 +375,5 @@ export function ReviewTab({ day, refreshNonce, onBusy }: ViewTabProps) {
     context: reviewSummary(r, pick),
     suggestions: ["这份复盘里哪几句证据最弱", "五段之间有没有互相矛盾的地方", "汇总给的明日验证建议合不合理"],
   } : null);
-  return <ViewSlot st={st} label="AI 复盘">{(d) => <ReviewView r={d} onChanged={reload} pick={pick} onPick={setPick} />}</ViewSlot>;
+  return <ViewSlot st={st} label="AI 复盘" onRetry={reload}>{(d) => <ReviewView r={d} onChanged={reload} pick={pick} onPick={setPick} />}</ViewSlot>;
 }

@@ -174,7 +174,7 @@ export function samplesSummary(r: SamplesResult): string {
 
 export function SamplesTab({ day, refreshNonce, onBusy }: ViewTabProps) {
   const [days, setDays] = useState(30);
-  const [st] = useShortlineView<SamplesResult>("shortline_samples", day, days, refreshNonce, onBusy);
+  const [st, reload] = useShortlineView<SamplesResult>("shortline_samples", day, days, refreshNonce, onBusy);
   const r = st.state === "done" ? st.data : null;
   useAiPage(r ? {
     key: `shortline:samples:${day}:${days}`,
@@ -192,7 +192,7 @@ export function SamplesTab({ day, refreshNonce, onBusy }: ViewTabProps) {
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span>{r?.sample_caveat || "样本是收盘仍在涨停池里的事后名单,包含一字板等未必能成交的股票,未排除排队买不到的情况。冲板失败且未回封的股票不在样本内。没有成交模拟,不能推导真实交易收益或打法期望。"}</span>
       </div>
-      <ViewSlot st={st} label="涨停样本" slow="第一次取要逐日取历史数据,可能要几十秒">{(d) => <SamplesView r={d} />}</ViewSlot>
+      <ViewSlot st={st} label="涨停样本" slow="首次取历史数据，约几十秒" onRetry={reload}>{(d) => <SamplesView r={d} />}</ViewSlot>
     </div>
   );
 }

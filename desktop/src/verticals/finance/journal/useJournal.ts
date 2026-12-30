@@ -67,6 +67,7 @@ export function useJournal() {
 export function useJournalExtra<T>(id: "journal_excursion" | "journal_attribution" | "journal_env", revision: number, enabled: boolean) {
   const [st, setSt] = useState<Load<T>>({ state: "loading" });
   const [busy, setBusy] = useState(false);
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!enabled || revision === 0) return;
     const c = new AbortController();
@@ -76,6 +77,6 @@ export function useJournalExtra<T>(id: "journal_excursion" | "journal_attributio
       .catch((e: unknown) => { if (!c.signal.aborted) setSt({ state: "failed", why: errText(e) }); })
       .finally(() => { if (!c.signal.aborted) setBusy(false); });
     return () => { c.abort(); setBusy(false); };
-  }, [id, revision, enabled]);
-  return { st, busy };
+  }, [id, revision, enabled, tick]);
+  return { st, busy, reload: () => setTick((n) => n + 1) };
 }

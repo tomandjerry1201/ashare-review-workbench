@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { useArchiveThenRefresh } from "../../../core/data/useArchiveThenRefresh";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState, LoadingState } from "@/components/ui/Feedback";
 import { StaleBadge } from "@/components/ui/StaleBadge";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { SaveNoteButton } from "@/components/ui/SaveNoteButton";
@@ -205,9 +206,9 @@ function InvestmentNewsPanel() {
       )}
 
       {!hasData && !err ? (
-        <div className="rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">
-          还没有抓取资讯，点上方<b className="text-foreground">「刷新」</b>拉取（约 20-40 秒）。
-        </div>
+        loading
+          ? <LoadingState label="资讯雷达" hint="12 赛道 · 106 个公开源，第一次抓取约 20-40 秒" minH="min-h-[10rem]" rows={4} />
+          : <EmptyState icon={Rss} title={<>还没有抓取资讯，点上方<b className="text-foreground">「刷新」</b>拉取（约 20-40 秒）。</>} />
       ) : (
         <>
           {/* 赛道筛选 —— 暖橙边框 pill */}
@@ -390,9 +391,7 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
 
   if (!codes.length) {
     return (
-      <div className="rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">
-        还没有关注股票。到<Link to="/daily-review" className="text-primary">「每日复盘」</Link>加自选（6 位代码），这里会汇总它们的{kind === "filings" ? "公告" : "新闻"}。
-      </div>
+      <EmptyState icon={Star} title={<>还没有关注股票。到<Link to="/daily-review" className="text-primary">「每日复盘」</Link>加自选（6 位代码），这里会汇总它们的{kind === "filings" ? "公告" : "新闻"}。</>} />
     );
   }
 
@@ -428,12 +427,12 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
       )}
 
       {depNote ? (
-        <p className="py-6 text-center text-xs text-warning">{depNote}（安装后新闻即可用）</p>
+        <EmptyState compact tone="warning" title={`${depNote}（安装后新闻即可用）`} />
       ) : loading && rows.length === 0 ? (
-        <p className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> 正在汇总关注股的{kind === "filings" ? "公告" : "新闻"}…</p>
+        <LoadingState framed={false} message={`正在汇总关注股的${kind === "filings" ? "公告" : "新闻"}…`} minH="min-h-[6rem]" rows={2} />
       ) : err && !data ? null : rows.length === 0 ? (
         // ↑ 全部没取到、也没有存档：上面的错误条已经说了，不能再在下面写「近期暂无」（审计第二轮 C8）
-        <p className="py-8 text-center text-sm text-muted-foreground/60">{failed.length ? `取到的 ${codes.length - failed.length} 只` : "关注列表里的个股"}近期暂无{what}。</p>
+        <EmptyState compact icon={Newspaper} title={`${failed.length ? `取到的 ${codes.length - failed.length} 只` : "关注列表里的个股"}近期暂无${what}。`} />
       ) : (
         <div className="space-y-2">
           {rows.map((r, i) => (
@@ -498,7 +497,7 @@ export function Intel() {
           <EventsPanel />
         ) : (
           <>
-            <div className="mt-4 rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground/70">该数据源规划中</div>
+            <EmptyState compact title="该数据源规划中" />
           </>
         )}
       </GlassCard>
@@ -523,10 +522,10 @@ function EventsPanel() {
   const { data, err, loading, refreshing, staleNote, refresh } =
     useArchiveThenRefresh<MacroProbability>((r, signal) => api.macroProbability(r, signal), []);
 
-  if (loading) return <p className="mt-4 text-sm text-muted-foreground">正在取…（这一页还没有存档）</p>;
+  if (loading) return <LoadingState framed={false} message="正在取…（这一页还没有存档）" minH="min-h-[6rem]" rows={2} className="mt-4" />;
   if (err) return <p className="mt-4 text-sm text-destructive">{err}</p>;
   if (!data || data.items.length === 0)
-    return <p className="mt-4 text-sm text-muted-foreground">这一轮没取到合约报价（上游可能暂时不可用），不代表没有相关事件。</p>;
+    return <div className="mt-4"><EmptyState compact title="这一轮没取到合约报价（上游可能暂时不可用），不代表没有相关事件。" /></div>;
 
   const byTopic = new Map<string, MacroProbItem[]>();
   for (const it of data.items) byTopic.set(it.topic, [...(byTopic.get(it.topic) ?? []), it]);

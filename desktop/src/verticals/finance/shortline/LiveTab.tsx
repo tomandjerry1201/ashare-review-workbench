@@ -11,6 +11,7 @@ import { useAiPage } from "../../../core/ai/pageContext";
 import { Section } from "./FactsPanels";
 import { finite, pctColor, signed, yi } from "./format";
 import { GapsAndSource } from "./ViewBits";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { useWatchPollData } from "./WatchPollContext";
 import type { AlertKind, LadderWatchRow, WatchAlert, WatchRow, WatchView } from "./watchTypes";
 
@@ -79,7 +80,7 @@ function Name({ r }: { r: WatchRow }) {
 
 type Col = { key: string; head: string; cell: (r: never) => ReactNode; className?: string };
 function StockTable<R extends WatchRow>({ rows, cols, empty, label }: { rows: R[]; cols: Col[]; empty: string; label: string }) {
-  if (!rows.length) return <p className="text-[13px] text-muted-foreground">{empty}</p>;
+  if (!rows.length) return empty ? <EmptyState compact title={empty} /> : null;
   return (
     <div className="overflow-x-auto">
       <table aria-label={label} className="w-full text-left text-[12px]">
@@ -131,11 +132,10 @@ function AlertFeed({ v, threshold, scope, onThreshold, onScope }: { v: WatchView
         </div>
       </div>
       {shown.length === 0 ? (
-        <p role="status" className="text-[13px] text-muted-foreground">
-          {v.alerts.length ? `按当前筛选没有异动(今天共记下 ${v.alerts.length} 条)。`
+        <EmptyState compact icon={Zap}
+          title={v.alerts.length ? `按当前筛选没有异动(今天共记下 ${v.alerts.length} 条)。`
             : v.detecting ? "还没有异动。急拉、急跌、封板、开板会实时出现在这里。"
-            : `${v.phase_label},不判断异动${v.trading_day === false ? "" : ";连续竞价时段(9:30–11:30、13:00–14:57)页面开着就会盯"}。`}
-        </p>
+            : `${v.phase_label},不判断异动${v.trading_day === false ? "" : ";连续竞价时段(9:30–11:30、13:00–14:57)页面开着就会盯"}。`} />
       ) : (
         <ul aria-label="异动列表" className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
           {shown.map((a, i) => (
@@ -191,7 +191,7 @@ export function LiveView({ v, threshold, scope, ladderTier, onThreshold, onScope
       </div>
 
       <Section icon={Layers} title={v.ladder ? `昨日梯队(${v.ladder.sample_date} 涨停 ${v.ladder.rows.length} 只,最高 ${v.ladder.highest} 板)` : "昨日梯队"}>
-        {!v.ladder ? <p className="text-[13px] text-muted-foreground">昨日梯队这次没取到,看下面的说明。</p> : (
+        {!v.ladder ? <EmptyState compact icon={Layers} title="昨日梯队这次没取到,看下面的说明。" /> : (
           <>
             <div role="group" aria-label="梯队按档位筛" className="mb-2 flex flex-wrap items-center gap-2 text-[12px]">
               <div className="inline-flex items-center gap-1 rounded-lg border border-border/60 p-0.5">
@@ -218,7 +218,7 @@ export function LiveView({ v, threshold, scope, ladderTier, onThreshold, onScope
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Section icon={Building2} title={v.bigcap ? `大票涨幅前十(500 亿以上 ${v.bigcap.total} 只)` : "大票涨幅前十"}>
-          {!v.bigcap ? <p className="text-[13px] text-muted-foreground">大票名单这次没取到。</p> : (
+          {!v.bigcap ? <EmptyState compact icon={Building2} title="大票名单这次没取到。" /> : (
             <>
               <StockTable label="大票涨幅前十" rows={v.bigcap.top} cols={[NAME, PRICE, PCT, AMOUNT]} empty="大票行情还没取到。" />
               {v.bigcap.bottom.length > 0 && (
@@ -231,7 +231,7 @@ export function LiveView({ v, threshold, scope, ladderTier, onThreshold, onScope
           )}
         </Section>
         <Section icon={BarChart3} title={v.turnover ? `昨日成交额前十(${v.turnover.date})` : "昨日成交额前十"}>
-          {!v.turnover ? <p className="text-[13px] text-muted-foreground">昨日成交额前十这次没取到。</p>
+          {!v.turnover ? <EmptyState compact icon={BarChart3} title="昨日成交额前十这次没取到。" />
             : <StockTable label="昨日成交额前十" rows={v.turnover.rows} cols={[RANK, NAME, PRICE, PCT, AMOUNT]} empty="没有数据。" />}
         </Section>
       </div>
@@ -271,7 +271,7 @@ export function liveSummary(v: WatchView): string {
 }
 
 export function LiveTab({ active = true }: { active?: boolean }) {
-  const { data, error, live } = useWatchPollData();
+  const { data, error, live, refresh } = useWatchPollData();
   const [threshold, setThreshold] = useState(THRESHOLDS[0]!);
   const [scope, setScope] = useState<Scope>("all");
   const [ladderTier, setLadderTier] = useState<LadderTier>("high");
@@ -282,10 +282,11 @@ export function LiveTab({ active = true }: { active?: boolean }) {
     suggestions: ["昨日涨停的票今天整体强不强", "这些异动集中在哪些题材", "自选里有没有跟着梯队走弱的"],
   } : null, active);
   if (!data) {
-    if (!live) return <div className="glass p-6"><p role="status" className="text-sm text-muted-foreground">页面在后台,先不取行情;切回来就开始取。</p></div>;
+    if (!live) return <div className="glass p-6"><EmptyState compact title="页面在后台,先不取行情;切回来就开始取。" /></div>;
     return error
-      ? <div className="glass p-6"><p role="status" className="text-sm text-muted-foreground">实时动态这次没取到:{error}。稍后自动重试。</p></div>
-      : <div className="glass flex min-h-[10rem] items-center justify-center p-6"><p role="status" className="text-sm text-muted-foreground">实时动态加载中…第一次要取名单和几百只票的行情,稍等几秒</p></div>;
+      ? <div className="glass p-6"><EmptyState tone="warning" title="实时动态这次没取到" detail={`${error}。`}
+          action={<RetryButton onClick={refresh} />} /></div>
+      : <LoadingState label="实时动态" hint="第一次要取名单和几百只票的行情,稍等几秒" minH="min-h-[10rem]" />;
   }
   return <LiveView v={data} threshold={threshold} scope={scope} ladderTier={ladderTier} onThreshold={setThreshold} onScope={setScope} onLadderTier={setLadderTier} error={error} paused={!live} />;
 }

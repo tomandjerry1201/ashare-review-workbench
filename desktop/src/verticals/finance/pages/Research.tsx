@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { PageTabs } from "@/components/ui/PageTabs";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { backend, ApiError, type RunListItem, type ResearchStatus } from "@/lib/backend";
@@ -596,9 +597,9 @@ export function Research() {
           // 🔴 取不到 ≠ 没有:接口挂了要说是挂了,不能显示成"还没有研究运行"
           <p className="text-sm text-destructive">归档列表没取到：{runsErr}</p>
         ) : runs.length === 0 ? (
-          <p className="text-sm text-muted-foreground">还没有研究运行。选好股票点「开始」就能跑第一次。</p>
+          <EmptyState compact title="还没有研究运行。选好股票点「开始」就能跑第一次。" />
         ) : shownRuns.length === 0 ? (
-          <p className="text-sm text-muted-foreground">这只还没跑过研究。<button onClick={() => setArchiveAll(true)} className="text-primary hover:underline">看全部归档</button></p>
+          <EmptyState compact title={<>这只还没跑过研究。<button onClick={() => setArchiveAll(true)} className="text-primary hover:underline">看全部归档</button></>} />
         ) : (
           <div className="space-y-1.5">
             {shownRuns.map((r) => (

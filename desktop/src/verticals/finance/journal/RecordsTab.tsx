@@ -1,7 +1,8 @@
 /** 交易日志 · 交易记录:记一笔、自我体检、分组读数(情绪环境 / 板位 / 打法 / 计划 / 持有)、逐笔列表、费率 */
 import { Fragment, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Trash2 } from "lucide-react";
+import { NotebookPen, Trash2 } from "lucide-react";
+import { EmptyState } from "@/components/ui/Feedback";
 import { cn } from "@/lib/utils";
 import { hideIf } from "@/lib/privacy";
 import {
@@ -34,9 +35,9 @@ function Overview({ v, hide }: { v: Ready; hide: boolean }) {
 }
 
 /** 情绪环境、板位两组(要取当天的盘面,慢,单独加载) */
-function EnvGroups({ env, hide }: { env: Load<EnvView>; hide: boolean }) {
+function EnvGroups({ env, hide, onRetry }: { env: Load<EnvView>; hide: boolean; onRetry?: () => void }) {
   return (
-    <Slot st={env} label="按入场日环境分组">
+    <Slot st={env} label="按入场日环境分组" onRetry={onRetry}>
       {(e) => !e.available ? (
         <Panel title="按情绪环境 / 当时板位"><p className="text-[12px] text-muted-foreground">{e.reason}。</p><Notes items={e.gaps ?? []} kind="warn" /></Panel>
       ) : (
@@ -140,12 +141,12 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
   };
   if (!v.rows.length) {
     return (
-      <div className="glass py-12 text-center text-sm text-muted-foreground">
-        还没有记录。记第一笔试试:入场那天的情绪和板位会自动对上。
-        <p className="mt-2 text-[12px]">
-          有券商交割单?<Link to="/my-stocks?tab=hold&import=1" className="text-primary hover:underline">从交割单导入</Link>
-        </p>
-        <p className="mt-2 text-[12px]">用过旧版 Ashare Review Workbench?到<Link to="/settings" className="text-primary hover:underline">「设置」</Link>页最下面的「从旧版导入」把以前的记录搬过来。</p>
+      <div className="glass py-8">
+        <EmptyState icon={NotebookPen} title="还没有记录。记第一笔试试:入场那天的情绪和板位会自动对上。"
+          detail={<>
+            <span className="block">有券商交割单?<Link to="/my-stocks?tab=hold&import=1" className="text-primary hover:underline">从交割单导入</Link></span>
+            <span className="mt-1 block">用过旧版 Ashare Review Workbench?到<Link to="/settings" className="text-primary hover:underline">「设置」</Link>页最下面的「从旧版导入」把以前的记录搬过来。</span>
+          </>} />
       </div>
     );
   }
@@ -231,7 +232,7 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
   );
 }
 
-export function RecordsTab({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide: boolean; act: Act }) {
+export function RecordsTab({ v, env, envRetry, hide, act }: { v: Ready; env: Load<EnvView>; envRetry?: () => void; hide: boolean; act: Act }) {
   const openBy = useMemo(() => {
     const m = new Map<string, number>();
     for (const e of v.episodes) if (!e.closed) m.set(e.symbol, e.open_shares);
@@ -245,7 +246,7 @@ export function RecordsTab({ v, env, hide, act }: { v: Ready; env: Load<EnvView>
       <Problems v={v} act={act} />
       <Overview v={v} hide={hide} />
       <div className="grid gap-4 lg:grid-cols-2">
-        <EnvGroups env={env} hide={hide} />
+        <EnvGroups env={env} hide={hide} onRetry={envRetry} />
         <GroupTable title="按打法" hide={hide} groups={v.stats.by_playbook} />
         <GroupTable title="按是否按计划" hide={hide} groups={v.stats.by_planned} />
         <GroupTable title="按持有周期" hide={hide} groups={v.stats.by_hold} />

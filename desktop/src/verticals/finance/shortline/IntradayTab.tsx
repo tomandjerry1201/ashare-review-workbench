@@ -12,6 +12,7 @@ import { cleanReason } from "./api";
 import { Section } from "./FactsPanels";
 import { finite, pctColor, rate, reading, safeArray, signed } from "./format";
 import { GapsAndSource } from "./ViewBits";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import type { CaptureResult, CheckItem, IntradayResult, Slot, SlotRow, Snapshot } from "./watchTypes";
 
 const STATE_TEXT: Record<SlotRow["state"], string> = { saved: "已存", failed: "没存成", skipped: "休市", missing: "没存到", upcoming: "待存" };
@@ -108,7 +109,7 @@ function PathTable({ slots, closed, today }: { slots: SlotRow[]; closed: boolean
   const maxAbs = Math.max(1, ...saved.map((s) => Math.abs(s.snapshot!.cohort.median)));
   return (
     <Section icon={Route} title="今日情绪路径">
-      {saved.length === 0 ? <p role="status" className="text-[13px] text-muted-foreground">{closed ? "这一天休市,没有盘中路径。" : today ? "这一天还没有存到时点快照。后台在 09:25 / 09:35 / 10:00 / 11:30 / 14:00 / 15:00 自动存,程序开着就行。" : "这一天没存到时点快照(当时程序没开着,或取数失败)。"}</p> : (
+      {saved.length === 0 ? <EmptyState compact icon={Route} title={closed ? "这一天休市,没有盘中路径。" : today ? "这一天还没有存到时点快照。后台在 09:25 / 09:35 / 10:00 / 11:30 / 14:00 / 15:00 自动存,程序开着就行。" : "这一天没存到时点快照(当时程序没开着,或取数失败)。"} /> : (
         <>
           <div className="flex items-end gap-3" aria-hidden>
             {slots.map((s) => {
@@ -174,7 +175,7 @@ function Checks({ checks, date, closed, today }: { checks: IntradayResult["check
     : "这一天没存到时点快照,没有盘中读数可对。";
   return (
     <Section icon={ClipboardCheck} title="昨晚的验证条件 · 盘中读数">
-      {items.length === 0 ? <p className="text-[13px] text-muted-foreground">{empty}</p> : (
+      {items.length === 0 ? <EmptyState compact icon={ClipboardCheck} title={empty} /> : (
         <div className="space-y-3">
           {items.map((it) => (
             <div key={it.id} className="rounded-lg border border-border/60 px-3 py-2">
@@ -290,7 +291,8 @@ export function IntradayTab({ date, refreshNonce, onBusy, active = true }: { dat
       setCapturing(false);
     }
   };
-  if (st.state === "loading") return <div className="glass flex min-h-[10rem] items-center justify-center p-6"><p role="status" className="text-sm text-muted-foreground">竞价与盘中路径加载中…</p></div>;
-  if (st.state === "failed") return <div className="glass p-6"><p role="status" className="text-sm text-muted-foreground">竞价与盘中路径这次没取到:{st.why || "原因不明"}。不代表没有,可点右上角刷新重试。</p></div>;
+  if (st.state === "loading") return <LoadingState label="竞价与盘中路径" minH="min-h-[10rem]" />;
+  if (st.state === "failed") return <div className="glass p-6"><EmptyState tone="warning" title="竞价与盘中路径这次没取到" detail={st.why || "原因不明"}
+    action={<RetryButton onClick={() => setReloads((n) => n + 1)} />} /></div>;
   return <IntradayView r={st.r} onCapture={st.r.today ? () => void capture() : null} capturing={capturing} captureMsg={captureMsg} />;
 }

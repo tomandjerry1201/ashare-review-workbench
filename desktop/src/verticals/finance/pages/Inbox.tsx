@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Bell, BellOff, CheckCheck, Clock, Inbox as InboxIcon, Play, Plus, Send, Trash2 } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState, LoadingState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { backend, ApiError } from "@/lib/backend";
 import { NOTIFY_CHANGED, WEBHOOK_KINDS, barkPushUrl, formatInboxTime, jobStatusLabel, type NotifyJob, type NotifyOverview, type WebhookKind } from "@/lib/notify";
@@ -156,12 +157,12 @@ export function Inbox() {
     </div>
 
     {error && <p role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-3 py-2 text-xs text-destructive">{error}</p>}
-    {!data && !error && <p role="status" className="text-sm text-muted-foreground">正在读取…</p>}
+    {!data && !error && <LoadingState framed={false} message="正在读取…" minH="min-h-[8rem]" rows={2} />}
 
     {data && <div className="grid gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
       <Section title={`收件箱${inbox!.unread ? ` · ${inbox!.unread} 条未读` : ""}`} icon={<InboxIcon className="h-4 w-4 text-primary" />}>
         {inbox!.items.length === 0
-          ? <p className="py-8 text-center text-sm text-muted-foreground">还没有消息。</p>
+          ? <EmptyState icon={InboxIcon} title="还没有消息。" />
           : <ul className="space-y-2">
             {inbox!.items.map((x) => <li key={x.id} className={cn("rounded-xl border p-3", x.read ? "border-border/50" : "border-primary/40 bg-primary/[0.04]", x.kind === "notice" && "border-warning/40")}>
               <div className="flex flex-wrap items-center gap-2">

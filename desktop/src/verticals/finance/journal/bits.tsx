@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { hideIf } from "@/lib/privacy";
 import { moneySigned, pctSigned, ratePct, tone, type Group } from "@/lib/journal";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import type { Load } from "./useJournal";
 
 /** 少于这么多笔有盈亏,分组读数只是噪声(VA 同) */
@@ -35,7 +36,7 @@ export function GroupTable({ title, groups, hide, empty }: { title: string; grou
   const rows = groups.filter((g) => g.count > 0);
   return (
     <Panel title={title}>
-      {!rows.length ? <p className="text-[12px] text-muted-foreground">{empty ?? "还没有可分组的交易"}</p> : (
+      {!rows.length ? <EmptyState compact title={empty ?? "还没有可分组的交易"} /> : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[460px] text-[12px] tabular-nums">
             <thead>
@@ -89,16 +90,13 @@ export function Notes({ items, kind = "muted" }: { items: readonly (string | nul
 }
 
 /** 慢视图的三种状态 */
-export function Slot<T>({ st, label, children }: { st: Load<T>; label: string; children: (d: T) => ReactNode }) {
+export function Slot<T>({ st, label, onRetry, children }: { st: Load<T>; label: string; onRetry?: () => void; children: (d: T) => ReactNode }) {
   if (st.state === "loading") {
-    return (
-      <div className="glass flex min-h-[8rem] flex-col items-center justify-center gap-1 p-6 text-center">
-        <p role="status" className="text-sm text-muted-foreground">{label}加载中…</p>
-      </div>
-    );
+    return <LoadingState label={label} minH="min-h-[8rem]" rows={2} />;
   }
   if (st.state === "failed") {
-    return <div className="glass p-5"><p role="status" className="text-sm text-muted-foreground">{label}这次没取到:{st.why || "原因不明"}。可点右上角刷新重试。</p></div>;
+    return <div className="glass p-5"><EmptyState compact tone="warning" title={`${label}这次没取到`} detail={st.why || "原因不明"}
+      action={onRetry ? <RetryButton onClick={onRetry} /> : undefined} /></div>;
   }
   return <>{children(st.data)}</>;
 }

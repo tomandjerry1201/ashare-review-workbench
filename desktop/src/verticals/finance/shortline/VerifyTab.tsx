@@ -249,7 +249,7 @@ export function VerifyTab({ day, refreshNonce, onBusy }: ViewTabProps) {
     suggestions: ["结合这一天的情绪读数,明天哪几个读数值得写成验证条件", "上一晚的条件哪些对了、哪些错了,错在哪", "我写的条件是不是太容易成立了(看基准发生率)"],
   } : null);
   return (
-    <ViewSlot st={st} label="明日验证">{(d) => <VerifyView r={d} onSaved={reload} />}</ViewSlot>
+    <ViewSlot st={st} label="明日验证" onRetry={reload}>{(d) => <VerifyView r={d} onSaved={reload} />}</ViewSlot>
   );
 }
 

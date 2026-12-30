@@ -166,11 +166,12 @@ export function WeeklyView({ r, rotation }: { r: WeeklyResult; rotation?: ReactN
 }
 
 /** 题材轮动:同一天、同一个「刷新」;换天作废旧请求 */
-function useRotation(day: string, refreshNonce: number): Panel<ThemeRotationResult> {
+function useRotation(day: string, refreshNonce: number): [Panel<ThemeRotationResult>, () => void] {
   const [p, setP] = useState<Panel<ThemeRotationResult>>(LOADING);
+  const [retryNonce, setRetryNonce] = useState(0);
   const seenNonce = useRef(refreshNonce);
   useEffect(() => {
-    const refresh = seenNonce.current !== refreshNonce;
+    const refresh = seenNonce.current !== refreshNonce || retryNonce > 0;
     seenNonce.current = refreshNonce;
     let live = true;
     setP(LOADING);
@@ -178,13 +179,13 @@ function useRotation(day: string, refreshNonce: number): Panel<ThemeRotationResu
       if (live) setP(got.rotation as Panel<ThemeRotationResult>);
     });
     return () => { live = false; };
-  }, [day, refreshNonce]);
-  return p;
+  }, [day, refreshNonce, retryNonce]);
+  return [p, () => setRetryNonce((n) => n + 1)];
 }
 
 export function WeeklyTab({ day, refreshNonce, onBusy }: ViewTabProps) {
-  const [st] = useShortlineView<WeeklyResult>("shortline_weekly", day, undefined, refreshNonce, onBusy);
-  const rot = useRotation(day, refreshNonce);
+  const [st, reload] = useShortlineView<WeeklyResult>("shortline_weekly", day, undefined, refreshNonce, onBusy);
+  const [rot, retryRot] = useRotation(day, refreshNonce);
   const r = st.state === "done" ? st.data : null;
   useAiPage(r ? {
     key: `shortline:weekly:${day}`,
@@ -192,7 +193,7 @@ export function WeeklyTab({ day, refreshNonce, onBusy }: ViewTabProps) {
     context: `${weeklySummary(r)}\n${rotationSummary(rot)}`,
     suggestions: ["这 5 天情绪是在升温还是退潮?依据是哪几项", "哪些题材连续在前排、哪些是回流或新出现的", "前几天的龙头现在离高点多远,对接力意味着什么"],
   } : null);
-  const rotation = <ThemeRotationSection p={rot} />;
-  const body = <ViewSlot st={st} label="近 5 天热度">{(d) => <WeeklyView r={d} rotation={rotation} />}</ViewSlot>;
+  const rotation = <ThemeRotationSection p={rot} onRetry={retryRot} />;
+  const body = <ViewSlot st={st} label="近 5 天热度" onRetry={reload}>{(d) => <WeeklyView r={d} rotation={rotation} />}</ViewSlot>;
   return st.state === "done" ? body : <div className="space-y-4">{body}{rotation}</div>;
 }

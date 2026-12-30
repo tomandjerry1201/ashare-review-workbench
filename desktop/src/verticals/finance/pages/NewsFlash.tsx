@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, Clock, ExternalLink, Loader2, Radio, RefreshCw, Search } from "lucide-react";
+import { AlertCircle, Clock, ExternalLink, Loader2, Newspaper, Radio, RefreshCw, Search } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState, LoadingState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { backend } from "@/lib/backend";
 import {
@@ -233,18 +234,11 @@ export function NewsFlash() {
 
       <GlassCard>
         {loading && items.length === 0 ? (
-          <p role="status" className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" /> 正在读取本机快讯…
-          </p>
+          <LoadingState framed={false} message="正在读取本机快讯…" minH="min-h-[10rem]" rows={4} className="py-6" />
         ) : items.length === 0 ? (
-          <div className="py-10 text-center text-sm text-muted-foreground/70">
-            {q ? `本机还没有包含「${q}」的快讯。` : (
-              <>
-                本机还没有快讯。后台会按档位自动抓取，也可以点右上角<b className="text-foreground">「立即抓取」</b>。
-                <span className="mt-1 block text-xs text-muted-foreground/60">首次抓取需要本机后端已启动并允许访问东财公开接口。</span>
-              </>
-            )}
-          </div>
+          <EmptyState icon={Newspaper}
+            title={q ? `本机还没有包含「${q}」的快讯。` : <>本机还没有快讯。后台会按档位自动抓取，也可以点右上角<b className="text-foreground">「立即抓取」</b>。</>}
+            detail={q ? undefined : "首次抓取需要本机后端已启动并允许访问东财公开接口。"} />
         ) : (
           <>
             <div>

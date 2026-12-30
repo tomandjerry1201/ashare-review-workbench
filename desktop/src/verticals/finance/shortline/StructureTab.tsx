@@ -204,6 +204,6 @@ export function StructureTab({ day, refreshNonce, onBusy }: ViewTabProps) {
     suggestions: ["最近的涨停结构和之前比变了吗,可能是哪一类原因", "数据源字段变化会影响哪些历史统计", "登记的制度事件前后,哪些读数不能直接比"],
   } : null);
   return (
-    <ViewSlot st={st} label="结构变化">{(d) => <StructureView r={d} onChanged={reload} />}</ViewSlot>
+    <ViewSlot st={st} label="结构变化" onRetry={reload}>{(d) => <StructureView r={d} onChanged={reload} />}</ViewSlot>
   );
 }

@@ -1,21 +1,18 @@
 /** 情绪复盘各分页共用的小件:加载中、没取到、缺口与来源、窗口选择 */
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import type { ViewState } from "./useView";
 
-export function ViewSlot<T>({ st, label, slow, children }: { st: ViewState<T>; label: string; slow?: string; children: (d: T) => ReactNode }) {
+export function ViewSlot<T>({ st, label, slow, onRetry, children }: { st: ViewState<T>; label: string; slow?: string; onRetry?: () => void; children: (d: T) => ReactNode }) {
   if (st.state === "loading") {
-    return (
-      <div className="glass flex min-h-[10rem] flex-col items-center justify-center gap-1 p-6 text-center">
-        <p role="status" className="text-sm text-muted-foreground">{label}加载中…</p>
-        {slow && <p className="text-[11px] text-muted-foreground/70">{slow}</p>}
-      </div>
-    );
+    return <LoadingState label={label} hint={slow} minH="min-h-[10rem]" />;
   }
   if (st.state === "failed") {
     return (
       <div className="glass p-6">
-        <p role="status" className="text-sm text-muted-foreground">{label}这次没取到:{st.why || "原因不明"}。不代表没有,可点右上角刷新重试。</p>
+        <EmptyState compact tone="warning" title={`${label}这次没取到`} detail={st.why || "原因不明"}
+          action={onRetry ? <RetryButton onClick={onRetry} /> : undefined} />
       </div>
     );
   }

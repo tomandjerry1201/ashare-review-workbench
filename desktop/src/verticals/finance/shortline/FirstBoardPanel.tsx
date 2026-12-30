@@ -7,6 +7,7 @@ import { AlertCircle, Flame, Sparkles } from "lucide-react";
 import { useAiDraft } from "../../../core/ai/pageContext";
 import { cn } from "@/lib/utils";
 import { Caliber } from "./Caliber";
+import { EmptyState } from "@/components/ui/Feedback";
 import { finite, hhmm, pctColor, safeArray, signed, yi } from "./format";
 import type { FirstBoardResult, FirstBoardStock } from "./types";
 
@@ -49,9 +50,9 @@ export function FirstBoardPanel({ fb }: { fb: FirstBoardResult }) {
         </p>
       )}
       {!fb.available ? (
-        <p className="py-4 text-center text-sm text-muted-foreground">首板名单没取到:{fb.reason || "原因不明"}</p>
+        <EmptyState compact icon={Flame} title={`首板名单没取到:${fb.reason || "原因不明"}`} />
       ) : stocks.length === 0 ? (
-        <p className="py-4 text-center text-sm text-muted-foreground">这一天没有首板涨停股</p>
+        <EmptyState compact icon={Flame} title="这一天没有首板涨停股" />
       ) : (
         <div className="max-h-[28rem] overflow-auto">
           <table className="w-full text-[12px]">

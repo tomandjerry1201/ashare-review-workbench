@@ -4,6 +4,7 @@ import { ArrowRight, Loader2, Plus, X, RefreshCw, Star } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { loadWatch, saveWatch, watchDisplayName, watchNameOf } from "@/lib/watchlist";
 import { currencyOfSymbol, normalizeMarketSymbol } from "@/lib/marketSymbol";
@@ -332,9 +333,7 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
           </div>
         </div>
         {codes.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground/60">
-            还没有自选股。
-          </p>
+          <EmptyState compact icon={Star} title="还没有自选股。" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

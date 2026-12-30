@@ -56,7 +56,7 @@ test("今日情绪：还在取的块写「加载中」，没取到的块写原�
   assert.match(loading, /首板名单加载中…/);
 
   const failed = await renderToday({ ...ALL, facts: done(null, { status: "failed", why: "东财接口 502" }) });
-  assert.match(failed, /盘面事实 这次没取到:东财接口 502。不代表没有/);
+  assert.match(failed, /盘面事实这次没取到.*东财接口 502/);
   assert.match(failed, /赚钱效应/, "其他块照常显示");
   assert.match(failed, /远程股份/);
 

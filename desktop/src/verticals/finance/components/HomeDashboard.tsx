@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { Link } from "react-router-dom";
 import { ArrowRight, Globe, RefreshCw, Star, Wallet } from "lucide-react";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState, LoadingState } from "@/components/ui/Feedback";
 import { MoveButtons, PRIVATE_SORT_TITLE, ReorderToggle, SortTh } from "@/components/ui/SortTh";
 import { api } from "@/lib/api";
 import { backend } from "@/lib/backend";
@@ -129,7 +130,18 @@ function MarketStrip({ strip }: { strip: ReturnType<typeof useMarketStrip> }) {
               title={g.note || (g.fetched_at ? `取数：${new Date(g.fetched_at).toLocaleString("zh-CN", { hour12: false })}` : undefined)} />)}
           </>
           : Array.from({ length: 8 }, (_, i) => (
-            <div key={i} className="bg-card px-3 py-2 text-[11px] text-muted-foreground">{err ? "未取到" : "加载中…"}<p className="mt-0.5 font-mono text-[15px] leading-6 text-muted-foreground/40">—</p></div>
+            <div key={i} className="bg-card px-3 py-2 text-[11px] text-muted-foreground">
+              {err ? (
+                <>未取到<p className="mt-0.5 font-mono text-[15px] leading-6 text-muted-foreground/40">—</p></>
+              ) : (
+                <>
+                  <span className="sr-only">加载中…</span>
+                  <span className="ws-skeleton block h-2.5 w-14" aria-hidden="true" />
+                  <span className="ws-skeleton mt-2 block h-4 w-20" aria-hidden="true" />
+                  <span className="ws-skeleton mt-1.5 block h-2.5 w-12" aria-hidden="true" />
+                </>
+              )}
+            </div>
           ))}
       </div>
     </section>
@@ -155,7 +167,9 @@ function WatchCard({ codes, quotes, live }: { codes: string[]; quotes: ReturnTyp
         <Link to="/my-stocks?tab=watch" className="inline-flex items-center gap-1 text-xs text-primary">管理自选<ArrowRight className="h-3.5 w-3.5" /></Link>
       </div>
       {codes.length === 0 ? (
-        <p className="px-3 py-8 text-center text-sm text-muted-foreground">还没有自选股。<Link to="/my-stocks?tab=watch" className="text-primary">去添加</Link>，代码、名称、拼音都行。</p>
+        <div className="px-3 py-6">
+          <EmptyState icon={Star} title={<>还没有自选股。<Link to="/my-stocks?tab=watch" className="text-primary">去添加</Link>，代码、名称、拼音都行。</>} />
+        </div>
       ) : <>
         <div className="flex justify-end border-b border-border px-3 py-1"><LiveNote polling={live.polling} updatedAt={live.updatedAt} error={live.error} /></div>
         <div className="overflow-x-auto">
@@ -218,12 +232,12 @@ export function HoldingsCard({ view, err, rows, live, pending }: {
         <h2 className="flex items-center gap-1.5"><Wallet className="h-3.5 w-3.5 text-primary" /> 我的持仓<span className="text-xs font-normal text-muted-foreground">（{rows.length}）</span></h2>
         <Link to="/my-stocks?tab=hold" className="inline-flex items-center gap-1 text-xs text-primary">记一笔、看收益<ArrowRight className="h-3.5 w-3.5" /></Link>
       </div>
-      {err ? <p role="status" className="px-3 py-8 text-center text-sm text-destructive">持仓没读出来（{err}），请稍后再试；这不表示没有持仓。</p>
-        : view === null ? <p role="status" className="px-3 py-8 text-center text-sm text-muted-foreground">正在读持仓…</p>
+      {err ? <div className="px-3 py-6"><EmptyState tone="warning" title={`持仓没读出来（${err}），请稍后再试；这不表示没有持仓。`} /></div>
+        : view === null ? <LoadingState framed={false} message="正在读持仓…" minH="min-h-[8rem]" rows={3} />
         : rows.length === 0 ? (
-          <p className="px-3 py-8 text-center text-sm text-muted-foreground">
-            还没有持仓记录。<Link to="/my-stocks?tab=hold" className="text-primary">去记一笔</Link>（买入、卖出、分红都记，或导入券商导出的表格）。
-          </p>
+          <div className="px-3 py-6">
+            <EmptyState icon={Wallet} title={<>还没有持仓记录。<Link to="/my-stocks?tab=hold" className="text-primary">去记一笔</Link>（买入、卖出、分红都记，或导入券商导出的表格）。</>} />
+          </div>
         ) : <>
           {/* 合计：一种币一行，各列上下对齐；金额不换算、不跨币种相加 */}
           <div className="overflow-x-auto border-b border-border bg-muted/30">

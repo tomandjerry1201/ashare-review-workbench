@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { useArchiveThenRefresh } from "../../../core/data/useArchiveThenRefresh";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState, LoadingState } from "@/components/ui/Feedback";
 import { StaleBadge as OldSnapshotBadge } from "@/components/ui/StaleBadge";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { EChart } from "@/components/ui/EChart";
@@ -59,7 +60,7 @@ function SpotCard({ g }: { g: GpuSpot }) {
           <span className="font-mono text-sm font-semibold">{g.gpu}</span>
           {g.stale && <StaleBadge observedAt={g.observed_at} fetchError={g.fetch_error} />}
         </div>
-        <p className="mt-2 text-sm text-muted-foreground">{g.note || "当前无在租报价"}</p>
+        <EmptyState compact className="mt-2" title={g.note || "当前无在租报价"} />
       </div>
     );
   }
@@ -290,9 +291,9 @@ function GpuRentPanel() {
       )}
 
       {!hasData && !err ? (
-        <div className="rounded-lg border border-dashed border-border/70 p-8 text-center text-sm text-muted-foreground">
-          还没有抓取数据，点上方<b className="text-foreground">「刷新」</b>拉取（约 30 秒）。
-        </div>
+        loading
+          ? <LoadingState label="产业信号" hint="正在取…（这一页还没有存档）" minH="min-h-[10rem]" rows={4} />
+          : <EmptyState icon={Thermometer} title={<>还没有抓取数据，点上方<b className="text-foreground">「刷新」</b>拉取（约 30 秒）。</>} />
       ) : hasData && (
         <>
           {/* ① 近一年走势 */}
@@ -306,9 +307,7 @@ function GpuRentPanel() {
           {histGpus.some((g) => g.points?.length) ? (
             <EChart option={trendOption} height={320} ariaLabel="GPU 近一年租金走势图" />
           ) : (
-            <p className="py-6 text-center text-sm text-muted-foreground">
-              历史序列暂不可用{histGpus.find((g) => g.err) ? `：${histGpus.find((g) => g.err)!.err}` : ""}
-            </p>
+            <EmptyState compact icon={LineChart} title={`历史序列暂不可用${histGpus.find((g) => g.err) ? `：${histGpus.find((g) => g.err)!.err}` : ""}`} />
           )}
 
           {/* ② 现货 */}
@@ -375,7 +374,7 @@ function GpuRentPanel() {
               <span className="block text-[11px] text-muted-foreground">只有这一个读数：这次没取到逐档阶梯，不画分布、不算中位数。</span>
             </p>
           ) : (
-            <p className="text-sm text-muted-foreground">这次的取数结果里没有远期这一项。</p>
+            <EmptyState compact title="这次的取数结果里没有远期这一项。" />
           )}
 
         </>

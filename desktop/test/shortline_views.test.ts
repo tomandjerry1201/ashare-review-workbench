@@ -57,7 +57,7 @@ test("近 5 天 · 题材轮动:题材 × 日期的只数和名次,状态写连�
 
     // 还在取 / 没取到 / 整块没算出来
     assert.match(textOf(r.html(ThemeRotationSection, { p: { state: "loading" } })), /题材轮动加载中…/);
-    assert.match(textOf(r.html(ThemeRotationSection, { p: done(null, "同花顺超时") })), /这次没取到:同花顺超时。不代表没有/);
+    assert.match(textOf(r.html(ThemeRotationSection, { p: done(null, "同花顺超时") })), /题材轮动这次没取到.*同花顺超时/);
     assert.match(textOf(r.html(ThemeRotationSection, { p: done({ ...rot, rotation: { available: false, reason: "2026-10-09 涨停原因没取到" } }) })), /题材轮动没算出来:2026-10-09 涨停原因没取到/);
     assert.equal(rotationSummary({ state: "loading" }), "题材轮动:还在取,先别据此下结论");
 
@@ -251,7 +251,7 @@ test("分页取数状态：加载中写慢的原因，没取到写原因并说�
     const loading = textOf(r.html(ViewSlot, { st: { state: "loading" }, label: "情绪历史", slow: "第一次取要逐日拉东财数据", children: () => "内容" }));
     assert.equal(loading, "情绪历史加载中… 第一次取要逐日拉东财数据");
     const failed = textOf(r.html(ViewSlot, { st: { state: "failed", why: "超时" }, label: "涨停样本", children: () => "内容" }));
-    assert.equal(failed, "涨停样本这次没取到:超时。不代表没有,可点右上角刷新重试。");
+    assert.match(failed, /涨停样本这次没取到.*超时/);
     const done = textOf(r.html(ViewSlot, { st: { state: "done", data: 1 }, label: "x", children: (d: number) => `数据 ${d}` }));
     assert.equal(done, "数据 1");
   });

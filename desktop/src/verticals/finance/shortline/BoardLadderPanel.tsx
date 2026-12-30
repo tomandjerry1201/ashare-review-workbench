@@ -7,6 +7,7 @@ import { useState } from "react";
 import { AlertCircle, Layers } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Caliber } from "./Caliber";
+import { EmptyState } from "@/components/ui/Feedback";
 import { DOWN_TEXT, finite, hhmm, pctColor, rate, safeArray, signed, yi } from "./format";
 import type { BoardLadderResult, LadderFell, LadderLevel, LadderStock } from "./types";
 
@@ -130,7 +131,7 @@ export function BoardLadderPanel({ r }: { r: BoardLadderResult }) {
         )}
       </div>
       {!lad.available ? (
-        <p className="py-4 text-center text-sm text-muted-foreground">连板天梯没取到:{lad.reason || "原因不明"}</p>
+        <EmptyState compact icon={Layers} title={`连板天梯没取到:${lad.reason || "原因不明"}`} />
       ) : (
         <>
           {!prevOk && (
@@ -145,7 +146,7 @@ export function BoardLadderPanel({ r }: { r: BoardLadderResult }) {
             </p>
           )}
           {levels.length === 0 ? (
-            <p className="py-4 text-center text-sm text-muted-foreground">这一天没有涨停股</p>
+            <EmptyState compact icon={Layers} title="这一天没有涨停股" />
           ) : (
             <div>{levels.map((lv) => <LevelRow key={lv.boards} lv={lv} prevAvailable={prevOk} />)}</div>
           )}

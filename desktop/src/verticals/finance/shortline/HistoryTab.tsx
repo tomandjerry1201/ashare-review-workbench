@@ -193,7 +193,7 @@ export function HistoryView({ r }: { r: HistoryResult }) {
 
 export function HistoryTab({ day, refreshNonce, onBusy }: ViewTabProps) {
   const [days, setDays] = useState(30);
-  const [st] = useShortlineView<HistoryResult>("shortline_history", day, days, refreshNonce, onBusy);
+  const [st, reload] = useShortlineView<HistoryResult>("shortline_history", day, days, refreshNonce, onBusy);
   const r = st.state === "done" ? st.data : null;
   useAiPage(r ? {
     key: `shortline:history:${day}:${days}`,
@@ -206,7 +206,7 @@ export function HistoryTab({ day, refreshNonce, onBusy }: ViewTabProps) {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <WindowPicker value={days} options={HISTORY_WINDOWS} onChange={setDays} label="情绪历史看多少个交易日" />
       </div>
-      <ViewSlot st={st} label="情绪历史" slow="第一次取要逐日取历史数据,可能要几十秒">{(d) => <HistoryView r={d} />}</ViewSlot>
+      <ViewSlot st={st} label="情绪历史" slow="首次取历史数据，约几十秒" onRetry={reload}>{(d) => <HistoryView r={d} />}</ViewSlot>
     </div>
   );
 }

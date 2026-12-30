@@ -320,3 +320,87 @@ html[data-font-scale] [class~="text-[12px]"] { font-size: calc(12px * var(--font
 html[data-font-scale] [class~="text-[12.5px]"] { font-size: calc(12.5px * var(--font-scale)); }
 html[data-font-scale] [class~="text-[13px]"] { font-size: calc(13px * var(--font-scale)); }
 html[data-font-scale] [class~="text-[15px]"] { font-size: calc(15px * var(--font-scale)); }
+
+/* ============================================================
+   加载 / 空态（组件见 components/ui/Feedback.tsx）
+   参考 Fluent 2 skeleton shimmer 与 Chrome skeleton 指引：
+   - 只用线性渐变 + 低对比中性色，贴合静默数据台，不引入新色相；
+   - 110° 渐变横扫 1.7s；prefers-reduced-motion 下保留静态底色（全局动画禁用已覆盖）；
+   - 空态用虚线框 + 方块图标，和 .glass 方框面板同一套语言。
+   ============================================================ */
+@layer base {
+  :root {
+    --skeleton-base: 220 10% 15%;
+    --skeleton-highlight: 220 11% 26%;
+  }
+  .light {
+    --skeleton-base: 228 9% 93%;
+    --skeleton-highlight: 228 9% 84%;
+  }
+}
+
+@layer components {
+  .ws-spinner {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border-radius: 999px;
+    border: 1.5px solid hsl(var(--border));
+    border-top-color: hsl(var(--primary));
+    animation: ws-spin 0.8s linear infinite;
+  }
+  .ws-skeleton {
+    border-radius: 999px;
+    background-color: hsl(var(--skeleton-base));
+    background-image: linear-gradient(110deg, transparent 25%, hsl(var(--skeleton-highlight)) 50%, transparent 75%);
+    background-size: 220% 100%;
+    background-repeat: no-repeat;
+    animation: ws-shimmer 1.7s linear infinite;
+  }
+  .ws-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    padding: 2.25rem 1.25rem;
+    text-align: center;
+    border: 1px dashed hsl(var(--border));
+    border-radius: var(--radius);
+    background: linear-gradient(180deg, hsl(var(--muted) / 0.18), transparent 70%);
+  }
+  .ws-empty-compact { padding: 1rem 0.9rem; gap: 0.15rem; }
+  .ws-empty-compact .ws-empty-icon { width: 1.65rem; height: 1.65rem; margin-bottom: 0.15rem; }
+  .ws-empty-compact .ws-empty-title { font-size: calc(12px * var(--font-scale)); }
+  .ws-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    margin-bottom: 0.3rem;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius);
+    background: hsl(var(--card));
+    box-shadow: 0 0 0 4px hsl(var(--muted) / 0.45);
+  }
+  .ws-empty-title {
+    font-size: calc(13px * var(--font-scale));
+    line-height: 1.55;
+    color: hsl(var(--muted-foreground));
+    max-width: 42rem;
+  }
+  .ws-empty-warn .ws-empty-title { color: hsl(var(--warning) / 0.92); }
+  .ws-empty-detail {
+    font-size: calc(11.5px * var(--font-scale));
+    line-height: 1.6;
+    color: hsl(var(--muted-foreground) / 0.72);
+    max-width: 38rem;
+  }
+}
+
+@keyframes ws-spin { to { transform: rotate(360deg); } }
+@keyframes ws-shimmer {
+  0% { background-position: 180% 0; }
+  100% { background-position: -80% 0; }
+}

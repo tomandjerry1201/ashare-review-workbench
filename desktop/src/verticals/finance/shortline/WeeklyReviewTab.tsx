@@ -254,7 +254,7 @@ export function WeeklyReviewTab({ day, refreshNonce, onBusy }: ViewTabProps) {
     suggestions: ["这份周报里哪几句证据最弱", "情绪走势和题材轮动两段有没有矛盾", "下周要看的几条条件合不合理"],
   } : null);
   return (
-    <ViewSlot st={st} label="AI 周报">
+    <ViewSlot st={st} label="AI 周报" onRetry={reload}>
       {(d) => <WeeklyReviewView r={d} onChanged={reload} pick={pick} onPick={setPick} myWeek={<MyWeekCard view={journal} from={d.week_start} to={d.date} hide={hide} />} />}
     </ViewSlot>
   );

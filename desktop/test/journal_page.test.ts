@@ -132,7 +132,7 @@ test("交易记录:环境视图还在取写「加载中」,没取到写原因;�
   assert.match(loading.text, /按入场日环境分组加载中…/);
   assert.match(loading.text, /按打法/);
   const failed = await render("RecordsTab.tsx", "RecordsTab", { v: VIEW, env: { state: "failed", why: "东财接口 502" }, hide: false, act: noop });
-  assert.match(failed.text, /按入场日环境分组这次没取到:东财接口 502/);
+  assert.match(failed.text, /按入场日环境分组这次没取到.*东财接口 502/);
   assert.doesNotMatch(failed.text, /情绪强/);
 });
 

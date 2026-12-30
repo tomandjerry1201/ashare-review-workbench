@@ -5,6 +5,7 @@ import { ReportAnswer } from "../components/ReportAnswer";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { api, ApiError, downloadReport, type MyReport } from "@/lib/api";
 import {
@@ -402,10 +403,7 @@ export function MyReports() {
       {/* 列表（按正文里识别到的标的代码分组） */}
       {reports.length === 0 ? (
         <GlassCard>
-          <div className="flex flex-col items-center gap-2 py-10 text-center text-sm text-muted-foreground">
-            <FolderOpen className="h-8 w-8 text-muted-foreground/40" />
-          还没有归档的研报。
-          </div>
+          <EmptyState icon={FolderOpen} title="还没有归档的研报。" />
         </GlassCard>
       ) : (
         <div className="space-y-4">

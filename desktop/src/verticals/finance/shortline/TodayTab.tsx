@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { useAiPage } from "../../../core/ai/pageContext";
 import type { Panel } from "./api";
 import { StaleBadge } from "@/components/ui/StaleBadge";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { BoardLadderPanel } from "./BoardLadderPanel";
 import { ConsecPremiumCard, CycleCard, LadderCard, MoneyEffectCard, PromotionCard } from "./EmotionCards";
 import { BoardSystemSection, Ledger, LossEffectSection, Matrix, SealQualitySection, ThemeTreeView, Themes } from "./FactsPanels";
@@ -25,15 +26,16 @@ export interface TodayPanels {
 }
 
 /** 一块还在取 / 没取到时占的位;取到了才把内容画出来 */
-export function Slot<T>({ p, title, children, minH = "min-h-[8rem]" }: { p: Panel<T>; title: string; children: (r: T) => ReactNode; minH?: string }) {
+export function Slot<T>({ p, title, onRetry, children, minH = "min-h-[8rem]" }: { p: Panel<T>; title: string; onRetry?: () => void; children: (r: T) => ReactNode; minH?: string }) {
   if (p.state === "loading") {
-    return <div className={`glass flex items-center justify-center p-4 ${minH}`}><p role="status" className="text-sm text-muted-foreground">{title}加载中…</p></div>;
+    return <LoadingState label={title} minH={minH} rows={3} />;
   }
   if (!p.result) {
     return (
       <div className={`glass p-4 ${minH}`}>
         <h3 className="mb-1 text-sm font-semibold">{title}</h3>
-        <p role="status" className="text-sm text-muted-foreground">这次没取到:{p.why || "原因不明"}。不代表没有,可点右上角刷新重试。</p>
+        <EmptyState compact tone="warning" title={`${title}这次没取到`} detail={p.why || "原因不明"}
+          action={onRetry ? <RetryButton onClick={onRetry} /> : undefined} />
       </div>
     );
   }
@@ -47,7 +49,7 @@ export function Slot<T>({ p, title, children, minH = "min-h-[8rem]" }: { p: Pane
 
 const OFF = { available: false } as const;
 
-export function TodayTab({ day, panels }: { day: string | null; panels: TodayPanels }) {
+export function TodayTab({ day, panels, onRetry }: { day: string | null; panels: TodayPanels; onRetry?: () => void }) {
   const { emotion, facts, themes, firstboard, cycle, ladder } = panels;
   const e = emotion.state === "done" ? emotion.result : null;
 
@@ -80,7 +82,7 @@ export function TodayTab({ day, panels }: { day: string | null; panels: TodayPan
       )}
 
       {/* 1. 昨天涨停的今天赚不赚钱 */}
-      <Slot p={emotion} title="情绪四项" minH="min-h-[10rem]">
+      <Slot p={emotion} title="情绪四项" onRetry={onRetry} minH="min-h-[10rem]">
         {(r) => (
           <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-4">
             <MoneyEffectCard me={r.money_effect ?? (OFF as MoneyEffect)} />
@@ -92,10 +94,10 @@ export function TodayTab({ day, panels }: { day: string | null; panels: TodayPan
       </Slot>
 
       {/* 2. 各个高度有谁、昨天那层接上了几只 */}
-      <Slot p={ladder} title="连板天梯">{(l) => <BoardLadderPanel r={l} />}</Slot>
+      <Slot p={ladder} title="连板天梯" onRetry={onRetry}>{(l) => <BoardLadderPanel r={l} />}</Slot>
 
       {/* 3. 钱亏在哪个板位、板封得结不结实 */}
-      <Slot p={facts} title="盘面事实">
+      <Slot p={facts} title="盘面事实" onRetry={onRetry}>
         {(f) => (
           <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
             <Matrix fm={f.feedback} />
@@ -109,9 +111,9 @@ export function TodayTab({ day, panels }: { day: string | null; panels: TodayPan
 
       {/* 4. 钱在哪些题材 */}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <Slot p={themes} title="题材事件树">{(t) => <ThemeTreeView t={t.tree} />}</Slot>
+        <Slot p={themes} title="题材事件树" onRetry={onRetry}>{(t) => <ThemeTreeView t={t.tree} />}</Slot>
         <div className="space-y-4">
-          <Slot p={cycle} title="情绪周期">{(c) => <CycleCard cy={c.cycle ?? OFF} />}</Slot>
+          <Slot p={cycle} title="情绪周期" onRetry={onRetry}>{(c) => <CycleCard cy={c.cycle ?? OFF} />}</Slot>
           {facts.state === "done" && facts.result && <Themes ts={facts.result.themes} />}
         </div>
       </div>
@@ -125,7 +127,7 @@ export function TodayTab({ day, panels }: { day: string | null; panels: TodayPan
       )}
 
       {/* 6. 首板名单 */}
-      <Slot p={firstboard} title="首板名单">{(fb) => <FirstBoardPanel fb={fb} />}</Slot>
+      <Slot p={firstboard} title="首板名单" onRetry={onRetry}>{(fb) => <FirstBoardPanel fb={fb} />}</Slot>
     </div>
   );
 }
