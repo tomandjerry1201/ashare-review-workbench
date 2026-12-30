@@ -6,6 +6,9 @@
     <!-- 占位:真正的标题由组装根按注册进来的垂类品牌名写入(见 main.tsx)。
          🔴 别在这里写死栏目名 —— 这是 Core 的壳,换个行业不该改它。 -->
     <title>Ashare Review Workbench</title>
+    <!-- 用 %BASE_URL%:子路径部署(VRA_BASE_PATH=/a/)构建后指向 /a/favicon.*,不再让浏览器去根路径 /favicon.ico 吃 nginx 404 -->
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
+    <link rel="icon" type="image/x-icon" href="%BASE_URL%favicon.ico" sizes="any" />
     <!-- 首帧就按上次选择上色,避免深色用户先闪一下白屏(令牌默认是浅色)。
          放在 public/theme-init.js 同步加载,不在 HTML 里写内联脚本,生产 CSP 才能保持 script-src 'self'。 -->
     <script src="/theme-init.js"></script>
