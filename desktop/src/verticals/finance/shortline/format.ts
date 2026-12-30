@@ -1,5 +1,5 @@
 /**
- * 短线页面共用的取值与格式化。移植自 Vibe AStock v2.0.0 的 lib/agent.ts 与 lib/colors.ts。
+ * 短线页面共用的取值与格式化。移植自 Ashare Review Workbench v2.0.0 的 lib/agent.ts 与 lib/colors.ts。
  * 红涨绿跌(强 = 红、弱 = 绿),和整个工作台一致。
  */
 import type { LadderGap } from "./types";

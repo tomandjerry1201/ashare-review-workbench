@@ -89,7 +89,7 @@ test("planBatch：代码本地加、其余去搜、超出 30 个退回、太长�
   assert.deepEqual(q.rest, many.slice(BATCH_SEARCH_MAX));
 });
 
-test("vibe-astock #35：全角数字直接认；「名称+代码」交给后端核对名称，不在前端加", () => {
+test("ashare-review-workbench #35：全角数字直接认；「名称+代码」交给后端核对名称，不在前端加", () => {
   assert.equal(halfWidth("　（ＳＨ６００５１９）　"), "(SH600519)");
   const p = planBatch("６００５１９ 五粮液（000858） $宁德时代(SZ300750)$，上证指数(SH000001)；００７００．ＨＫ ６００５１９");
   assert.deepEqual(p.direct, ["600519", "00700.HK"]);

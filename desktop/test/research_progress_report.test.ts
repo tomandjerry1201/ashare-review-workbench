@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-// vibe-astock #30:研究跑完,进度卡上直接给「查看报告」,不用再去归档里找
+// ashare-review-workbench #30:研究跑完,进度卡上直接给「查看报告」,不用再去归档里找
 const src = readFileSync(new URL("../src/verticals/finance/pages/Research.tsx", import.meta.url), "utf8");
 
 test("#30 进度卡:跑完且还没打开这次的报告时给「查看报告」,点了走 openReport(和归档同一条路)", () => {

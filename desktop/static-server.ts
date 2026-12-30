@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Vibe AStock 生产页面服务:直接托管 `desktop/dist` 的静态构建,不启动 Vite 开发服务器,
+ * Ashare Review Workbench 生产页面服务:直接托管 `desktop/dist` 的静态构建,不启动 Vite 开发服务器,
  * 也不把 `vite preview` 当生产服务器。
  *
  * 与 `vite.config.ts` 的开发 / 预览服务器保持同一套边界:

@@ -301,7 +301,7 @@ function paint(ctx: ShareCtx, r: ShareCardResult, layout: CardLayout, spread: nu
   const footTop = H - P - stmt.length * 36 - 40;
   hairline(ctx, P, footTop - 24, inner);
   stmt.forEach((l, i) => put(ctx, l, P, footTop + i * 36, inner, { size: 24, color: PAL.muted }));
-  put(ctx, REPO_LINE, P, footTop + stmt.length * 36 + 8, inner, { size: 22, color: PAL.muted });
+  put(ctx, REPO_LINE, P, footTop + stmt.length * 36 + 8, inner, { size: land ? 22 : 18, color: PAL.muted });
   const limit = footTop - 48;
 
   // 页眉:左边品牌,右边研究编号(和报告对得上);醒目标记竖版排在副标题下面,横版放右上角

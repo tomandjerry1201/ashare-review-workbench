@@ -970,7 +970,7 @@ test("README 的「在 Claude Code / Codex / Cursor 里调用」:命令指向真
     assert.ok(block, `${d.file} 缺 Cursor 配置块`);
     const cfg = JSON.parse(block![1]!) as { mcpServers: Record<string, { command: string; args: string[] }> };
     assert.equal(cfg.mcpServers[PRODUCT_SLUG]!.command, "node");
-    // 克隆命令把仓库放进同名目录(git clone … vibe-astock),路径示例要跟它一致
+    // 克隆命令把仓库放进同名目录(git clone … ashare-review-workbench),路径示例要跟它一致
     assert.ok(md.includes(`git clone https://github.com/${REPO_SLUG}.git ${PRODUCT_SLUG}\ncd ${PRODUCT_SLUG}\n`), `${d.file} 的克隆命令要克隆到 ${PRODUCT_SLUG} 目录`);
     assert.ok(cfg.mcpServers[PRODUCT_SLUG]!.args[0]!.endsWith(`/${PRODUCT_SLUG}/${entry}`), "路径示例跟克隆命令的目录名一致");
   }

@@ -18,10 +18,10 @@ Usage:
   # If duckdb lives outside the default environment, expose it via PYTHONPATH.
   .venv/bin/python scripts/astock/backfill_20261228.py fetch
   # Maintenance window protocol: stop runtime & wait for exit first, then write/verify:
-  #   systemctl stop <vibe-astock service> && systemctl is-active <vibe-astock service>
+  #   systemctl stop <ashare-review-workbench service> && systemctl is-active <ashare-review-workbench service>
   #   .venv/bin/python scripts/astock/backfill_20261228.py write   # acquires persistent maintenance lock
   #   .venv/bin/python scripts/astock/backfill_20261228.py verify
-  #   systemctl start <vibe-astock service>  # check /health afterwards
+  #   systemctl start <ashare-review-workbench service>  # check /health afterwards
   # Manual lock helpers: scripts/astock/maintenance_lock.py status|acquire|release
   .venv/bin/python scripts/astock/backfill_20261228.py write
   .venv/bin/python scripts/astock/backfill_20261228.py verify

@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { HelpCircle } from "lucide-react";
 import { plain } from "./format";
 
-/** 「口径」小按钮:点开说明这个数到底怎么算的(分母是谁、算不算平盘…)。Esc 或点空白处关掉。移植自 Vibe AStock */
+/** 「口径」小按钮:点开说明这个数到底怎么算的(分母是谁、算不算平盘…)。Esc 或点空白处关掉。移植自 Ashare Review Workbench */
 export function Caliber({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();

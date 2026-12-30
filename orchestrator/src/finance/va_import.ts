@@ -1,5 +1,5 @@
 /**
- * 旧版(Vibe AStock v2.0.0 及更早,Python 版)数据导入:`GET /view/va_import` 给默认目录,`POST /view/va_import` 预览 / 导入。
+ * 旧版(Ashare Review Workbench v2.0.0 及更早,Python 版)数据导入:`GET /view/va_import` 给默认目录,`POST /view/va_import` 预览 / 导入。
  *
  * 旧数据目录默认 `~/.duanxian-agents`(旧版的 `ASTOCK_DATA_HOME` 设过就用它),页面上可以改。能导的:
  *   - 交易日志 `journal/trades.json`:每笔成交 → 一笔交易流水(`trade`,和「我的股票」同一份账);

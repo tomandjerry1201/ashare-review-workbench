@@ -1,6 +1,6 @@
 <p align="center"><a href="README.md">简体中文</a> | <b>English</b></p>
 
-<h1 align="center">Vibe AStock</h1>
+<h1 align="center">Ashare Review Workbench</h1>
 
 <p align="center">
   <b>A short-term trading review and tracking workbench for China A-shares</b><br>
@@ -29,7 +29,7 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-Vibe AStock is a short-term trading review and tracking workbench for China A-shares. During the session, **Watch** follows your holdings, your watchlist, and yesterday's limit-up ladder as they move; after the close, **Sentiment review** shows the day's sentiment readings, lets an AI write a review in five parts (sentiment, money, themes, the dragon-tiger list, leading names), and records the conditions you want to check tomorrow, which are scored automatically after the next close; each of your own trades goes into the **Trade journal**, matched to the sentiment and board position on the day you entered so you can look back at yourself. Quotes and statistics are computed by the app, the AI only interprets them, and the app checks where every number came from; your data and records stay on your own computer.
+Ashare Review Workbench is a short-term trading review and tracking workbench for China A-shares. During the session, **Watch** follows your holdings, your watchlist, and yesterday's limit-up ladder as they move; after the close, **Sentiment review** shows the day's sentiment readings, lets an AI write a review in five parts (sentiment, money, themes, the dragon-tiger list, leading names), and records the conditions you want to check tomorrow, which are scored automatically after the next close; each of your own trades goes into the **Trade journal**, matched to the sentiment and board position on the day you entered so you can look back at yourself. Quotes and statistics are computed by the app, the AI only interprets them, and the app checks where every number came from; your data and records stay on your own computer.
 
 From v2.0.0 it shares one foundation with [Vibe Research](https://github.com/simonlin1212/Vibe-Research): AI connections, company deep dive (A-shares, Hong Kong, US), backtesting, industry news, industry research, the report library, remote access, and portable packages all work the same way. If you used the old version (v1.x, the Python app), you can import your data; see [Upgrading from v1.x](#upgrading-from-v1x).
 
@@ -48,13 +48,13 @@ The product UI is in Chinese.
 
 ## About this repository
 
-This repository is a self-maintained workbench forked from upstream [Vibe AStock](https://github.com/simonlin1212/vibe-astock) (whose v2.0.0+ foundation comes from [Vibe Research](https://github.com/simonlin1212/Vibe-Research)). The research framework, methodology, data scripts, and calculation conventions continue to follow upstream; this fork maintains the following differences for our own use:
+This repository is a self-maintained A-share review workbench fork built on the [Vibe Research](https://github.com/simonlin1212/Vibe-Research) foundation (v2.0.0+). The research framework, methodology, data scripts, and calculation conventions continue to follow upstream; this fork maintains the following differences for our own use:
 
 - **AI access**: adds an **OpenCode Go subscription** provider (OpenCode Console personal API key + OpenAI-compatible endpoint, with `x-opencode-session` and product User-Agent sent automatically).
 - **Web search**: lets you enter an **Exa API key** on the Connect AI page (or use `VRA_EXA_API_KEY`) so web search uses your own Exa account; without one it keeps using the free public channel.
 - **Access control**: adds **single-user login** to LAN mode (scrypt password hash + HttpOnly signed cookie; the login page shows no product name or site-type hints), and refuses to listen without a configured password.
 - **Push notifications**: adds a **Bark** push channel on the Reminders page (enter the Bark device key; posts to official `https://api.day.app/push`), alongside system notifications and Feishu / WeCom / DingTalk group bots; keys stay local and are shown masked.
-- **Deployment**: supports **subpath mounting and HTTPS reverse proxy** (`VRA_BASE_PATH=/a/` behind nginx on port 443, with the page server bound to loopback only), includes a systemd unit template `deploy/vibe-astock.service` and versioned nginx template `deploy/nginx.conf`, and serves the production build with `scripts/start --prod-static` hosting `desktop/dist` (no Vite dev or preview server). Full commands, environment variables, maintenance window, and rollback notes are in `deploy/README.md`. The production switch on this machine was completed and smoke-tested on 2026-12-29.
+- **Deployment**: supports **subpath mounting and HTTPS reverse proxy** (`VRA_BASE_PATH=/a/` behind nginx on port 443, with the page server bound to loopback only), includes a systemd unit template `deploy/ashare-review-workbench.service` and versioned nginx template `deploy/nginx.conf`, and serves the production build with `scripts/start --prod-static` hosting `desktop/dist` (no Vite dev or preview server). Full commands, environment variables, maintenance window, and rollback notes are in `deploy/README.md`. The production switch on this machine was completed and smoke-tested on 2026-12-29.
 - **Unified history database**: setting `ASTOCK_HISTORY_DB` to the DuckDB file (`/mnt/storage/data/astock/astock.db`) makes historical-date dragon-tiger and limit-up / failed-seal / limit-down pool endpoints read from the local read-only DuckDB history database (native async, ST excluded by default, configurable timeouts/memory/threads, maintenance lock `<db>.maintenance.lock`); when unset it falls back to the legacy `.local/history` derived store, and when set but unavailable or missing required tables it reports errors or gaps instead of silently switching sources; missing data is never reported as 0. The real database still lacks `fund_daily`, `index_daily`, `market_breadth`, `app_daily_readings`, and `app_settled_pool`; see `docs/fork/统一历史数据源DuckDB方案_2026-12-28.md` (Chinese).
 - **Broker statements**: the Holdings page adds an **Import broker statement** button (also available at `/my-stocks?tab=hold&import=1`) for 世纪证券 statements (`.xls` export that is actually GB18030 tab-separated text, `.txt`, `.tsv`); files are parsed locally in the browser, never sent to AI or external servers, previewed first, chunked for import, deduplicated idempotently by `source_ref` on the server, and backed up to the local database `ledger_backups` table before writing (the backup identifier is not a filesystem directory).
 - **Security and operations**: unified security headers / CSP (HSTS only over HTTPS), `GET /health`, `GET /health/ready`, `GET /metrics`, structured access logs with `X-Request-Id`, and a whitelist cleanup script `scripts/maintenance/cleanup_local.py` for regenerable `.local` caches; `scripts/security-audit` runs dependency vulnerability audits.
@@ -398,7 +398,7 @@ If the local status is unclear, run `scripts/doctor` (or `scripts\doctor.ps1` on
 <details>
 <summary>Connection details, tool permissions, and LAN access</summary>
 
-- Each research stage is a separate session with access only to five controlled Vibe AStock tools (list files, read files, deterministic calculation, write the stage output, write the report); every built-in tool of the subscription CLIs is disabled. The product runs the completion check, identically for all four AI sources.
+- Each research stage is a separate session with access only to five controlled Ashare Review Workbench tools (list files, read files, deterministic calculation, write the stage output, write the report); every built-in tool of the subscription CLIs is disabled. The product runs the completion check, identically for all four AI sources.
 - Chat, research, debate, and backtesting in the interface all let the AI use the web and the product's tools. API callers can still send `executionMode: "direct"` for a single answer without tools; company research, bull/bear debate, and Agent-guided backtesting then fail with an error instead of silently degrading.
 - Each subscription accepts only its own subscription login (Codex accepts only a ChatGPT login; Claude accepts only a claude.ai subscription login). API-key environment variables from your shell are not passed to the CLI, so billing cannot silently switch. Research exposes only the controlled product tools; user settings and automatic memory remain off.
 - Exception: Codex reads your own global `$CODEX_HOME/AGENTS.md` (no flag can turn it off). The product sends its own instructions at a higher priority, but settings such as a name or tone in that file can still apply. The product does not load your `config.toml`.
@@ -446,8 +446,8 @@ See [model access and LAN boundaries](docs/upstream/model-access.md#5-自托管�
 Windows (PowerShell or Command Prompt):
 
 ```bat
-git clone https://github.com/simonlin1212/vibe-astock.git vibe-astock
-cd vibe-astock
+git clone https://github.com/tomandjerry1201/ashare-review-workbench.git ashare-review-workbench
+cd ashare-review-workbench
 scripts\setup-windows.cmd
 scripts\start.cmd
 ```
@@ -455,8 +455,8 @@ scripts\start.cmd
 macOS / Linux:
 
 ```bash
-git clone https://github.com/simonlin1212/vibe-astock.git vibe-astock
-cd vibe-astock
+git clone https://github.com/tomandjerry1201/ashare-review-workbench.git ashare-review-workbench
+cd ashare-review-workbench
 scripts/setup
 scripts/start
 ```
@@ -464,7 +464,7 @@ scripts/start
 - Setup (`scripts/setup` or `scripts\setup-windows.cmd`) creates `.venv`, installs Node / Python dependencies, initializes the private data directory, and runs diagnostics.
 - Start (`scripts/start` or `scripts\start.cmd`) checks the installation and ports, starts the local API and the UI together, and opens [http://127.0.0.1:5940](http://127.0.0.1:5940) once both are healthy. No second terminal is needed; Ctrl+C stops both.
 - The ports differ from Vibe Research (5930), so both can run at once, and AI settings, chat history, and sign-in state are not shared between them. Environment variables keep Vibe Research's `VRA_` prefix: if you set `VRA_DATA_ROOT` system-wide, both products use the same data directory, so set it only in front of a single command.
-- Ports: the UI defaults to 5940 and the local API to 8770. If a default port is taken by another program or reserved by the system (on Windows, Hyper-V / WSL often reserve whole port ranges), start switches to a free port, says so in the terminal, and opens the actual address. If a Vibe AStock is already running, it tells you to open that one instead.
+- Ports: the UI defaults to 5940 and the local API to 8770. If a default port is taken by another program or reserved by the system (on Windows, Hyper-V / WSL often reserve whole port ranges), start switches to a free port, says so in the terminal, and opens the actual address. If a Ashare Review Workbench is already running, it tells you to open that one instead.
   - After a switch, the model API settings and chat history under **Connect AI** need to be set up again at the new address: they live in the browser and are kept per address. The same port conflict always leads to the same replacement port, and once the default port is free again, a restart brings back the original address and settings.
   - To pin the ports: `scripts/start --port 6940 --api-port 9770` (Windows: `scripts\start.cmd -Port 6940 -ApiPort 9770`), or set `VRA_UI_PORT` / `VRA_API_PORT`. A port you choose yourself is never swapped: if it is unavailable, start stops with an error.
 - On macOS / Linux, use `scripts/start --no-open` to skip opening the browser automatically.
@@ -475,15 +475,15 @@ Deployment, interface, and maintenance notes are in [AGENTS.md](AGENTS.md), [dep
 
 ### Portable packages (Windows / macOS)
 
-If you'd rather not install Node, Python, and Git, download the package for your computer from [Releases](https://github.com/simonlin1212/vibe-astock/releases). Node and Python are included:
+If you'd rather not install Node, Python, and Git, download the package for your computer from [Releases](https://github.com/tomandjerry1201/ashare-review-workbench/releases). Node and Python are included:
 
 | Computer | Requires | Package |
 |---|---|---|
-| Windows (x64) | 64-bit Windows 10 or later | `VibeAStock-<version>-win-x64.zip` |
-| Apple silicon Mac | macOS 14 or later | `VibeAStock-<version>-mac-arm64.zip` |
-| Intel Mac | macOS 14 or later | `VibeAStock-<version>-mac-x64.zip` |
+| Windows (x64) | 64-bit Windows 10 or later | `AshareReviewWorkbench-<version>-win-x64.zip` |
+| Apple silicon Mac | macOS 14 or later | `AshareReviewWorkbench-<version>-mac-arm64.zip` |
+| Intel Mac | macOS 14 or later | `AshareReviewWorkbench-<version>-mac-x64.zip` |
 
-1. Unzip it anywhere and double-click `Start-VibeAStock.cmd` (Windows) or `Start-VibeAStock.command` (macOS). A console / Terminal window opens and your browser goes to [http://127.0.0.1:5940](http://127.0.0.1:5940) (if 5940 is taken, another port is used; go by the address shown in the window); close that window to quit.
+1. Unzip it anywhere and double-click `Start-AshareReviewWorkbench.cmd` (Windows) or `Start-AshareReviewWorkbench.command` (macOS). A console / Terminal window opens and your browser goes to [http://127.0.0.1:5940](http://127.0.0.1:5940) (if 5940 is taken, another port is used; go by the address shown in the window); close that window to quit.
 2. The packages are not code-signed, so the first launch is blocked: on Windows, when SmartScreen says "Windows protected your PC", click "More info" → "Run anyway"; on macOS, if the developer cannot be verified, run `xattr -dr com.apple.quarantine <unzipped folder>` in Terminal and double-click again.
 3. Trades, reviews, research records, and settings are kept in the folder's `.local` (Finder hides folders whose names start with a dot; press Command+Shift+. to show them). To upgrade, unzip the new version into a new folder, copy the old folder's `.local` into it, and start from the new folder; delete the old folder once everything looks right.
 4. AI setup is the same as the source install: reuse the Claude Code / Codex / WorkBuddy already signed in on your computer, or enter a model API under "接入 AI" (Connect AI).
@@ -514,12 +514,12 @@ For a long-running LAN or reverse-proxied deployment, use `scripts/start --prod-
 
 1. Install and initialize with `scripts/setup`; set a single-user login password with `scripts/set-password --username admin` (only a scrypt hash is stored in `.local/auth.json`, mode 0600).
 2. Build the page for the mount path: `cd desktop && VRA_BASE_PATH=/a/ npm run build` (asset paths must match the public subpath; do not serve `desktop/dist` directly from nginx, because the login gate and `/a/api/*` token injection live in the Node page server).
-3. Edit [`deploy/vibe-astock.service`](deploy/vibe-astock.service) for the actual paths, copy it to `/etc/systemd/system/vibe-astock.service`, then run `sudo systemctl daemon-reload && sudo systemctl enable --now vibe-astock.service`.
+3. Edit [`deploy/ashare-review-workbench.service`](deploy/ashare-review-workbench.service) for the actual paths, copy it to `/etc/systemd/system/ashare-review-workbench.service`, then run `sudo systemctl daemon-reload && sudo systemctl enable --now ashare-review-workbench.service`.
 4. Reverse-proxy `/a/` to local port 5940 with nginx; the template is [`deploy/nginx.conf`](deploy/nginx.conf). Do not overwrite an existing site (such as the current `koma`) directly; manually sync the HSTS header, `proxy_hide_header Strict-Transport-Security`, redacted `log_format`, and `X-Forwarded-For` / `X-Real-IP` / `X-Forwarded-Proto` items noted in the template, then run `sudo nginx -t` and `sudo systemctl reload nginx`.
 
 Key production environment variables, maintenance windows, upgrade/rollback, cleanup, and secrets handling are in [deploy/README.md](deploy/README.md) (Chinese). Security headers (CSP, `X-Frame-Options`, `Referrer-Policy`, and so on) are set uniformly by the app; HSTS is sent only over HTTPS, and the nginx access-log template omits query strings so login/access tokens never enter logs.
 
-**Current production state on this machine (2026-12-29, switch completed and smoke-tested)**: the previous unit / nginx config was backed up to `/root/vibe-astock-deploy-backup-20261229-041452/`; `.local/state` was created (`admin:admin`, 0700); systemd now runs `scripts/start --no-open --prod-static` with `static-server.ts` + `api.ts` (no vite dev), 5940 / 8770 listening, and `ASTOCK_HISTORY_DB` / `VRA_STATE_DIR` / `VRA_FETCH_*` and other environment variables in effect; `/health` returned 200 `ok:true`, `/health/ready` returned 200 `ready` (`history_duckdb` is `uninitialized`, initializing on first query, not skipped), and `/metrics` returned 200 with redaction; history DB mtime/size were unchanged. nginx was synced with HSTS / `proxy_hide_header` / XFF / redacted logging and reloaded; HTTPS `/a/` redirects 302 to login, `/a/login` returns 200 with CSP/HSTS, and `/comic/` works normally. Remaining manual/risk items: the old `/var/log/nginx/koma.access.log` historical log still contains old token query strings and should be rotated/cleaned; the history data directory and DB file are owned by the service user admin (0700/0600), and maintenance writes are run as admin within a maintenance window; the offline dependency audit has not been run; future code updates must rebuild `desktop/dist` as admin or fix ownership with chown.
+**Current production state on this machine (2026-12-29, switch completed and smoke-tested)**: the previous unit / nginx config was backed up to `/root/ashare-review-workbench-deploy-backup-20261229-041452/`; `.local/state` was created (`admin:admin`, 0700); systemd now runs `scripts/start --no-open --prod-static` with `static-server.ts` + `api.ts` (no vite dev), 5940 / 8770 listening, and `ASTOCK_HISTORY_DB` / `VRA_STATE_DIR` / `VRA_FETCH_*` and other environment variables in effect; `/health` returned 200 `ok:true`, `/health/ready` returned 200 `ready` (`history_duckdb` is `uninitialized`, initializing on first query, not skipped), and `/metrics` returned 200 with redaction; history DB mtime/size were unchanged. nginx was synced with HSTS / `proxy_hide_header` / XFF / redacted logging and reloaded; HTTPS `/a/` redirects 302 to login, `/a/login` returns 200 with CSP/HSTS, and `/comic/` works normally. Remaining manual/risk items: the old `/var/log/nginx/koma.access.log` historical log still contains old token query strings and should be rotated/cleaned; the history data directory and DB file are owned by the service user admin (0700/0600), and maintenance writes are run as admin within a maintenance window; the offline dependency audit has not been run; future code updates must rebuild `desktop/dist` as admin or fix ownership with chown.
 
 The local API (default `127.0.0.1:8770`) exposes read-only operational endpoints, all requiring a Bearer token (`.local/api.token` or `VRA_API_TOKEN`):
 
@@ -536,24 +536,24 @@ The old v1.x was a Python app (data in `~/.duanxian-agents`, page on port 8910);
 - Old data: at the bottom of the "接入 AI" (Connect AI) page, use "从旧版导入" (Import from the old version), preview first, then import. It brings in trades, journal settings (fee rates, rules, account size), playbook cards (with all versions), AI reviews, next-day check conditions, intraday snapshots, and company deep dives; before importing, snapshots of the affected records are saved in the local database `ledger_backups` table (backup identifier `ledger/旧版导入备份-<date>`), and the old files are only read. What is not imported (hit-rate evaluations, limit-up pool archives, caches, backtest results, rejected reviews) is listed in the preview with counts and reasons. If you had set `ASTOCK_DATA_HOME` for the old version, the import looks there by default.
 - The import first rehearses against the new rules: trades that could not be computed, existing labels that would be replaced, and fills identical to ones already recorded (possible duplicates) are listed in the preview first; anything that breaks the new rules (unreadable files, symbolic links, files over 30 MB, selling more than held, bad symbols or prices, B-shares, and so on) is skipped with a reason. You can import again; anything already imported is skipped by its source.
 - Connect AI again: Claude Code, Codex, and WorkBuddy subscriptions use the official CLIs already signed in on your computer; the old product-specific Codex login is no longer used.
-- The old ways of starting (`scripts/manage.py`, `启动 Vibe AStock.command / .cmd`) and `VIBE_ALLOW_HOSTS` are no longer used; see above for LAN and remote access.
+- The old ways of starting (`scripts/manage.py`, `启动 Ashare Review Workbench.command / .cmd`) and `VIBE_ALLOW_HOSTS` are no longer used; see above for LAN and remote access.
 
-### Use Vibe AStock from Claude Code / Codex / Cursor
+### Use Ashare Review Workbench from Claude Code / Codex / Cursor
 
-Vibe AStock provides an MCP interface. Once connected, Claude Code, Codex, Cursor, and other MCP-capable tools can fetch data through Vibe AStock (short-term endpoints included), start research runs, and read reports and evidence. Runs started this way are the same ones you see in the web pages. MCP does not read your trade journal or holdings.
+Ashare Review Workbench provides an MCP interface. Once connected, Claude Code, Codex, Cursor, and other MCP-capable tools can fetch data through Ashare Review Workbench (short-term endpoints included), start research runs, and read reports and evidence. Runs started this way are the same ones you see in the web pages. MCP does not read your trade journal or holdings.
 
 Finish setup first, then run these from the repository folder (in Windows PowerShell, replace `"$(pwd)/orchestrator/src/mcp.ts"` with `"$PWD\orchestrator\src\mcp.ts"`).
 
 Claude Code (add `-s user` to make it available in every folder):
 
 ```bash
-claude mcp add vibe-astock -- node "$(pwd)/orchestrator/src/mcp.ts"
+claude mcp add ashare-review-workbench -- node "$(pwd)/orchestrator/src/mcp.ts"
 ```
 
 Codex:
 
 ```bash
-codex mcp add vibe-astock -- node "$(pwd)/orchestrator/src/mcp.ts"
+codex mcp add ashare-review-workbench -- node "$(pwd)/orchestrator/src/mcp.ts"
 ```
 
 Cursor: add the following to `~/.cursor/mcp.json` (or to `.cursor/mcp.json` inside one project) and replace the path with your repository location. If Cursor says it cannot find node, replace `"node"` with the full path printed by `which node`.
@@ -561,9 +561,9 @@ Cursor: add the following to `~/.cursor/mcp.json` (or to `.cursor/mcp.json` insi
 ```json
 {
   "mcpServers": {
-    "vibe-astock": {
+    "ashare-review-workbench": {
       "command": "node",
-      "args": ["/path/to/vibe-astock/orchestrator/src/mcp.ts"]
+      "args": ["/path/to/ashare-review-workbench/orchestrator/src/mcp.ts"]
     }
   }
 }
@@ -571,13 +571,13 @@ Cursor: add the following to `~/.cursor/mcp.json` (or to `.cursor/mcp.json` insi
 
 Things you can ask once it is connected:
 
-- "Use vibe-astock to get the short-term sentiment readings and first-board names for October 9, 2026."
-- "Use vibe-astock to pull the latest broker reports and consensus estimates for 600519."
-- "Use vibe-astock to run a research job on 300308, then list the valuation numbers and their sources."
+- "Use ashare-review-workbench to get the short-term sentiment readings and first-board names for October 9, 2026."
+- "Use ashare-review-workbench to pull the latest broker reports and consensus estimates for 600519."
+- "Use ashare-review-workbench to run a research job on 300308, then list the valuation numbers and their sources."
 
 There are 8 tools: 7 read-only (endpoint list, fetch, run status, report, evidence, run list, knowledge file) and 1 that starts a research run (A-shares only for now). The server sends usage instructions when a client connects, and every error says whether retrying will help and what to do next.
 
-- Research runs use this computer's **backend default AI source**; the choice made on the "Connect AI" page does not count. Set `provider.profile` in `.local/config.json` (for example `cli-claude`), or pass an environment variable when adding the server, such as `claude mcp add vibe-astock -e VRA_PROVIDER=cli-claude -- node …` or `codex mcp add vibe-astock --env VRA_PROVIDER=cli-codex -- node …`. Research uses the selected AI's quota.
+- Research runs use this computer's **backend default AI source**; the choice made on the "Connect AI" page does not count. Set `provider.profile` in `.local/config.json` (for example `cli-claude`), or pass an environment variable when adding the server, such as `claude mcp add ashare-review-workbench -e VRA_PROVIDER=cli-claude -- node …` or `codex mcp add ashare-review-workbench --env VRA_PROVIDER=cli-codex -- node …`. Research uses the selected AI's quota.
 - Fetching data and reading reports and evidence need no AI.
 
 ## Security and privacy
@@ -761,7 +761,7 @@ See [CHANGELOG.md](CHANGELOG.md). v2.0.0 moved onto the Vibe Research foundation
 <details>
 <summary>Compare with the previous release, v1.1.3</summary>
 
-The baseline is the [v1.1.3 release](https://github.com/simonlin1212/vibe-astock/releases/tag/v1.1.3). All changes are listed in the [CHANGELOG](CHANGELOG.md).
+The baseline is the v1.1.3 release. All changes are listed in the [CHANGELOG](CHANGELOG.md).
 
 <table>
 <thead>
@@ -770,7 +770,7 @@ The baseline is the [v1.1.3 release](https://github.com/simonlin1212/vibe-astock
 <tbody>
 <tr><td nowrap>Program</td><td>Python backend + React web page, with a bundled OpenAI Codex Harness as the Agent foundation</td><td>Moved onto the Vibe Research v2.1.0 foundation (Node + React, with Python only for calculations and data fetching); the Codex Harness is no longer bundled</td></tr>
 <tr><td nowrap>Page address</td><td><code>http://127.0.0.1:8910</code></td><td><code>http://127.0.0.1:5940</code> (local API on 8770), separate from Vibe Research</td></tr>
-<tr><td nowrap>Data folder</td><td><code>~/.duanxian-agents</code>, <code>~/.vibe-astock-agent</code>, and browser storage</td><td><code>.local/</code> in the repository (in the unzipped folder for portable packages); bring old data over with "Import from the old version"</td></tr>
+<tr><td nowrap>Data folder</td><td><code>~/.duanxian-agents</code>, <code>~/.ashare-review-workbench-agent</code>, and browser storage</td><td><code>.local/</code> in the repository (in the unzipped folder for portable packages); bring old data over with "Import from the old version"</td></tr>
 <tr><td nowrap>Watch</td><td>Market data, live moves, yesterday's ladder, intraday checks</td><td>Live moves (holdings, watchlist, yesterday's ladder, large caps, turnover, intraday moves) + Auction &amp; intraday (auction strength, the sentiment path across six snapshots), with snapshots saved automatically</td></tr>
 <tr><td nowrap>Review</td><td>Review reports, first-board analysis, 5-day heat, historical statistics</td><td>Sentiment review with 8 tabs (Today, AI review, AI weekly review, last 5 days, sentiment history, next-day checks, limit-up samples, structural shifts) + Daily review; the AI review is written in five parts, with every number checked by the app</td></tr>
 <tr><td nowrap>Trade journal</td><td>Under My stocks</td><td>A section of its own: matched automatically to the entry day's sentiment and board position, plus risk &amp; discipline, review, and playbook cards; never sent to the AI</td></tr>

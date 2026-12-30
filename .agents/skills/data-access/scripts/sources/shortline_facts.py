@@ -1,7 +1,7 @@
 """短线盘面事实表:封板质量、亏钱效应、昨日强势股反馈、题材结构、关键事件、分制度生态。
 
 复盘要回答的是「今天发生了什么」,不是「明天买什么」。
-移植自 Vibe AStock v2.0.0 的 duanxian/market_facts.py,算法与口径不变;池子、交易日历、涨跌幅制度改用 `sources.shortline`
+移植自 Ashare Review Workbench v2.0.0 的 duanxian/market_facts.py,算法与口径不变;池子、交易日历、涨跌幅制度改用 `sources.shortline`
 (主板 ST 按 2026-07-06 起的 10% 判跌停)。端点 `cn_shortline_facts` 的入口是 `build_facts`。
 """
 from __future__ import annotations

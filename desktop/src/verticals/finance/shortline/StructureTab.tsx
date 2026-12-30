@@ -1,7 +1,7 @@
 /**
  * 情绪复盘 · 结构变化:所有历史统计都隐含「过去和现在是同一个游戏」,这个假设经常不成立。
  * 三类分开看:市场结构真的移位了 / 数据源改了字段 / 制度改了(人工登记)。把前两类读成第三类,就会基于一个假信号调整打法。
- * 移植自 Vibe AStock v2.0.0 的「结构漂移检测」和制度日历;登记 / 删除制度事件走台账。
+ * 移植自 Ashare Review Workbench v2.0.0 的「结构漂移检测」和制度日历;登记 / 删除制度事件走台账。
  */
 import { useState } from "react";
 import { Database, Landmark, Shuffle, Trash2 } from "lucide-react";

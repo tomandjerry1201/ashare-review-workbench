@@ -1,6 +1,6 @@
 """盯盘用的三份名单:昨日梯队、某日成交额前十、大市值股。
 
-移植自 Vibe AStock v2.0.0 的 vr/previous_ladder.py 与 vr/watchtower.py 里的标的池。行情轮询、封板状态和异动判断在界面里做
+移植自 Ashare Review Workbench v2.0.0 的 vr/previous_ladder.py 与 vr/watchtower.py 里的标的池。行情轮询、封板状态和异动判断在界面里做
 (界面每 3 秒取一次批量行情),这里只出名单:名单要么是历史(长期缓存),要么一天变化很小。
 相对 VA 的改动:
 - 昨日梯队按「行情日」的前一交易日取涨停池,和 VA 相同;不给日期时用今天(非交易日用最近一个交易日)。

@@ -1,5 +1,5 @@
 /**
- * AI 复盘的分段名单(移植自 Vibe AStock v2.0.0 review_agent/grounding.py 的 ROLE_SOURCES:情绪 / 资金 / 题材 / 龙虎榜 / 龙头 + 汇总)。
+ * AI 复盘的分段名单(移植自 Ashare Review Workbench v2.0.0 review_agent/grounding.py 的 ROLE_SOURCES:情绪 / 资金 / 题材 / 龙虎榜 / 龙头 + 汇总)。
  * 单独成文件:台账种类(ledger_kinds.ts)要拿分段 id 做枚举,不该为此导入取数和调 AI 的代码。
  */
 export const REVIEW_SECTIONS = [

@@ -127,11 +127,11 @@ export function layoutOf(target: Target) {
     node: win ? "runtime/node/node.exe" : "runtime/node/bin/node",
     npmCli: win ? "runtime/node/node_modules/npm/bin/npm-cli.js" : "runtime/node/lib/node_modules/npm/bin/npm-cli.js",
     python: win ? "runtime/python/python.exe" : "runtime/python/bin/python3",
-    launcher: win ? "Start-VibeAStock.cmd" : "Start-VibeAStock.command",
+    launcher: win ? "Start-AshareReviewWorkbench.cmd" : "Start-AshareReviewWorkbench.command",
   };
 }
 
-export const packageName = (version: string, target: Target) => `VibeAStock-${version}-${target}`;
+export const packageName = (version: string, target: Target) => `AshareReviewWorkbench-${version}-${target}`;
 
 /** 要进包的源码：git 记录的文件（删了还没提交的跳过，符号链接不进） */
 export function sourceFiles(root: string): string[] {
@@ -148,11 +148,11 @@ export function readmeText(version: string, target: Target): string {
   const win = target === "win-x64";
   const launcher = layoutOf(target).launcher;
   return [
-    `Vibe AStock ${version} 免安装版（${win ? "Windows x64" : target === "mac-arm64" ? "macOS Apple 芯片" : "macOS Intel"}）`,
+    `Ashare Review Workbench ${version} 免安装版（${win ? "Windows x64" : target === "mac-arm64" ? "macOS Apple 芯片" : "macOS Intel"}）`,
     "",
     win ? "系统要求：64 位 Windows 10 或更新版本。" : `系统要求：macOS ${MIN_MACOS} 或更新版本。`,
     `启动：双击 ${launcher}。会开一个${win ? "命令行" : "终端"}窗口，浏览器自动打开 http://127.0.0.1:${UI_PORT}；关掉那个窗口就退出。`,
-    `端口：${UI_PORT} 被别的程序占用或被系统保留时，会自动换一个空闲端口，以窗口里显示的地址为准。已经开着一个 Vibe AStock 时会提示直接打开它。换了端口后，「接入 AI」里的模型 API 设置和对话记录要在新地址重新设置（存在浏览器里、按地址分开）；${UI_PORT} 空出来后重启就回到原来的。`,
+    `端口：${UI_PORT} 被别的程序占用或被系统保留时，会自动换一个空闲端口，以窗口里显示的地址为准。已经开着一个 Ashare Review Workbench 时会提示直接打开它。换了端口后，「接入 AI」里的模型 API 设置和对话记录要在新地址重新设置（存在浏览器里、按地址分开）；${UI_PORT} 空出来后重启就回到原来的。`,
     win
       ? "第一次双击如果弹出「Windows 已保护你的电脑」：这个包没有代码签名，点「更多信息」→「仍要运行」。"
       : "第一次如果提示「无法验证开发者」：这个包没有代码签名。在终端运行 xattr -dr com.apple.quarantine 加上这个文件夹的路径，再双击启动。",
@@ -160,15 +160,15 @@ export function readmeText(version: string, target: Target): string {
       ? "数据：放在这个文件夹的 .local 里（交易流水、研究记录、设置都在这里）。"
       : "数据：放在这个文件夹的 .local 里（交易流水、研究记录、设置都在这里）。访达默认不显示以点开头的文件夹，按 Command+Shift+.（句点）就能看到。",
     "升级：下载新版本的包解压到新文件夹，把旧文件夹里的 .local 整个复制过去，再双击新文件夹里的启动文件。旧文件夹确认没问题后再删。",
-    "用过 Python 版 Vibe AStock（v1.x）：数据不在 .local 里。启动后到「接入 AI」页最下面点「从旧版导入」，先预览再导入。",
+    "用过 Python 版 Ashare Review Workbench（v1.x）：数据不在 .local 里。启动后到「接入 AI」页最下面点「从旧版导入」，先预览再导入。",
     "AI：沿用你电脑上已登录的 Claude Code / Codex / WorkBuddy，或在设置页填模型 API。",
     "新版提示：每天联网查一次 GitHub 上有没有新版本（只发送版本号；没查成隔一小时再试），可在「接入 AI」页最下面关掉。",
     "",
-    `Vibe AStock ${version} portable (${target})`,
+    `Ashare Review Workbench ${version} portable (${target})`,
     "",
     win ? "Requires 64-bit Windows 10 or later." : `Requires macOS ${MIN_MACOS} or later.`,
     `Start: double-click ${launcher}. A ${win ? "console" : "Terminal"} window opens and your browser goes to http://127.0.0.1:${UI_PORT}; close that window to quit.`,
-    `Port: if ${UI_PORT} is taken by another program or reserved by the system, a free port is picked automatically; use the address shown in that window. If Vibe AStock is already running, you are told to open that one instead. After a switch, the model API settings and chat history on the "接入 AI" page need to be set up again at the new address (they live in the browser and are kept per address); once ${UI_PORT} is free again, a restart brings back the original ones.`,
+    `Port: if ${UI_PORT} is taken by another program or reserved by the system, a free port is picked automatically; use the address shown in that window. If Ashare Review Workbench is already running, you are told to open that one instead. After a switch, the model API settings and chat history on the "接入 AI" page need to be set up again at the new address (they live in the browser and are kept per address); once ${UI_PORT} is free again, a restart brings back the original ones.`,
     win
       ? "If Windows SmartScreen blocks it the first time: the package is not code-signed. Click \"More info\" -> \"Run anyway\"."
       : "If macOS says the developer cannot be verified: the package is not code-signed. In Terminal run xattr -dr com.apple.quarantine followed by this folder's path, then double-click again.",

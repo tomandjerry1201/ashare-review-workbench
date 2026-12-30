@@ -1,6 +1,6 @@
 """盘中情绪(cn_shortline_live)。全程不联网。
 
-行为沿用 Vibe AStock v2.0.0 的 live_emotion 测试(时段闸门、晋级率按昨日全部涨停算);
+行为沿用 Ashare Review Workbench v2.0.0 的 live_emotion 测试(时段闸门、晋级率按昨日全部涨停算);
 另测本仓库的改动:非交易日说明最近一个已收盘日、炸板率另取炸板池、1进2 与复盘同口径、赚钱效应、取不到的部分逐条说明。
 """
 from __future__ import annotations

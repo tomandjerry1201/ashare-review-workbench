@@ -1,5 +1,5 @@
 /**
- * 短线(Vibe AStock)的界面查询。和 VR 原有的页面分开放,由 `../page_queries.ts` 合进 FINANCE_PAGE_QUERIES。
+ * 短线(Ashare Review Workbench)的界面查询。和 VR 原有的页面分开放,由 `../page_queries.ts` 合进 FINANCE_PAGE_QUERIES。
  *
  * 🔴 情绪复盘一页拆成几个查询,页面先取第一个、拿到业务日后再并发取其余的:
  *    冷启动时五个短线端点要约 45 次东财请求,东财按全局节奏一次一个(约 1.3 秒);

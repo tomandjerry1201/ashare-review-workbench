@@ -1,6 +1,6 @@
 """短线情绪的计算型端点(cn_shortline_emotion / cn_shortline_cycle / cn_shortline_facts / cn_shortline_daily / cn_shortline_settled)。全程不联网。
 
-行为沿用 Vibe AStock v2.0.0 的测试(test_core_logic.py 里情绪指标 / 盘面事实那几组),改成本仓库的行形状;
+行为沿用 Ashare Review Workbench v2.0.0 的测试(test_core_logic.py 里情绪指标 / 盘面事实那几组),改成本仓库的行形状;
 另加三处本仓库的修正:主板 ST 按 2026-07-06 起 10%、分制度表不漏没有涨停的制度、炸板池取不到整天不算。
 """
 from __future__ import annotations

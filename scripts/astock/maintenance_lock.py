@@ -9,7 +9,7 @@ Why a lock file:
   manual shells see the same file).
 
 Protocol (recommended):
-  1. systemctl stop <vibe-astock service>   # or stop the foreground launcher (Ctrl+C)
+  1. systemctl stop <ashare-review-workbench service>   # or stop the foreground launcher (Ctrl+C)
   2. wait until the process/port is gone    # systemctl is-active must be inactive
   3. python scripts/astock/maintenance_lock.py acquire --db <path> --purpose "..."
      python scripts/astock/backfill_20261228.py write --db <path>   # automatically locks too

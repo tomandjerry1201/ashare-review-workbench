@@ -54,11 +54,11 @@ test("单用户登录:会话 Cookie 签名、过期、篡改与改密码失效",
     assert.equal(verifySessionToken(auth, token.replace("v1.", "v2."), now), false);
     assert.equal(verifySessionToken(auth, "", now), false);
     const header = sessionCookieHeader(auth, { secure: false });
-    assert.match(header, /^vibe_astock_login=v1\.\d+\.[A-Za-z0-9_-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/);
+    assert.match(header, /^ashare_review_workbench_login=v1\.\d+\.[A-Za-z0-9_-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/);
     assert.doesNotMatch(header, /Secure/);
     assert.match(sessionCookieHeader(auth, { secure: true }), /; Secure$/);
-    assert.equal(clearSessionCookieHeader(), "vibe_astock_login=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
-    assert.equal(parseCookieHeader(`a=1; ${sessionCookiePair(auth, now)}; b=2`, "vibe_astock_login"), issueSessionToken(auth, now));
+    assert.equal(clearSessionCookieHeader(), "ashare_review_workbench_login=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    assert.equal(parseCookieHeader(`a=1; ${sessionCookiePair(auth, now)}; b=2`, "ashare_review_workbench_login"), issueSessionToken(auth, now));
     const rotated = saveUserAuth(process.cwd(), "admin", "another-long-pass", env);
     assert.equal(verifySessionToken(rotated, token, now), false, "改密码后旧会话失效");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }

@@ -1,6 +1,6 @@
 """涨停结构端点(cn_shortline_structure):制度构成、最高标、四张池子的上游字段清单。全程不联网。
 
-行为沿用 Vibe AStock v2.0.0 drift.py 的 `_day_structure` 与 archive 字段清单;另测本仓库的三处修正:
+行为沿用 Ashare Review Workbench v2.0.0 drift.py 的 `_day_structure` 与 archive 字段清单;另测本仓库的三处修正:
 制度构成按当天规则、空池不算字段变了也不标 partial、字段清单过长写摘要而不是截断。
 """
 from __future__ import annotations

@@ -86,7 +86,7 @@ try {
   $ui.Refresh()
   if ($api.HasExited) { throw "API 启动失败（退出码 $($api.ExitCode)），请检查 $apiPortChosen 端口和产品配置。" }
   if ($ui.HasExited) { throw "界面启动失败（退出码 $($ui.ExitCode)）。" }
-  Write-Host "`nVibe AStock 已启动:$uiUrl`n按 Ctrl+C 或关掉这个窗口即退出。"
+  Write-Host "`nAshare Review Workbench 已启动:$uiUrl`n按 Ctrl+C 或关掉这个窗口即退出。"
   if (-not $NoOpen) { Start-Process $uiUrl }
   while (-not $api.HasExited -and -not $ui.HasExited) {
     Start-Sleep -Milliseconds 250

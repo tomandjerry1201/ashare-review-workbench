@@ -1,6 +1,6 @@
 """涨停结构:当天涨停池的制度构成、最高标,以及四张池子的上游原始字段清单。
 
-移植自 Vibe AStock v2.0.0 duanxian/drift.py 的 `_day_structure`、archive.py 的字段清单和 weekly.py 的「每日最高标」,改了三处:
+移植自 Ashare Review Workbench v2.0.0 duanxian/drift.py 的 `_day_structure`、archive.py 的字段清单和 weekly.py 的「每日最高标」,改了三处:
 - 制度构成按**那一天**的涨跌幅规则归类(创业板 2020-08-24 前算 10%、主板 ST 按当天 5% / 10%)。VA 用归档时写下的
   board 字段,老归档缺字段时回退现行规则 —— 正是它自己要检测的「拿新规则解释旧数据」。
 - 字段清单直接记上游原始行的键(含 zttj 的子键),不靠归档;池子为空时记「不知道」,不当成字段变了。

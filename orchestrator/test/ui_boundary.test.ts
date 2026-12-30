@@ -234,9 +234,9 @@ test("全局 AI 来源在品牌区、对话面板与模型页三处口径一致�
   // 品牌名与字标从 brand.ts 取(VA 与上游 VR 只在 brand.ts 不同)；精简文案后侧栏不再渲染 tagline 小字
   const brandSrc = fs.readFileSync(path.join(FINANCE, "lib", "brand.ts"), "utf8");
   assert.match(layoutSrc, /\{BRAND_MARK\[0\]\}/);
-  assert.match(brandSrc, /PRODUCT_NAME = "Vibe AStock"/);
+  assert.match(brandSrc, /PRODUCT_NAME = "Ashare Review Workbench"/);
   assert.match(brandSrc, /PRODUCT_TAGLINE = "A 股短线复盘与跟踪工作台"/);
-  assert.doesNotMatch(layoutSrc, /Vibe AStock|A 股短线复盘与跟踪工作台/, "品牌文案不能写死在 Layout,必须从 brand.ts 取");
+  assert.doesNotMatch(layoutSrc, /Ashare Review Workbench|A 股短线复盘与跟踪工作台/, "品牌文案不能写死在 Layout,必须从 brand.ts 取");
   assert.match(layoutSrc, /aiConnectionLabel\(aiRuntime\)/);
   const connectionSrc = fs.readFileSync(path.join(FINANCE, "lib", "aiConnection.ts"), "utf8");
   assert.match(connectionSrc, /Claude订阅/);

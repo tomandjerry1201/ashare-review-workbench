@@ -4219,7 +4219,7 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。约 8 次东财请求,串行限流下约 10–20 秒",
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Ashare Review Workbench v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。约 8 次东财请求,串行限流下约 10–20 秒",
       "cache_max_age_sec": 86400
     },
     {
@@ -4246,7 +4246,7 @@
         "date": null,
         "lookback": 10
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。每个交易日 2 次东财请求(默认 10 天 ≈ 20 次),最慢,所以和当天四项分开;lookback 3–30",
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Ashare Review Workbench v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。每个交易日 2 次东财请求(默认 10 天 ≈ 20 次),最慢,所以和当天四项分开;lookback 3–30",
       "cache_max_age_sec": 86400
     },
     {
@@ -4272,7 +4272,7 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian/stats_context 的六项读数;字段名与口径和 cn_shortline_emotion / cn_shortline_facts 的同名证据一致。约 4 次东财请求。东财这几张池只留最近一个月左右。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。界面视图「情绪历史」按日扇出调用它,再算分位、跟前一天比和走势",
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Ashare Review Workbench v2.0.0 duanxian/stats_context 的六项读数;字段名与口径和 cn_shortline_emotion / cn_shortline_facts 的同名证据一致。约 4 次东财请求。东财这几张池只留最近一个月左右。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。界面视图「情绪历史」按日扇出调用它,再算分位、跟前一天比和走势",
       "cache_max_age_sec": 86400
     },
     {
@@ -4298,7 +4298,7 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian/backtest.py 的取数部分;逐只证据以代码作 record_key。1 次东财请求。东财只留最近一个月左右。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。⚠️ 样本只含前一天收盘留在涨停池里的票(冲板没封住的不在内);封板时间是前一天的最后封板时间,不是首封。界面视图「涨停样本统计」按日扇出调用它,再按策略分组算胜率、期望和分环境表现",
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Ashare Review Workbench v2.0.0 duanxian/backtest.py 的取数部分;逐只证据以代码作 record_key。1 次东财请求。东财只留最近一个月左右。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。⚠️ 样本只含前一天收盘留在涨停池里的票(冲板没封住的不在内);封板时间是前一天的最后封板时间,不是首封。界面视图「涨停样本统计」按日扇出调用它,再按策略分组算胜率、期望和分环境表现",
       "cache_max_age_sec": 86400
     },
     {
@@ -4324,7 +4324,7 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian/drift.py 的每日结构读数、archive 的字段清单和 weekly.py 的每日最高标。约 4 次东财请求。制度构成按当天的涨跌幅规则归类(创业板 2020-08-24 前算 10%,主板 ST 按当时 5% / 10%);最高标按东财连板数,同高按首封时间排、最多列 5 只、总数另给;字段清单是上游原始行的键(含 zttj 子键),池子为空只在 extra 说明、不标 partial(跌停池为空是正常的一天),取数出错才进 missing。东财只留最近一个月左右。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。界面视图「结构变化」「近 5 天热度」按日扇出调用它",
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Ashare Review Workbench v2.0.0 duanxian/drift.py 的每日结构读数、archive 的字段清单和 weekly.py 的每日最高标。约 4 次东财请求。制度构成按当天的涨跌幅规则归类(创业板 2020-08-24 前算 10%,主板 ST 按当时 5% / 10%);最高标按东财连板数,同高按首封时间排、最多列 5 只、总数另给;字段清单是上游原始行的键(含 zttj 子键),池子为空只在 extra 说明、不标 partial(跌停池为空是正常的一天),取数出错才进 missing。东财只留最近一个月左右。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。界面视图「结构变化」「近 5 天热度」按日扇出调用它",
       "cache_max_age_sec": 86400
     },
     {
@@ -4349,7 +4349,7 @@
       "endpoint_label": "push2ex 今日涨停 / 炸板 / 跌停 / 昨日涨停池 + 前一交易日涨停池 → live_emotion",
       "args": null,
       "cache_max_age_sec": 15,
-      "notes": "计算型端点,移植自 Vibe AStock v2.0.0 duanxian/live_emotion;只算今天此刻,复盘口径用 cn_shortline_emotion / cn_shortline_daily。开盘前、集合竞价、收盘集合竞价、非交易日直接说明没有(不拿上一交易日冒充)。约 5 次东财请求;缓存最多 15 秒(页面轮询不叠加,隔天也不会读到旧数)"
+      "notes": "计算型端点,移植自 Ashare Review Workbench v2.0.0 duanxian/live_emotion;只算今天此刻,复盘口径用 cn_shortline_emotion / cn_shortline_daily。开盘前、集合竞价、收盘集合竞价、非交易日直接说明没有(不拿上一交易日冒充)。约 5 次东财请求;缓存最多 15 秒(页面轮询不叠加,隔天也不会读到旧数)"
     },
     {
       "market": [
@@ -4374,7 +4374,7 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点,移植自 Vibe AStock v2.0.0 vr/previous_ladder;date = 盯的那一场(行情日),不给 = 今天(非交易日用最近一个交易日)。不改用其他日期的名单;涨停池为空不当 0 只(东财只留约一个月)。约 1 次东财请求;样本日已收盘,结果固定。注册表声明 cache_max_age_sec=3600;指定过去日期时按不可变快照策略复用,不带日期时按声明 TTL 刷新。界面「盯盘」用它圈昨日梯队,行情和封板状态由界面另取",
+      "notes": "计算型端点,移植自 Ashare Review Workbench v2.0.0 vr/previous_ladder;date = 盯的那一场(行情日),不给 = 今天(非交易日用最近一个交易日)。不改用其他日期的名单;涨停池为空不当 0 只(东财只留约一个月)。约 1 次东财请求;样本日已收盘,结果固定。注册表声明 cache_max_age_sec=3600;指定过去日期时按不可变快照策略复用,不带日期时按声明 TTL 刷新。界面「盯盘」用它圈昨日梯队,行情和封板状态由界面另取",
       "cache_max_age_sec": 3600
     },
     {
@@ -4404,7 +4404,7 @@
         "date": null,
         "top": 10
       },
-      "notes": "计算型端点,替代 Vibe AStock v2.0.0 盯盘的「昨日成交前十」(VA 用东财列表接口当天收盘自己存快照,首日只能拿实时榜暂代)。date 缺省 = 最近一个盘后包已发布的交易日(当天 17 点后才有);只算沪深京 A 股号段(B 股、指数、基金、债券不算)。下载约 2.7MB、约 10 秒;已发布的日子结果固定。注册表声明 cache_max_age_sec=3600;指定过去日期时按不可变快照策略复用。字段名与 em_turnover_rank 相同",
+      "notes": "计算型端点,替代 Ashare Review Workbench v2.0.0 盯盘的「昨日成交前十」(VA 用东财列表接口当天收盘自己存快照,首日只能拿实时榜暂代)。date 缺省 = 最近一个盘后包已发布的交易日(当天 17 点后才有);只算沪深京 A 股号段(B 股、指数、基金、债券不算)。下载约 2.7MB、约 10 秒;已发布的日子结果固定。注册表声明 cache_max_age_sec=3600;指定过去日期时按不可变快照策略复用。字段名与 em_turnover_rank 相同",
       "cache_max_age_sec": 3600
     },
     {
@@ -4431,7 +4431,7 @@
         "min_cap_yi": 500
       },
       "cache_max_age_sec": 3600,
-      "notes": "计算型端点,替代 Vibe AStock v2.0.0 盯盘的「500 亿大票」池(VA 用东财列表接口,09-22 起成片失败)。只出名单和总市值,价格涨跌由界面另取实时行情。每页 100 只,500 亿约 4 页、20 秒左右;盘中翻页期间排名在变,页边界附近个别票可能漏掉(重复已去掉)。注册表声明 cache_max_age_sec=3600(缓存最多 1 小时)"
+      "notes": "计算型端点,替代 Ashare Review Workbench v2.0.0 盯盘的「500 亿大票」池(VA 用东财列表接口,09-22 起成片失败)。只出名单和总市值,价格涨跌由界面另取实时行情。每页 100 只,500 亿约 4 页、20 秒左右;盘中翻页期间排名在变,页边界附近个别票可能漏掉(重复已去掉)。注册表声明 cache_max_age_sec=3600(缓存最多 1 小时)"
     },
     {
       "market": [
@@ -4456,7 +4456,7 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。主板 ST 跌停按 2026-07-06 起的 10% 判(此前 5%)",
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Ashare Review Workbench v2.0.0 duanxian;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。主板 ST 跌停按 2026-07-06 起的 10% 判(此前 5%)",
       "cache_max_age_sec": 86400
     },
     {
@@ -4483,7 +4483,7 @@
         "date": null,
         "top": 10
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。涨停原因配了 IWENCAI_API_KEY 先问问财(用列名日期核对场次),问财出错或没配走同花顺涨停揭秘(逐行核对封板时间,不含北交所);取不到原因整棵树不可用,不拿行业分类冒充题材。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。top 3–30",
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Ashare Review Workbench v2.0.0;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。涨停原因配了 IWENCAI_API_KEY 先问问财(用列名日期核对场次),问财出错或没配走同花顺涨停揭秘(逐行核对封板时间,不含北交所);取不到原因整棵树不可用,不拿行业分类冒充题材。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。top 3–30",
       "cache_max_age_sec": 86400
     },
     {
@@ -4509,7 +4509,7 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Vibe AStock v2.0.0;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。涨停原因来源同 cn_shortline_themes;原因取不到时名单照出、标 partial(短窗口缓存,过后重取)。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。",
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Ashare Review Workbench v2.0.0;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。涨停原因来源同 cn_shortline_themes;原因取不到时名单照出、标 partial(短窗口缓存,过后重取)。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。",
       "cache_max_age_sec": 86400
     },
     {

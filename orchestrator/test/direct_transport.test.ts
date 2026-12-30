@@ -222,13 +222,13 @@ test("OpenCode Go:请求带产品 UA 与稳定的 x-opencode-session;其他来�
     assert.equal(seen.length, 2);
     for (const h of seen) {
       assert.equal(h["x-opencode-session"], "ses_conversation_1", "同一段对话的多次请求必须用同一个会话 ID");
-      assert.match(String(h["user-agent"] ?? ""), /^VibeAStock\//, "要用能标识具体客户端的 UA,不能用通用 HTTP 库默认值");
+      assert.match(String(h["user-agent"] ?? ""), /^AshareReviewWorkbench\//, "要用能标识具体客户端的 UA,不能用通用 HTTP 库默认值");
     }
     await chatCompletion({ ...baseReq, baseURL: ep.baseURL, provider: "opencode-go" });
     assert.match(String(seen[2]?.["x-opencode-session"] ?? ""), /^ses_[a-f0-9]+$/, "没传会话 ID 时生成一个,不能漏发");
     await chatCompletion({ ...baseReq, baseURL: ep.baseURL, provider: "deepseek" });
     assert.equal(seen[3]?.["x-opencode-session"], undefined, "其他来源不需要也不该带 OpenCode 会话头");
-    assert.match(String(seen[3]?.["user-agent"] ?? ""), /^VibeAStock\//);
+    assert.match(String(seen[3]?.["user-agent"] ?? ""), /^AshareReviewWorkbench\//);
 
     // 模板 id 缺失时,按 opencode.ai 的 Go 路径也认(含旧别名 /zen/go);普通 Zen 路径不认
     assert.equal(isOpencodeGoRequest({ provider: "opencode-go", baseURL: "https://gw.example.com/v1" }), true);

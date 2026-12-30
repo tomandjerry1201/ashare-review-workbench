@@ -1,6 +1,6 @@
 /**
  * 情绪复盘 · 情绪历史:六项读数近 N 个交易日的走势,复盘日在历史里排第几,和前一天比哪几项真变了。
- * 「历史统计位置」「今日 vs 昨日」移植自 Vibe AStock v2.0.0 的 StatsView / DiffView,口径说明原样保留;
+ * 「历史统计位置」「今日 vs 昨日」移植自 Ashare Review Workbench v2.0.0 的 StatsView / DiffView,口径说明原样保留;
  * 转热 = 红、转冷 = 绿(和涨跌同一套)。
  */
 import { useState } from "react";

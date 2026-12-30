@@ -1,6 +1,6 @@
 """短线情绪指标:赚钱效应、晋级率、连板溢价、梯队断层、情绪周期。
 
-移植自 Vibe AStock v2.0.0 的 duanxian/emotion_metrics.py,算法与口径不变;池子和交易日历改用 `sources.shortline`。
+移植自 Ashare Review Workbench v2.0.0 的 duanxian/emotion_metrics.py,算法与口径不变;池子和交易日历改用 `sources.shortline`。
 两个端点:`cn_shortline_emotion`(当天四项)和 `cn_shortline_cycle`(要拉十天涨停 / 炸板池,最慢,单独一个端点,
 让页面先出当天四项)。
 """
@@ -305,7 +305,7 @@ def build_daily(date: Optional[str] = None) -> dict:
 def build_settled(date: Optional[str] = None) -> dict:
     """端点 `cn_shortline_settled` 的入口:前一交易日收盘涨停的每只票在 `date` 当天的表现。
 
-    界面视图「涨停样本统计」按日扇出调用它,分组统计在编排层算(移植自 Vibe AStock v2.0.0 duanxian/backtest.py 的取数部分)。
+    界面视图「涨停样本统计」按日扇出调用它,分组统计在编排层算(移植自 Ashare Review Workbench v2.0.0 duanxian/backtest.py 的取数部分)。
     ⚠️ `seal_time` 是前一天的**最后**封板时间,不是首封(VA 2026-07-24 实测对照当天涨停池,116 只全部等于最后封板时间)。
     ⚠️ 样本只有前一天收盘留在涨停池里的票:冲板没封住的不在里面。
     是否再涨停按这只票自己在那天的涨跌幅制度判(`is_limit_up_row`);判不了给 None,不猜。

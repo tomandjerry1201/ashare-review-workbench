@@ -1,6 +1,6 @@
 /**
  * 明日验证:复盘那晚写下「下一个交易日用哪几个市场读数检验今晚的判断」,下一场收盘后逐条对账。
- * 移植自 Vibe AStock v2.0.0 的 duanxian/verification.py(指标清单、阈值、基准发生率与超额的口径不变)。
+ * 移植自 Ashare Review Workbench v2.0.0 的 duanxian/verification.py(指标清单、阈值、基准发生率与超额的口径不变)。
  *
  * 这不是"明天买什么":只收市场层面读数,不涉及个股、点位或买卖时机。
  * 条件存在用户自有台账的 `verification` 种类里(一条一个读数):跟着数据根走,agent 也读得到。

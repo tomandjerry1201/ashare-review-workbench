@@ -466,7 +466,7 @@ export const backend = {
   abnormal: (opts: { refresh?: boolean } = {}) => call<AbnormalResult>(`/view/abnormal${opts.refresh ? "?refresh=1" : ""}`),
   /** 涨停分档:复盘那天(业务日)的涨停股按行业分档;refresh=true 当天的池不用缓存 */
   /**
-   * 短线(Vibe AStock)的五个视图:情绪历史 / 明日验证 / 涨停样本统计 / 结构变化 / 近 5 天。
+   * 短线(Ashare Review Workbench)的五个视图:情绪历史 / 明日验证 / 涨停样本统计 / 结构变化 / 近 5 天。
    * 结果的类型在 `shortline/viewTypes.ts`;后端见 orchestrator/src/finance/shortline/。
    */
   shortlineView: <T>(id: ShortlineViewId, query: { date: string; days?: number; refresh?: boolean }, signal?: AbortSignal) => {

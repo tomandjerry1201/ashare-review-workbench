@@ -3,14 +3,14 @@
 本目录分为两部分，用来区分上游源文档和本 fork 分支新增文档：
 
 - `upstream/`：随 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 底座继承的上游源文档（历史里程碑、模型接入、开发验证、发布清单等）。
-- `fork/`：本 fork（Vibe AStock）分支新增的任务方案与设计文档。
+- `fork/`：本 fork（Ashare Review Workbench）分支新增的任务方案与设计文档。
 - 本文件（`docs/README.md`）保留在根目录作为索引。
 
 ## upstream（上游源文档）
 
-- Vibe AStock 从 v2.0.0 起和 Vibe Research 共用一套底座，`upstream/` 随底座来自 Vibe Research：
-  带日期的里程碑文档、v1.x 版本号（如 v1.1.0、v1.2.0）和其中的 Codex 相关内容都是 **Vibe Research 的历史**，不是 Vibe AStock 独有的。
-  Vibe AStock 旧版（v1.x，Python 程序）的文档在仓库 `v1.1.3` 标签下。
+- Ashare Review Workbench 从 v2.0.0 起和 Vibe Research 共用一套底座，`upstream/` 随底座来自 Vibe Research：
+  带日期的里程碑文档、v1.x 版本号（如 v1.1.0、v1.2.0）和其中的 Codex 相关内容都是 **Vibe Research 的历史**，不是 Ashare Review Workbench 独有的。
+  Ashare Review Workbench 旧版（v1.x，Python 程序）的文档在仓库 `v1.1.3` 标签下。
 - 底座从 Vibe Research v2.1.0 起不再内置 Codex Harness：AI 来源改为本机已登录的订阅 CLI(Claude Code / Codex / WorkBuddy)与模型 API。
   带日期的里程碑文档里涉及 Codex 引擎、产品专用 Codex 登录、hooks 与 Responses 通道的内容都是 v1 历史。
 - [source-delivery.md](upstream/source-delivery.md) — v1.2.0 源码交付：基于公开 v1.1.0 暂撤 Mac 客户端，保留源码与浏览器工作台。

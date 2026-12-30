@@ -103,7 +103,7 @@ test("Exa 付费接口测试:用保存的 Key 发一次最小搜索,不把 Key �
     const headers = seen[0]!.init?.headers as Record<string, string>;
     assert.equal(headers["x-api-key"], KEY);
     assert.equal(headers["content-type"], "application/json");
-    assert.match(headers["user-agent"], /^VibeAStock\//);
+    assert.match(headers["user-agent"], /^AshareReviewWorkbench\//);
     const body = JSON.parse(String(seen[0]!.init?.body)) as { query: string; numResults: number; contents?: { highlights?: boolean } };
     assert.equal(body.numResults, 1, "只发最小搜索,别消耗更多额度");
     assert.equal(body.contents?.highlights, true);

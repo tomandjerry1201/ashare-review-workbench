@@ -1,7 +1,7 @@
 """盘中实时打板情绪:回答「此刻打板好不好做」,数字随盘变化。
 
 和复盘口径的分工:cn_shortline_emotion / cn_shortline_daily 算指定交易日(默认最近一个已收盘的),这里只算**今天此刻**。
-移植自 Vibe AStock v2.0.0 的 duanxian/live_emotion.py,改了几处:
+移植自 Ashare Review Workbench v2.0.0 的 duanxian/live_emotion.py,改了几处:
 - 缓存交给取数服务(注册表 cache_max_age_sec = 15,比页面刷新略长,挡住叠加请求);VA 在进程里自己缓存。
 - 开盘前、集合竞价、收盘集合竞价、非交易日直接说明为什么没有,不拿上一交易日的池子冒充今天
   (东财对还没数据的日子会回上一交易日的池子,取数层已按 qdate 拦掉)。

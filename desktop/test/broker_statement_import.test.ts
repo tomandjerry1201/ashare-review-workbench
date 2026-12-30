@@ -642,7 +642,7 @@ test("交易日志空态/入口:有「从交割单导入」链接指向 /my-stoc
     assert.match(t, /从交割单导入/);
     assert.match(html, /href="\/my-stocks\?tab=hold&amp;import=1"/);
     // 原有「从旧版导入」提示仍在
-    assert.match(t, /用过旧版 Vibe AStock/);
+    assert.match(t, /用过旧版 Ashare Review Workbench/);
   });
 });
 

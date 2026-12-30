@@ -1,6 +1,6 @@
 /**
  * 交易日志的「一笔交易」= 同一代码**从空仓买进到卖光的一轮**,由「我的股票」的交易流水推出来,不另存成交。
- * 结算口径移植自 Vibe AStock v2.0.0 `duanxian/journal.py::_settle`,同一批成交两边算出的数要逐项一致。
+ * 结算口径移植自 Ashare Review Workbench v2.0.0 `duanxian/journal.py::_settle`,同一批成交两边算出的数要逐项一致。
  *
  * 🔴 一份账:成交只在 `trade` 里。持有数量、哪几笔不参与计算,和持仓页(`holdings.ts` replayTrades)是同一个判断 ——
  *    先用 replayTrades 找出它跳过的流水(卖超、缺价格、B 股……),这里同样跳过并列出来,不另做一套规则。

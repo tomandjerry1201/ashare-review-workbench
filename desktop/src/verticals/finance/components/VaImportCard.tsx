@@ -91,7 +91,7 @@ export function VaImportResultView({ r, hide = false }: { r: VaImportResult; hid
 }
 
 /**
- * 设置页「从旧版导入」:用过 Python 版 Vibe AStock 的,把它存在本机的交易日志、模式卡、AI 复盘、明日验证、
+ * 设置页「从旧版导入」:用过 Python 版 Ashare Review Workbench 的,把它存在本机的交易日志、模式卡、AI 复盘、明日验证、
  * 盘中快照、个股深挖搬进来。先预览不写;确认后先备份再写;旧版的文件只读不改。
  * 个人交易数据只在本机接口里走,这张卡片不登记 AI 页面上下文。
  */

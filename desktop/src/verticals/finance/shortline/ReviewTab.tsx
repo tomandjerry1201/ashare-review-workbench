@@ -1,6 +1,6 @@
 /**
  * 情绪复盘 · AI 复盘:情绪 / 资金 / 题材 / 龙虎榜 / 龙头 五段,最后汇总并给明日验证提建议。
- * 移植自 Vibe AStock v2.0.0 的五分项复盘。每段只看自己那几块数据、用一个新对话写;写完由程序核对:
+ * 移植自 Ashare Review Workbench v2.0.0 的五分项复盘。每段只看自己那几块数据、用一个新对话写;写完由程序核对:
  *   - 数字分三档(对得上资料包 / 写了算式且重算通过 / 没有交代出处),算式算错的单独标红 —— 和多空辩论同一套;
  *   - 「查看依据」:正文里引到的每条证据原样列出;引了资料包里没有的编号,也标出来。
  * 后台一段段写,切走页面不会打断;写完自动存一版,不覆盖旧版。
@@ -210,7 +210,7 @@ type Shown = Pick<SavedReview, "date" | "settled" | "ai" | "gaps" | "conditions"
 
 const SOURCE = "AI 按这一天的情绪、资金、题材、龙虎榜、梯队数据写(和其余分页同源);数字和证据编号由程序核对";
 /** 旧版导入的那几版:新版没有重算,不能说「由程序核对」 */
-const IMPORTED_SOURCE = "旧版 Vibe AStock 当时写的复盘,原文照搬;证据编号对照的是旧版当时的资料包,数字没有重算";
+const IMPORTED_SOURCE = "旧版 Ashare Review Workbench 当时写的复盘,原文照搬;证据编号对照的是旧版当时的资料包,数字没有重算";
 
 export function ReviewBody({ v, r }: { v: Shown; r: ReviewResult }) {
   const summary = v.stages.find((s) => s.id === "summary");

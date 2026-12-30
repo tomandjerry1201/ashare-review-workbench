@@ -102,7 +102,7 @@ OpenCode Go 是 OpenCode Console 的订阅（Go / Go Plus / Go Teams），官方
 4. 命令行 / 后台默认：`export OPENCODE_API_KEY=...` 后加 `--provider opencode-go`，或把 `provider.profile` 写成 `opencode-go`。
 
 OpenCode Go 要求每个推理请求带稳定的 `x-opencode-session` 请求头，且 User-Agent 要标识具体客户端。产品已在传输层自动补齐：
-同一段对话（页面对话、一次研究阶段尝试、一次资料转写等）共用同一个会话 ID，产品 User-Agent 为 `VibeAStock/<版本>`。
+同一段对话（页面对话、一次研究阶段尝试、一次资料转写等）共用同一个会话 ID，产品 User-Agent 为 `AshareReviewWorkbench/<版本>`。
 产品还没用真实 key 跑过这家模板的兼容矩阵，所以界面标「有模板·未实测」；结构化输出暂按提示词处理。
 
 ### 命令行与后台默认
@@ -199,9 +199,9 @@ HMAC 签名 Cookie(默认 30 天,局域网明文 HTTP 不带 Secure),访问 `/lo
 nginx 用现有 HTTPS 证书转发 `/a/`(保留 `/a/` 前缀,传 `Host`、`X-Forwarded-Proto` 与 WebSocket 升级头)。
 此时页面、接口、登录页都在 `https://<host>/a/` 下,`/a` 跳转到 `/a/`,登录 Cookie 的 Path 为 `/a` 且带 Secure;
 不要再单独对外放行 5940 端口。另设 `VRA_PUSH_LINK_BASE=https://<host>/a`(与页面地址一致),提醒推送里的「打开」链接才会指向对外地址。
-需要开机自启时可用 [`deploy/vibe-astock.service`](../../deploy/vibe-astock.service) 作为 systemd 单元:
-复制到 `/etc/systemd/system/vibe-astock.service`(按实际路径 / 地址修改)、`systemctl daemon-reload`、`systemctl enable --now vibe-astock.service`;
-停止/重启用 `systemctl stop|restart vibe-astock.service`,日志用 `journalctl -u vibe-astock.service -f`。
+需要开机自启时可用 [`deploy/ashare-review-workbench.service`](../../deploy/ashare-review-workbench.service) 作为 systemd 单元:
+复制到 `/etc/systemd/system/ashare-review-workbench.service`(按实际路径 / 地址修改)、`systemctl daemon-reload`、`systemctl enable --now ashare-review-workbench.service`;
+停止/重启用 `systemctl stop|restart ashare-review-workbench.service`,日志用 `journalctl -u ashare-review-workbench.service -f`。
 
 ### 联网搜索与 Exa Key
 

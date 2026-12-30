@@ -82,7 +82,7 @@ test("单用户登录门:未登录页面跳 /login、接口 401、静态资源 4
     assert.match(page.body, /name="password"/);
     assert.match(page.body, /name="next" value="\/settings"/);
     assert.match(page.body, /<h1>登录<\/h1>/);
-    assert.doesNotMatch(page.body, /Vibe AStock|工作台|接入 AI|股票|A股/i, "登录页不能出现站点类型或产品信息");
+    assert.doesNotMatch(page.body, /Ashare Review Workbench|工作台|接入 AI|股票|A股/i, "登录页不能出现站点类型或产品信息");
     assert.equal((page.body.match(/<title>/g) ?? []).length, 1);
     assert.match(page.body, /<title>登录<\/title>/);
     assert.match(String(page.headers["content-security-policy"]), /default-src 'none'/);
@@ -97,7 +97,7 @@ test("单用户登录门:未登录页面跳 /login、接口 401、静态资源 4
     assert.equal(ok.status, 303);
     assert.equal(ok.headers.location, "/settings");
     const setCookie = String(ok.headers["set-cookie"]);
-    assert.match(setCookie, /^vibe_astock_login=v1\.\d+\.[A-Za-z0-9_-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/);
+    assert.match(setCookie, /^ashare_review_workbench_login=v1\.\d+\.[A-Za-z0-9_-]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/);
     assert.doesNotMatch(setCookie, /Secure/, "局域网明文 HTTP 的 Cookie 不能带 Secure,否则浏览器不会回传");
 
     const cookie = cookieFrom(ok);
@@ -111,7 +111,7 @@ test("单用户登录门:未登录页面跳 /login、接口 401、静态资源 4
     const logout = await request(srv.port, { method: "POST", path: "/logout", headers: { Cookie: cookie } });
     assert.equal(logout.status, 303);
     assert.equal(logout.headers.location, "/login");
-    assert.match(String(logout.headers["set-cookie"]), /^vibe_astock_login=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0/);
+    assert.match(String(logout.headers["set-cookie"]), /^ashare_review_workbench_login=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0/);
   } finally {
     await srv.close();
     fs.rmSync(dataRoot, { recursive: true, force: true });
@@ -125,7 +125,7 @@ test("单用户登录门:没设置密码时拒绝放行;登录跳转地址只认
     const page = await request(srv.port, { path: "/", headers: { Accept: "text/html" } });
     assert.equal(page.status, 503);
     assert.match(page.body, /登录服务尚未配置/);
-    assert.doesNotMatch(page.body, /scripts\/set-password|Vibe AStock|工作台/);
+    assert.doesNotMatch(page.body, /scripts\/set-password|Ashare Review Workbench|工作台/);
     const api = await request(srv.port, { path: "/api/health" });
     assert.equal(api.status, 503);
     assert.equal(JSON.parse(api.body).error, "login_not_configured");
@@ -192,7 +192,7 @@ test("单用户登录门:子路径部署(/a/)时登录页、Cookie 路径与接�
     assert.equal(ok.status, 303);
     assert.equal(ok.headers.location, "/a/settings");
     const cookie = String(ok.headers["set-cookie"]);
-    assert.match(cookie, /^vibe_astock_login=v1\.\d+\.[A-Za-z0-9_-]+; Path=\/a; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure$/);
+    assert.match(cookie, /^ashare_review_workbench_login=v1\.\d+\.[A-Za-z0-9_-]+; Path=\/a; HttpOnly; SameSite=Lax; Max-Age=2592000; Secure$/);
     // iOS Safari / Brave 的默认端口写法:Host 带 :443 而 Origin 不带;或 Fetch Metadata 已表明同源
     const ios = await request(srv.port, {
       method: "POST", path: "/a/login",

@@ -1,4 +1,4 @@
-# Vibe AStock — 给 Agent 的部署与开发指南
+# Ashare Review Workbench — 给 Agent 的部署与开发指南
 
 你是来帮使用者部署、使用或改造本仓库的 Agent(Claude Code、Codex、WorkBuddy / CodeBuddy、Muse 一类个人云端 Agent……)。动手前先读完这一页。
 
@@ -30,8 +30,8 @@ v1.x 是另一套 Python 程序,v2.0.0 起换成现在的代码;老用户在「�
 环境:Node.js ≥ 22.18、Python ≥ 3.11(推荐 3.12)、git。
 
 ```bash
-git clone https://github.com/simonlin1212/vibe-astock.git
-cd vibe-astock
+git clone https://github.com/tomandjerry1201/ashare-review-workbench.git
+cd ashare-review-workbench
 scripts/setup     # Windows:scripts\setup-windows.cmd
 scripts/start     # Windows:scripts\start.cmd
 ```
@@ -41,14 +41,14 @@ scripts/start     # Windows:scripts\start.cmd
   默认端口(页面 5940、API 8770)被占用或被系统保留时自动换空闲端口并在终端说明,以终端打印的地址为准;
   换了页面端口时,浏览器里存的模型 API 设置和对话记录按地址分开,要在新地址重新设置(终端会提醒;默认端口空出来后重启就回到原来的);
   要固定端口用 `--port` / `--api-port`(Windows `-Port` / `-ApiPort`)或环境变量 `VRA_UI_PORT` / `VRA_API_PORT`,指定的端口不能用时直接报错。
-  启动时提示「已经有一个 Vibe AStock 在运行」:让使用者直接打开那个地址,不要终止别的进程去抢端口。
+  启动时提示「已经有一个 Ashare Review Workbench 在运行」:让使用者直接打开那个地址,不要终止别的进程去抢端口。
 - 页面打开后到左侧栏最下方的「接入 AI」选大脑并做一次真实对话测试,测试通过才会保存。
   本机 CLI 要先由使用者本人登录(`claude` / `codex login` / `codebuddy`);登录发生在使用者自己的终端和浏览器里,你不代填、不转存任何账号信息。
 - Windows 上 WorkBuddy 装在别的盘也会从「已安装的程序」登记或正在运行的 WorkBuddy 里自动找到;
   仍显示「未安装」时:先打开 WorkBuddy 再点「重新检测」,或在「接入 AI」的 WorkBuddy 卡片里填它的安装文件夹,
   或在启动前设环境变量 `CODEBUDDY_BIN` / `CLAUDE_BIN` / `CODEX_BIN`(设了就只认它)。
 - 所有私有数据(配置、运行产物、对话、台账、上传资料)都在 `.local/`,已被 git 忽略。不要把它提交、打包或发给任何第三方。
-- 使用者不想装 Node / Python / git 时,让他到 Releases 下载免安装包(Windows x64 / Apple 芯片 / Intel Mac),解压后双击 `Start-VibeAStock`;
+- 使用者不想装 Node / Python / git 时,让他到 Releases 下载免安装包(Windows x64 / Apple 芯片 / Intel Mac),解压后双击 `Start-AshareReviewWorkbench`;
   数据在包文件夹的 `.local/`,升级 = 新版本解压到新文件夹再把 `.local/` 整个复制过去。包由 `.github/workflows/portable.yml` 构建
   (本机构建:`node scripts/portable/build.mts`;冒烟:`node scripts/portable/smoke.mts <解压出来的目录>`),
   包里 Node / Python 的版本、下载地址和 SHA256 只写在 `scripts/portable/runtimes.json`,升级运行时只改这一个文件。
@@ -59,8 +59,8 @@ scripts/start     # Windows:scripts\start.cmd
 最简单的做法:在你自己的云端电脑上装好,用**远程模式**启动,把打印出来的链接发给使用者。不需要连回使用者的电脑,也不需要 SSH。
 
 ```bash
-git clone https://github.com/simonlin1212/vibe-astock.git
-cd vibe-astock
+git clone https://github.com/tomandjerry1201/ashare-review-workbench.git
+cd ashare-review-workbench
 scripts/setup
 scripts/start --remote --no-open --public-url https://<平台给页面端口(默认 5940)分配的公网地址>
 ```
@@ -189,7 +189,7 @@ Python 用安装时建的虚拟环境；mypy 的安装与约定见 [`docs/upstre
 
 ### 6.6 对外内容
 
-- 品牌写法:公司 `Phoenix Tree AI`(有空格),产品 `Vibe AStock`、`Vibe Research`、`a-stock-data`。
+- 品牌写法:公司 `Phoenix Tree AI`(有空格),产品 `Ashare Review Workbench`、`Vibe Research`、`a-stock-data`。
 - README 不放求职内容;A 股项目的公开材料不提知识星球等付费社群。
 - Star 数属于实时数据:写 README、封面或社交资料前必须重新查询 GitHub;可以展示稳定的整数档(如 `2,200+ Stars`),
   不得把旧快照写成当前精确值。

@@ -123,7 +123,7 @@ test("没写过 / 正在写 / 刚才那次没存下来;旧版是没收盘时写�
     const impText = textOf(r.html(ReviewBody, { v: { ...imp, stages: imp.sections, when: "x" }, r: base }));
     assert.match(impText, /旧版导入\(deepseek\) 写/);
     assert.match(impText, /⚠️ 从旧版导入:原文照搬,数字和证据编号没有按新版规则重新核对/);
-    assert.match(impText, /来源:旧版 Vibe AStock 当时写的复盘,原文照搬;证据编号对照的是旧版当时的资料包,数字没有重算/);
+    assert.match(impText, /来源:旧版 Ashare Review Workbench 当时写的复盘,原文照搬;证据编号对照的是旧版当时的资料包,数字没有重算/);
     assert.doesNotMatch(impText, /由程序核对/);
     // 条件已经直接导进「明日验证」:只剩说明、没有可点的建议,标题不再说「AI 建议」
     assert.match(impText, /明日验证 旧版这一晚的明日验证条件已经导进「明日验证」/);

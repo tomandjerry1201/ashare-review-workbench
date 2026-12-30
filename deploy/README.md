@@ -1,6 +1,6 @@
-# Vibe AStock 生产部署与运维
+# Ashare Review Workbench 生产部署与运维
 
-本目录放生产环境的 systemd / nginx 模板和运维说明：局域网单用户登录、HTTPS `/a/` 子路径反向代理、`--prod-static` 静态托管、历史 DuckDB 维护窗口、健康检查与清理。模板按本机实际路径（`/mnt/storage/projects/astock`、`/mnt/storage/data/astock/astock.db`）编写，换机器时按实际位置修改。
+本目录放生产环境的 systemd / nginx 模板和运维说明：局域网单用户登录、HTTPS `/a/` 子路径反向代理、`--prod-static` 静态托管、历史 DuckDB 维护窗口、健康检查与清理。模板按本机实际路径（`/mnt/storage/projects/ashare-review-workbench`、`/mnt/storage/data/astock/astock.db`）编写，换机器时按实际位置修改。
 
 > 不要把 `.local/`、密钥、访问口令、API token、`auth.json`、`tdx-api-key.json`、`.env` 或任何个人台账提交到仓库、贴进文档或发到外部。`.local/` 已 gitignore；文档里只写路径和变量名，不写真实值。
 >
@@ -8,7 +8,7 @@
 
 ## 0. 当前部署状态（2026-12-29 已完成切换并验证）
 
-- 旧 unit / nginx 已备份到 `/root/vibe-astock-deploy-backup-20261229-041452/`。
+- 旧 unit / nginx 已备份到 `/root/ashare-review-workbench-deploy-backup-20261229-041452/`。
 - `.local/state` 已创建并归运行用户所有（`admin:admin`，0700）。
 - systemd 已切为 `scripts/start --no-open --prod-static` 并重启成功（active）；运行进程为 `static-server.ts` + `api.ts`，无 vite dev；5940 / 8770 监听；`ASTOCK_HISTORY_DB`、`VRA_STATE_DIR`、`VRA_FETCH_*`、`VRA_EM_LOCK_TIMEOUT_SEC`、`VRA_HTTP_CROSS_PROCESS_THROTTLE` 等环境变量生效。
 - `/health` 返回 200 `ok:true`；`/health/ready` 返回 200 `ready`（`history_duckdb` 为 `uninitialized`，不是 skip，首次历史查询时初始化）；`/metrics` 返回 200 且已脱敏；历史库 `astock.db` 的 mtime/size 未变。
@@ -22,7 +22,7 @@
 ## 1. 前置准备
 
 ```bash
-cd /mnt/storage/projects/astock
+cd /mnt/storage/projects/ashare-review-workbench
 scripts/setup
 scripts/set-password --username admin
 ```
@@ -49,14 +49,14 @@ cd ..
 
 ## 2. systemd 服务
 
-按实际 `User` / `Group` / `WorkingDirectory` / 路径修改 [`vibe-astock.service`](vibe-astock.service) 后安装：
+按实际 `User` / `Group` / `WorkingDirectory` / 路径修改 [`ashare-review-workbench.service`](ashare-review-workbench.service) 后安装：
 
 ```bash
-sudo cp deploy/vibe-astock.service /etc/systemd/system/vibe-astock.service
+sudo cp deploy/ashare-review-workbench.service /etc/systemd/system/ashare-review-workbench.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now vibe-astock.service
-systemctl status vibe-astock.service
-journalctl -u vibe-astock.service -f
+sudo systemctl enable --now ashare-review-workbench.service
+systemctl status ashare-review-workbench.service
+journalctl -u ashare-review-workbench.service -f
 ```
 
 模板里的关键配置：
@@ -68,7 +68,7 @@ journalctl -u vibe-astock.service -f
 | `VRA_BASE_PATH` | `/a/`，挂在 `/a/` 子路径（构建页面时必须用同一个值） |
 | `VRA_PUSH_LINK_BASE` | `https://<对外域名或 IP>/a`，通知里「打开」链接的地址 |
 | `ASTOCK_HISTORY_DB` | `/mnt/storage/data/astock/astock.db`；只读历史 DuckDB。未设置时回退旧 `.local/history` 派生库；设置后库不可用或必要表缺失按错误/缺口说明，不静默回退 |
-| `VRA_STATE_DIR` | `/mnt/storage/projects/astock/.local/state`；东财跨进程锁、HTTP 跨进程限流状态的持久目录，手动脚本也要使用同一个值 |
+| `VRA_STATE_DIR` | `/mnt/storage/projects/ashare-review-workbench/.local/state`；东财跨进程锁、HTTP 跨进程限流状态的持久目录，手动脚本也要使用同一个值 |
 | `VRA_FETCH_CONCURRENCY` | `4`，取数子进程全局并发上限 |
 | `VRA_FETCH_QUEUE_TIMEOUT_MS` | `30000`，取数排队超时 |
 | `VRA_FETCH_MAX_BUFFER_MB` | `12`，单个取数子进程 stdout+stderr 上限 |
@@ -153,8 +153,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/metrics | head 
 1. **停服务并确认退出**：
 
 ```bash
-sudo systemctl stop vibe-astock.service
-systemctl is-active vibe-astock.service   # 应为 inactive
+sudo systemctl stop ashare-review-workbench.service
+systemctl is-active ashare-review-workbench.service   # 应为 inactive
 ```
 
 2. **备份**（停服务后执行；库路径按实际调整）：
@@ -186,7 +186,7 @@ cp -a /mnt/storage/data/astock/astock.db /mnt/storage/data/astock/astock.db.bak-
 5. **重启并检查**：
 
 ```bash
-sudo systemctl start vibe-astock.service
+sudo systemctl start ashare-review-workbench.service
 TOKEN="${VRA_API_TOKEN:-$(cat .local/api.token)}"
 curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/health
 curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/health/ready
@@ -194,8 +194,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/health/ready
 
 ## 6. 升级、回滚与备份
 
-- **升级**：拉取/合并代码后先看依赖是否变化（必要时重跑 `scripts/setup`），再以 `admin` 身份（或重建后 chown 给运行用户）在 `desktop` 里用与挂载路径一致的 `VRA_BASE_PATH=/a/ npm run build` 重新构建，最后 `sudo systemctl restart vibe-astock.service` 并检查 `/health`、`/health/ready`（`history_duckdb` 首次查询会从 `uninitialized` 变为就绪）。
-- **回滚**：先 `sudo systemctl stop vibe-astock.service`，切回上一版代码/提交并按 `VRA_BASE_PATH=/a/ npm run build` 重建页面，再启动检查；不要在运行中回滚页面或替换 `astock.db`。若维护窗口已经写入历史库并需要回退，停服务后从维护前的 `.bak-<日期>` 恢复，再校验并启动。
+- **升级**：拉取/合并代码后先看依赖是否变化（必要时重跑 `scripts/setup`），再以 `admin` 身份（或重建后 chown 给运行用户）在 `desktop` 里用与挂载路径一致的 `VRA_BASE_PATH=/a/ npm run build` 重新构建，最后 `sudo systemctl restart ashare-review-workbench.service` 并检查 `/health`、`/health/ready`（`history_duckdb` 首次查询会从 `uninitialized` 变为就绪）。
+- **回滚**：先 `sudo systemctl stop ashare-review-workbench.service`，切回上一版代码/提交并按 `VRA_BASE_PATH=/a/ npm run build` 重建页面，再启动检查；不要在运行中回滚页面或替换 `astock.db`。若维护窗口已经写入历史库并需要回退，停服务后从维护前的 `.bak-<日期>` 恢复，再校验并启动。
 - **应用台账备份**：台账迁移、CSV/表格导入、交割单导入和旧版导入前的备份都写入 `.local/data.sqlite3` 的 `ledger_backups` 表（备份标识形如 `ledger/持仓导入备份-YYYY-MM-DD`），不再创建 `ledger/.../` 目录；界面会显示备份标识，恢复时按标识从数据库导出。整份备份 `.local/data.sqlite3` 即可保留这些备份。
 - `.local/` 是个人私有数据：不要删除、不要提交、不要放进公开备份或分享包；其中包含交易、持仓、对话、运行产物、访问口令和 API token。
 

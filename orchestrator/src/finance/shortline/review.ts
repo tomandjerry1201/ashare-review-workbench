@@ -1,6 +1,6 @@
 /**
  * AI 复盘(五段式):情绪 / 资金 / 题材 / 龙虎榜 / 龙头 各写一段,最后汇总并给明日验证提建议。
- * 移植自 Vibe AStock v2.0.0 的 review_agent/daily.py + grounding.py(分段、各段看哪些材料、读法边界)。
+ * 移植自 Ashare Review Workbench v2.0.0 的 review_agent/daily.py + grounding.py(分段、各段看哪些材料、读法边界)。
  *
  * 做法照搬多空辩论(../../debate.ts):
  * - 资料包在开始时取一次,各段共用;每段只看自己那几个端点的证据,用全新会话写,看不到别的段;汇总段只看五段正文。

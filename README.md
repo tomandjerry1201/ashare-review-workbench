@@ -1,6 +1,6 @@
 <p align="center"><b>简体中文</b> | <a href="README_en.md">English</a></p>
 
-<h1 align="center">Vibe AStock</h1>
+<h1 align="center">Ashare Review Workbench</h1>
 
 <p align="center">
   <b>A 股短线复盘与跟踪工作台</b><br>
@@ -29,7 +29,7 @@
   <a href="CHANGELOG.md">更新日志</a>
 </p>
 
-Vibe AStock 是一个 A 股短线复盘与跟踪工作台。盘中在「盯盘」看持仓、自选和昨日梯队的异动；收盘后在「情绪复盘」看情绪读数，让 AI 分情绪、资金、题材、龙虎榜、龙头五段写复盘，写下明天要验证的条件，下一个交易日收盘自动对账；自己的每笔交易记进「交易日志」，按入场那天的情绪和板位回头自查。行情和统计由程序算，AI 只负责解读，每个数字都由程序核对出处；数据和记录都存在自己的电脑上。
+Ashare Review Workbench 是一个 A 股短线复盘与跟踪工作台。盘中在「盯盘」看持仓、自选和昨日梯队的异动；收盘后在「情绪复盘」看情绪读数，让 AI 分情绪、资金、题材、龙虎榜、龙头五段写复盘，写下明天要验证的条件，下一个交易日收盘自动对账；自己的每笔交易记进「交易日志」，按入场那天的情绪和板位回头自查。行情和统计由程序算，AI 只负责解读，每个数字都由程序核对出处；数据和记录都存在自己的电脑上。
 
 v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用同一套底座：接入 AI、个股深挖（A 股、港股、美股）、回测、产业资讯、产业研究、研报库、远程访问和免安装包都和它一样。用过旧版（v1.x，Python 版）的可以把数据导进来，见[从旧版升级](#从旧版v1x升级)。
 
@@ -44,10 +44,10 @@ v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用
 
 ## 本仓库说明（fork）
 
-本仓库是 [Vibe AStock](https://github.com/simonlin1212/vibe-astock) 的自维护 fork（上游 v2.0.0+ 底座来自 [Vibe Research](https://github.com/simonlin1212/Vibe-Research)），研究方法、数据脚本和计算口径继续跟随上游；本 fork 的主要差异：
+本仓库是基于 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 底座维护的 A 股复盘工作台 fork（v2.0.0+ 底座来自 Vibe Research），研究方法、数据脚本和计算口径继续跟随上游；本 fork 的主要差异：
 
 - **AI 接入与联网搜索**：新增 OpenCode Go 订阅（OpenCode Console 个人 API key + OpenAI 兼容地址，自动带 `x-opencode-session` 与产品 User-Agent）；「接入 AI」页可填 Exa API key（或 `VRA_EXA_API_KEY`），没填时沿用免费公开通道。
-- **访问控制与部署**：局域网模式增加单用户登录（scrypt 密码哈希 + HttpOnly 签名 Cookie，登录页不显示产品名或站点类型提示），未配置密码拒绝启动；支持 `/a/` 子路径挂载与 HTTPS 反向代理；生产部署用 `scripts/start --prod-static` 托管 `desktop/dist`，模板见 [`deploy/vibe-astock.service`](deploy/vibe-astock.service)、[`deploy/nginx.conf`](deploy/nginx.conf) 和 [`deploy/README.md`](deploy/README.md)。本机生产切换已于 2026-12-29 完成并冒烟验证。
+- **访问控制与部署**：局域网模式增加单用户登录（scrypt 密码哈希 + HttpOnly 签名 Cookie，登录页不显示产品名或站点类型提示），未配置密码拒绝启动；支持 `/a/` 子路径挂载与 HTTPS 反向代理；生产部署用 `scripts/start --prod-static` 托管 `desktop/dist`，模板见 [`deploy/ashare-review-workbench.service`](deploy/ashare-review-workbench.service)、[`deploy/nginx.conf`](deploy/nginx.conf) 和 [`deploy/README.md`](deploy/README.md)。本机生产切换已于 2026-12-29 完成并冒烟验证。
 - **历史行情库**：可设置 `ASTOCK_HISTORY_DB` 只读接入统一 DuckDB 历史库（`/mnt/storage/data/astock/astock.db`）；未设置时回退旧 `.local/history` 派生库，设置后库不可用或必要表缺失按错误/缺口说明；运行时异步查询、维护写窗口与缺表处理见 [`docs/fork/统一历史数据源DuckDB方案_2026-12-28.md`](docs/fork/统一历史数据源DuckDB方案_2026-12-28.md)。
 - **交割单与推送**：持仓页提供世纪证券交割单导入（本机解析、`source_ref` 幂等去重、写入前备份到本机数据库 `ledger_backups` 表）；「提醒」页增加 Bark 推送（官方 `api.day.app`），key 只留本机并打码显示。
 - **安全与运维**：统一安全响应头/CSP（HSTS 仅 HTTPS）、`/health`、`/health/ready`、`/metrics`、结构化访问日志与 `X-Request-Id`；`scripts/maintenance/cleanup_local.py` 白名单清理 `.local` 可再生缓存，`scripts/security-audit` 做依赖漏洞审计。完整命令与环境变量见 [`deploy/README.md`](deploy/README.md)。
@@ -382,7 +382,7 @@ A 股最多查 30 只，持有的优先。某个来源没取到会列在「没�
 <details>
 <summary>接入细节、工具权限与局域网访问</summary>
 
-- 研究的每个阶段是一次独立会话，只能调用 Vibe AStock 的 5 个受控工具（列文件、读文件、确定性计算、写阶段产物、写报告），订阅 CLI 的内建工具全部关闭；收工检查由产品执行，四种 AI 来源都一样。
+- 研究的每个阶段是一次独立会话，只能调用 Ashare Review Workbench 的 5 个受控工具（列文件、读文件、确定性计算、写阶段产物、写报告），订阅 CLI 的内建工具全部关闭；收工检查由产品执行，四种 AI 来源都一样。
 - 页面上的对话、研究、辩论和回测都允许 AI 联网和调用产品工具。通过接口调用时仍可传 `executionMode: "direct"` 要一轮不调用工具的回答；这时个股研究、多空辩论和 Agent 回测会直接报错，不会悄悄降级。
 - 订阅只认对应的订阅登录（Codex 只认 ChatGPT 登录，Claude 只认 claude.ai 订阅登录）。终端里的 API key 环境变量不会带进 CLI，避免计费方被悄悄换掉。研究只开放产品受控工具；用户配置与自动记忆保持关闭。
 - 例外：Codex 会读你自己的全局 `$CODEX_HOME/AGENTS.md`（没有参数能关）。产品指令优先级更高，但里面的称呼、语气等设定仍可能生效；产品不加载你的 `config.toml`。
@@ -423,8 +423,8 @@ HTTP 不加密，API key、研究资料和交易记录可能明文传输；不�
 Windows（PowerShell / CMD）：
 
 ```bat
-git clone https://github.com/simonlin1212/vibe-astock.git vibe-astock
-cd vibe-astock
+git clone https://github.com/tomandjerry1201/ashare-review-workbench.git ashare-review-workbench
+cd ashare-review-workbench
 scripts\setup-windows.cmd
 scripts\start.cmd
 ```
@@ -432,8 +432,8 @@ scripts\start.cmd
 macOS / Linux：
 
 ```bash
-git clone https://github.com/simonlin1212/vibe-astock.git vibe-astock
-cd vibe-astock
+git clone https://github.com/tomandjerry1201/ashare-review-workbench.git ashare-review-workbench
+cd ashare-review-workbench
 scripts/setup
 scripts/start
 ```
@@ -441,7 +441,7 @@ scripts/start
 - setup（`scripts/setup` 或 `scripts\setup-windows.cmd`）会创建 `.venv`、安装 Node / Python 依赖、初始化私有数据目录并运行体检。
 - start（`scripts/start` 或 `scripts\start.cmd`）会检查安装状态和端口，同时启动本机 API 与页面，两边都可用后打开 [http://127.0.0.1:5940](http://127.0.0.1:5940)；不需要开两个终端，按 Ctrl+C 同时关闭。
 - 端口和 Vibe Research（5930）错开，两个可以同时开，接入 AI 的设置、对话记录和登录状态也不会两边混用。环境变量沿用 Vibe Research 的 `VRA_` 前缀：在系统里全局设过 `VRA_DATA_ROOT` 的话两个产品会用同一个数据目录，只在单条命令前设置就不会。
-- 端口：页面默认 5940、本机 API 默认 8770。默认端口被别的程序占用、或被系统保留（Windows 上 Hyper-V / WSL 常整段预留端口）时，会自动换一个空闲端口并在终端说明，浏览器打开的就是实际地址；已经开着一个 Vibe AStock 时，会提示直接打开它。
+- 端口：页面默认 5940、本机 API 默认 8770。默认端口被别的程序占用、或被系统保留（Windows 上 Hyper-V / WSL 常整段预留端口）时，会自动换一个空闲端口并在终端说明，浏览器打开的就是实际地址；已经开着一个 Ashare Review Workbench 时，会提示直接打开它。
   - 换了端口后，「接入 AI」里的模型 API 设置和对话记录要在新地址重新设置：它们存在浏览器里，按地址分开。同样的占用情况每次换到同一个端口；默认端口空出来后重启，就回到原来的地址和设置。
   - 想固定端口：`scripts/start --port 6940 --api-port 9770`（Windows：`scripts\start.cmd -Port 6940 -ApiPort 9770`），或设环境变量 `VRA_UI_PORT` / `VRA_API_PORT`。自己指定的端口不能用时直接报错，不会擅自换。
 - macOS / Linux 不想自动打开浏览器时，运行 `scripts/start --no-open`。
@@ -452,15 +452,15 @@ scripts/start
 
 ### 免安装版（Windows / macOS）
 
-不想装 Node、Python 和 Git，可以到 [Releases](https://github.com/simonlin1212/vibe-astock/releases) 下载对应电脑的压缩包，包里带好了 Node 和 Python：
+不想装 Node、Python 和 Git，可以到 [Releases](https://github.com/tomandjerry1201/ashare-review-workbench/releases) 下载对应电脑的压缩包，包里带好了 Node 和 Python：
 
 | 电脑 | 系统要求 | 压缩包 |
 |---|---|---|
-| Windows（x64） | 64 位 Windows 10 及以上 | `VibeAStock-<版本>-win-x64.zip` |
-| Apple 芯片 Mac | macOS 14 及以上 | `VibeAStock-<版本>-mac-arm64.zip` |
-| Intel Mac | macOS 14 及以上 | `VibeAStock-<版本>-mac-x64.zip` |
+| Windows（x64） | 64 位 Windows 10 及以上 | `AshareReviewWorkbench-<版本>-win-x64.zip` |
+| Apple 芯片 Mac | macOS 14 及以上 | `AshareReviewWorkbench-<版本>-mac-arm64.zip` |
+| Intel Mac | macOS 14 及以上 | `AshareReviewWorkbench-<版本>-mac-x64.zip` |
 
-1. 解压到任意文件夹，双击里面的 `Start-VibeAStock.cmd`（Windows）或 `Start-VibeAStock.command`（macOS）。会开一个命令行 / 终端窗口，浏览器自动打开 [http://127.0.0.1:5940](http://127.0.0.1:5940)（5940 被占用时自动换一个端口，以窗口里显示的地址为准）；关掉那个窗口就退出。
+1. 解压到任意文件夹，双击里面的 `Start-AshareReviewWorkbench.cmd`（Windows）或 `Start-AshareReviewWorkbench.command`（macOS）。会开一个命令行 / 终端窗口，浏览器自动打开 [http://127.0.0.1:5940](http://127.0.0.1:5940)（5940 被占用时自动换一个端口，以窗口里显示的地址为准）；关掉那个窗口就退出。
 2. 包没有代码签名，第一次打开会被系统拦：Windows 弹出「Windows 已保护你的电脑」时点「更多信息」→「仍要运行」；macOS 提示无法验证开发者时，在终端运行 `xattr -dr com.apple.quarantine <解压出来的文件夹>`，再双击启动。
 3. 交易记录、复盘、研究记录和设置都存在这个文件夹的 `.local` 里（macOS 的访达默认不显示以点开头的文件夹，按 Command+Shift+. 就能看到）。升级时把新版本解压到新文件夹，把旧文件夹里的 `.local` 整个复制过去，再从新文件夹启动；确认没问题再删旧文件夹。
 4. 接入 AI 和源码版一样：沿用电脑上已登录的 Claude Code / Codex / WorkBuddy，或在「接入 AI」填模型 API。
@@ -491,12 +491,12 @@ scripts/start --remote --no-open --public-url https://<平台给页面端口（�
 
 1. 安装并初始化：`scripts/setup`；设置单用户登录密码：`scripts/set-password --username admin`（只保存 scrypt 哈希到 `.local/auth.json`，权限 0600）。
 2. 按挂载路径构建页面：`cd desktop && VRA_BASE_PATH=/a/ npm run build`（资源路径必须和对外子路径一致；不要把 `desktop/dist` 直接交给 nginx 当静态根目录，登录门与 `/a/api/*` 的 token 注入在 Node 页面服务里）。
-3. 安装并启动 systemd 服务：按实际路径修改 [`deploy/vibe-astock.service`](deploy/vibe-astock.service) 后复制到 `/etc/systemd/system/vibe-astock.service`，执行 `sudo systemctl daemon-reload && sudo systemctl enable --now vibe-astock.service`。
+3. 安装并启动 systemd 服务：按实际路径修改 [`deploy/ashare-review-workbench.service`](deploy/ashare-review-workbench.service) 后复制到 `/etc/systemd/system/ashare-review-workbench.service`，执行 `sudo systemctl daemon-reload && sudo systemctl enable --now ashare-review-workbench.service`。
 4. nginx 反向代理 `/a/` 到本机 5940：模板见 [`deploy/nginx.conf`](deploy/nginx.conf)。已有站点（如现网 `koma`）不要直接覆盖，按模板注释逐项手工同步 HSTS、`proxy_hide_header Strict-Transport-Security`、脱敏 `log_format` 以及 `X-Forwarded-For` / `X-Real-IP` / `X-Forwarded-Proto`；改完先 `sudo nginx -t` 再 `sudo systemctl reload nginx`。
 
 生产环境的关键环境变量、维护窗口、升级回滚、清理脚本和密钥安全见 [`deploy/README.md`](deploy/README.md)。安全头（CSP、`X-Frame-Options`、`Referrer-Policy` 等）由应用统一设置，HSTS 只在 HTTPS 下发送；nginx 访问日志模板不记录查询串，避免登录/访问口令进入日志。
 
-**本机生产状态（2026-12-29，已完成切换并冒烟验证）**：旧 unit / nginx 已备份到 `/root/vibe-astock-deploy-backup-20261229-041452/`；`.local/state` 已创建（`admin:admin`，0700）；systemd 已切为 `scripts/start --no-open --prod-static`，运行进程为 `static-server.ts` + `api.ts`（无 vite dev），5940 / 8770 监听，`ASTOCK_HISTORY_DB` / `VRA_STATE_DIR` / `VRA_FETCH_*` 等环境变量生效；`/health` 返回 200 `ok:true`，`/health/ready` 返回 200 `ready`（`history_duckdb` 为 `uninitialized`，首次查询时初始化，不是 skip），`/metrics` 返回 200 且脱敏；历史库 mtime/size 未变。nginx 已同步 HSTS / `proxy_hide_header` / XFF / 脱敏日志并 reload；HTTPS `/a/` 302 跳转登录，`/a/login` 返回 200 并带 CSP/HSTS，`/comic/` 正常。剩余人工/风险项：旧 `/var/log/nginx/koma.access.log` 历史日志仍含旧 token query，建议轮转清理；历史数据目录/库文件归运行用户 admin 所有（0700/0600），维护写库由 admin 按维护窗口执行；离线依赖审计尚未执行；后续代码更新需以 admin 重建 `desktop/dist` 或 chown 处理权限。
+**本机生产状态（2026-12-29，已完成切换并冒烟验证）**：旧 unit / nginx 已备份到 `/root/ashare-review-workbench-deploy-backup-20261229-041452/`；`.local/state` 已创建（`admin:admin`，0700）；systemd 已切为 `scripts/start --no-open --prod-static`，运行进程为 `static-server.ts` + `api.ts`（无 vite dev），5940 / 8770 监听，`ASTOCK_HISTORY_DB` / `VRA_STATE_DIR` / `VRA_FETCH_*` 等环境变量生效；`/health` 返回 200 `ok:true`，`/health/ready` 返回 200 `ready`（`history_duckdb` 为 `uninitialized`，首次查询时初始化，不是 skip），`/metrics` 返回 200 且脱敏；历史库 mtime/size 未变。nginx 已同步 HSTS / `proxy_hide_header` / XFF / 脱敏日志并 reload；HTTPS `/a/` 302 跳转登录，`/a/login` 返回 200 并带 CSP/HSTS，`/comic/` 正常。剩余人工/风险项：旧 `/var/log/nginx/koma.access.log` 历史日志仍含旧 token query，建议轮转清理；历史数据目录/库文件归运行用户 admin 所有（0700/0600），维护写库由 admin 按维护窗口执行；离线依赖审计尚未执行；后续代码更新需以 admin 重建 `desktop/dist` 或 chown 处理权限。
 
 本机 API（默认 `127.0.0.1:8770`）提供只读运维端点，均需 Bearer token（`.local/api.token` 或 `VRA_API_TOKEN`）：
 
@@ -513,24 +513,24 @@ scripts/start --remote --no-open --public-url https://<平台给页面端口（�
 - 旧版数据：到「接入 AI」页最下面的「从旧版导入」，先预览、再导入。能导的有交易记录、交易日志设置（费率、规矩、账户规模）、模式卡（带全部版本）、AI 复盘、明日验证条件、盘中快照和个股深挖；导入前把涉及种类的现有记录快照备份到本机数据库的 `ledger_backups` 表（备份标识 `ledger/旧版导入备份-日期`），旧版的文件只读。不导的（方向命中评估、涨停池存档、各种缓存、回测结果、被拒的复盘）在预览里列出数量和原因。旧版设过 `ASTOCK_DATA_HOME` 的，导入时默认去那里找。
 - 导入前先按新版规则预演：会算不了的、已记的标注会被顶掉的、和已记的成交一模一样（可能记重）的，预览里先列出来；不合新版规则的（读不出的文件、符号链接、超过 30MB、卖出超过持有、代码或价格不对、B 股等）跳过并写原因。可以重复导，导过的按来源跳过。
 - AI 要重新接一次：Claude Code、Codex、WorkBuddy 订阅直接用本机已登录的官方 CLI；旧版产品专用的 Codex 登录不再使用。
-- 旧版的启动方式（`scripts/manage.py`、`启动 Vibe AStock.command / .cmd`）和 `VIBE_ALLOW_HOSTS` 不再使用；局域网和远程访问的开法见上文。
+- 旧版的启动方式（`scripts/manage.py`、`启动 Ashare Review Workbench.command / .cmd`）和 `VIBE_ALLOW_HOSTS` 不再使用；局域网和远程访问的开法见上文。
 
-### 在 Claude Code / Codex / Cursor 里调用 Vibe AStock
+### 在 Claude Code / Codex / Cursor 里调用 Ashare Review Workbench
 
-Vibe AStock 提供 MCP 接口。接上以后，在 Claude Code、Codex、Cursor 等支持 MCP 的工具里可以直接用 Vibe AStock 取数（包括短线端点）、发起研究、读报告和证据；研究结果和页面里看到的是同一份。MCP 不读交易日志和持仓。
+Ashare Review Workbench 提供 MCP 接口。接上以后，在 Claude Code、Codex、Cursor 等支持 MCP 的工具里可以直接用 Ashare Review Workbench 取数（包括短线端点）、发起研究、读报告和证据；研究结果和页面里看到的是同一份。MCP 不读交易日志和持仓。
 
 先跑完上面的 setup，然后在仓库目录里运行（Windows PowerShell 把 `"$(pwd)/orchestrator/src/mcp.ts"` 换成 `"$PWD\orchestrator\src\mcp.ts"`）。
 
 Claude Code（想在所有目录都能用，加 `-s user`）：
 
 ```bash
-claude mcp add vibe-astock -- node "$(pwd)/orchestrator/src/mcp.ts"
+claude mcp add ashare-review-workbench -- node "$(pwd)/orchestrator/src/mcp.ts"
 ```
 
 Codex：
 
 ```bash
-codex mcp add vibe-astock -- node "$(pwd)/orchestrator/src/mcp.ts"
+codex mcp add ashare-review-workbench -- node "$(pwd)/orchestrator/src/mcp.ts"
 ```
 
 Cursor：在 `~/.cursor/mcp.json`（只给某个项目用就放项目里的 `.cursor/mcp.json`）加入下面这段，路径换成你的仓库位置。Cursor 提示找不到 node 时，把 `"node"` 换成终端里 `which node` 输出的完整路径。
@@ -538,9 +538,9 @@ Cursor：在 `~/.cursor/mcp.json`（只给某个项目用就放项目里的 `.cu
 ```json
 {
   "mcpServers": {
-    "vibe-astock": {
+    "ashare-review-workbench": {
       "command": "node",
-      "args": ["/你的路径/vibe-astock/orchestrator/src/mcp.ts"]
+      "args": ["/你的路径/ashare-review-workbench/orchestrator/src/mcp.ts"]
     }
   }
 }
@@ -548,13 +548,13 @@ Cursor：在 `~/.cursor/mcp.json`（只给某个项目用就放项目里的 `.cu
 
 接好后可以这样问：
 
-- 「用 vibe-astock 取 2026-10-09 的短线情绪读数和首板名单」
-- 「用 vibe-astock 查 600519 最近的券商研报和机构一致预期」
-- 「用 vibe-astock 给 300308 跑一次研究，跑完把估值部分的数字和出处列给我」
+- 「用 ashare-review-workbench 取 2026-10-09 的短线情绪读数和首板名单」
+- 「用 ashare-review-workbench 查 600519 最近的券商研报和机构一致预期」
+- 「用 ashare-review-workbench 给 300308 跑一次研究，跑完把估值部分的数字和出处列给我」
 
 共 8 个工具：7 个只读（端点列表、取数、研究状态、报告、证据、研究列表、知识档案），1 个发起研究（目前只支持 A 股）。连接时会附上使用说明；出错时会写明能不能重试、下一步怎么做。
 
-- 发起研究用这台电脑的**后台默认 AI 来源**，页面「接入 AI」里的选择不算：在 `.local/config.json` 写 `provider.profile`（如 `cli-claude`），或者添加时带上环境变量，例如 `claude mcp add vibe-astock -e VRA_PROVIDER=cli-claude -- node …`、`codex mcp add vibe-astock --env VRA_PROVIDER=cli-codex -- node …`。研究会消耗所选 AI 的额度。
+- 发起研究用这台电脑的**后台默认 AI 来源**，页面「接入 AI」里的选择不算：在 `.local/config.json` 写 `provider.profile`（如 `cli-claude`），或者添加时带上环境变量，例如 `claude mcp add ashare-review-workbench -e VRA_PROVIDER=cli-claude -- node …`、`codex mcp add ashare-review-workbench --env VRA_PROVIDER=cli-codex -- node …`。研究会消耗所选 AI 的额度。
 - 只取数、读报告和证据不需要 AI。
 
 ## 安全与隐私
@@ -728,7 +728,7 @@ npm run build --prefix desktop
 <details>
 <summary>查看与上一版 v1.1.3 的对比</summary>
 
-对照基线为 [v1.1.3 发布说明](https://github.com/simonlin1212/vibe-astock/releases/tag/v1.1.3)。完整变化见 [CHANGELOG](CHANGELOG.md)。
+对照基线为 v1.1.3 版本说明。完整变化见 [CHANGELOG](CHANGELOG.md)。
 
 <table>
 <thead>
@@ -737,7 +737,7 @@ npm run build --prefix desktop
 <tbody>
 <tr><td nowrap>程序</td><td>Python 后端 + React 网页，内置 OpenAI Codex Harness 当 Agent 底座</td><td>换到 Vibe Research v2.1.0 的底座（Node + React，Python 只做计算和取数），不再内置 Codex Harness</td></tr>
 <tr><td nowrap>页面地址</td><td><code>http://127.0.0.1:8910</code></td><td><code>http://127.0.0.1:5940</code>（本机 API 在 8770），和 Vibe Research 错开</td></tr>
-<tr><td nowrap>数据目录</td><td><code>~/.duanxian-agents</code>、<code>~/.vibe-astock-agent</code> 和浏览器本地存储</td><td>仓库里的 <code>.local/</code>（免安装包在解压出来的文件夹里）；旧数据用「从旧版导入」</td></tr>
+<tr><td nowrap>数据目录</td><td><code>~/.duanxian-agents</code>、<code>~/.ashare-review-workbench-agent</code> 和浏览器本地存储</td><td>仓库里的 <code>.local/</code>（免安装包在解压出来的文件夹里）；旧数据用「从旧版导入」</td></tr>
 <tr><td nowrap>盯盘</td><td>盘面数据、实时动态、昨日梯队、盘中核验</td><td>实时动态（持仓、自选、昨日梯队、大票、成交额、盘中异动）+ 竞价与盘中（竞价强弱、全天六个时点的情绪路径），快照到点自动存</td></tr>
 <tr><td nowrap>复盘</td><td>复盘报告、首板分析、近 5 天热度、历史统计</td><td>情绪复盘 8 个分页（今日情绪、AI 复盘、AI 周报、近 5 天、情绪历史、明日验证、涨停样本、结构变化）+ 每日复盘；AI 复盘分五段写，每个数字由程序核对</td></tr>
 <tr><td nowrap>交易日志</td><td>在「我的股票」下</td><td>单独一个栏目：自动对上入场日的情绪和板位，另有风险与纪律、复查、模式卡；不发给 AI</td></tr>

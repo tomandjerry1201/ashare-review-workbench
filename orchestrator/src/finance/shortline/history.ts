@@ -1,6 +1,6 @@
 /**
  * 情绪历史:复盘那天的六项情绪读数在近 N 个交易日里算什么位置、跟前一天比有什么不同、近几天怎么走。
- * 移植自 Vibe AStock v2.0.0 的 duanxian/stats_context.py(分位定义、阈值、噪声门槛不变)。
+ * 移植自 Ashare Review Workbench v2.0.0 的 duanxian/stats_context.py(分位定义、阈值、噪声门槛不变)。
  *
  * 原料:每个交易日一次 `cn_shortline_daily`(取数层算好的六项,带证据)。
  *   🔴 东财的涨停 / 炸板 / 昨日涨停池只留最近一个月左右 —— 更早的日子靠取数服务的快照:

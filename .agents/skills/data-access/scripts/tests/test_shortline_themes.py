@@ -1,6 +1,6 @@
 """题材事件树与首板名单(cn_shortline_themes / cn_shortline_firstboard)。全程不联网。
 
-行为沿用 Vibe AStock v2.0.0 的测试(test_gap_closure.py 题材树几条、test_core_logic.py 问财按场次取原因那组、首板查询带日期),
+行为沿用 Ashare Review Workbench v2.0.0 的测试(test_gap_closure.py 题材树几条、test_core_logic.py 问财按场次取原因那组、首板查询带日期),
 改成本仓库的行形状;另测本仓库的改动:问财出错改走同花顺、翻页翻满不交半份、题材串不截半个词、首板标出反包。
 """
 from __future__ import annotations

@@ -42,7 +42,7 @@ export function candidatesAiContext(data: CandidateResult | null): string {
       + `${data.universe.as_of ? `,成分文件日期 ${data.universe.as_of}` : ""}(${data.universe.source});行情来自${data.quotes.source}${data.quotes.fetched_at ? `,取于 ${data.quotes.fetched_at}` : ""}。\n`
       + `条件:${data.conditions.map((c) => c.label).join(";")}\n`
       + `全部满足 ${data.counts.met} 只,有缺数据 ${data.counts.missing} 只,有不满足 ${data.counts.unmet} 只。\n`
-      // Vibe AStock:范围是「我的持仓」时不列代码(缺口里也会写代码)—— 名单本身就是持仓(见 brand.ts PERSONAL_TRADES_TO_AI)
+      // Ashare Review Workbench:范围是「我的持仓」时不列代码(缺口里也会写代码)—— 名单本身就是持仓(见 brand.ts PERSONAL_TRADES_TO_AI)
       + (data.universe.id === "position" && !PERSONAL_TRADES_TO_AI ? "范围是用户自己的持仓,按产品规则逐只结果和缺口不发给 AI,请用户在页面上查看。" : (["met", "missing"] as const).map((k) => {
         const list = rowsOfTab(data.rows, k).slice(0, 80);
         return list.length ? `${k === "met" ? "全部满足" : "有缺数据"}${list.length < data.counts[k] ? `(前 ${list.length} 只)` : ""}:\n`

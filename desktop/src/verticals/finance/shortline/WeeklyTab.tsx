@@ -1,6 +1,6 @@
 /**
  * 情绪复盘 · 近 5 天:5 个交易日的热度、题材轮动,和前几天的龙头现在怎么样了。
- * 热度和龙头谱系移植自 Vibe AStock v2.0.0 的「近5天热度」,口径说明原样保留;颜色改成强 = 红、弱 = 绿。
+ * 热度和龙头谱系移植自 Ashare Review Workbench v2.0.0 的「近5天热度」,口径说明原样保留;颜色改成强 = 红、弱 = 绿。
  * 题材轮动是另一个查询(`shortline_rotation`),各自回来各自显示,一边没取到不影响另一边。
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";

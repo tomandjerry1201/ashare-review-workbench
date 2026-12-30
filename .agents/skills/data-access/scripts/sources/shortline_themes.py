@@ -8,7 +8,7 @@
 题材树对每个题材按复盘顺序摆事实:昨日该题材涨停股今天什么反馈 → 几点首封 → 扩散到几只 → 连板多高 → 炸了几个。
 拿不到题材串时整棵树标不可用,**绝不退回行业分类冒充题材**(行业结构在 cn_shortline_facts 的 themes 块)。
 
-移植自 Vibe AStock v2.0.0 的 duanxian/theme_tree.py、historical_sources.public_limit_reasons、vr/firstboard.py,改了几处:
+移植自 Ashare Review Workbench v2.0.0 的 duanxian/theme_tree.py、historical_sources.public_limit_reasons、vr/firstboard.py,改了几处:
 - 涨停原因统一走 `limit_reasons()`:配了 IWENCAI_API_KEY 先问问财(按日期问,用返回列名里的日期核对场次);
   问财出错或没配 key,走同花顺涨停揭秘(逐行核对封板时间属于这一天)。VA 首板页的问财查询原来不核对场次,现在一样核对;
   VA 配了 key 而问财出错时整棵树不可用,现在改走同花顺。

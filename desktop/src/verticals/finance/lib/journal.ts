@@ -1,5 +1,5 @@
 /**
- * 交易日志页的界面数据与纯函数(后端见 orchestrator/src/finance/journal/)。移植自 Vibe AStock v2.0.0 的交易日志页。
+ * 交易日志页的界面数据与纯函数(后端见 orchestrator/src/finance/journal/)。移植自 Ashare Review Workbench v2.0.0 的交易日志页。
  *
  * 🔴 个人交易数据只给界面看:这一页不登记 AI 页面上下文,不进任何 AI 提问(VA 合规口径)。
  * 🔴 隐私模式:金额、股数、自己的成交价 / 成本 / 止损 / 目标遮成 ••••;百分比、笔数、天数不遮。

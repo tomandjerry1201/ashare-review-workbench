@@ -1,6 +1,6 @@
 """短线复盘的公共底座:涨跌幅制度、三池明细、昨日涨停股的定稿表现、交易日历。
 
-移植自 Vibe AStock v2.0.0 的 duanxian/market_facts.py、data.py、trade_calendar.py,改了三处:
+移植自 Ashare Review Workbench v2.0.0 的 duanxian/market_facts.py、data.py、trade_calendar.py,改了三处:
 - 取数从 akshare 换成本仓库的东财 push2ex 源(`eastmoney._em_zt_api`,原文照常落盘);字段口径与 akshare 一致(同一个接口),
   涨跌幅保留原始精度,不先四舍五入 —— 赚钱效应的均值是逐只平均出来的,先截两位再平均会和旧版对不上。
 - 交易日历用深交所官方日历(`astock_ported.trading_calendar`),不再拿参考股 K 线推。

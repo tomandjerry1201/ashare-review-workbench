@@ -36,7 +36,7 @@ else:
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
 TZ_SH = timezone(timedelta(hours=8))
 EM_MIN_INTERVAL = 1.0  # 东财两次请求最小间隔(秒),跨进程生效
-LOG = logging.getLogger("vibe_astock.data_access")
+LOG = logging.getLogger("ashare_review_workbench.data_access")
 
 # 东财跨进程锁:默认放在持久状态目录(绝不再依赖 /tmp:systemd PrivateTmp=true 会把
 # 服务内子进程与维护脚本的 /tmp 隔开,导致跨进程串行锁失效)。
@@ -66,15 +66,15 @@ class LockTimeout(RuntimeError):
 
 
 def state_dir() -> str:
-    """产品持久状态目录:优先 VRA_STATE_DIR,否则用户缓存目录(vibe-astock)。"""
+    """产品持久状态目录:优先 VRA_STATE_DIR,否则用户缓存目录(ashare-review-workbench)。"""
     raw = os.environ.get("VRA_STATE_DIR", "").strip()
     if raw:
         return os.path.abspath(os.path.expanduser(raw))
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA", "").strip() or os.path.expanduser(os.path.join("~", "AppData", "Local"))
-        return os.path.join(base, "vibe-astock")
+        return os.path.join(base, "ashare-review-workbench")
     cache = os.environ.get("XDG_CACHE_HOME", "").strip() or os.path.join(os.path.expanduser("~"), ".cache")
-    return os.path.join(cache, "vibe-astock")
+    return os.path.join(cache, "ashare-review-workbench")
 
 
 def default_em_lock_path() -> str:

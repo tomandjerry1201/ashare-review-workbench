@@ -1,5 +1,5 @@
 /**
- * 交易日志的数字工具。算法移植自 Vibe AStock v2.0.0(Python),对账时要逐项一致,所以舍入照 Python 的 round。
+ * 交易日志的数字工具。算法移植自 Ashare Review Workbench v2.0.0(Python),对账时要逐项一致,所以舍入照 Python 的 round。
  */
 
 /**

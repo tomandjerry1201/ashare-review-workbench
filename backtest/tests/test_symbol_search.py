@@ -212,7 +212,7 @@ def test_batch(fake):
     ("贵州茅台\u212a600519", "600519"),
 ])
 def test_pasted_text_is_searched_by_its_code(fake, typed, sent):
-    """vibe-astock #35：手机输入法打出的全角数字、行情软件复制的「名称+代码」，以前一律搜不到"""
+    """ashare-review-workbench #35：手机输入法打出的全角数字、行情软件复制的「名称+代码」，以前一律搜不到"""
     out = S.build({"query": typed})
     assert fake[-1][0] == sent
     assert out["query"] == typed.strip(), "回显用户原来输入的词，前端按它对结果"

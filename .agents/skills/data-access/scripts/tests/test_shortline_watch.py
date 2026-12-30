@@ -1,6 +1,6 @@
 """盯盘名单(cn_shortline_ladder / cn_shortline_turnover_top / cn_shortline_bigcaps)。全程不联网。
 
-昨日梯队沿用 Vibe AStock v2.0.0 tests/test_previous_ladder.py 的取名单几条(日历取不到不猜工作日、节假日取准确的前一场、
+昨日梯队沿用 Ashare Review Workbench v2.0.0 tests/test_previous_ladder.py 的取名单几条(日历取不到不猜工作日、节假日取准确的前一场、
 取不到不当 0 只、异常行不交名单、没接上的也留着);封板状态和盯盘轮询在界面里做,那几条测试跟着界面走。
 另测本仓库新加的两份名单:成交额前十(通达信盘后包)、大市值(新浪按市值排序)。
 """

@@ -1,5 +1,5 @@
 /**
- * 情绪四项 + 情绪周期的卡片。移植自 Vibe AStock v2.0.0 的 EmotionMetricsPanel,口径说明原样保留。
+ * 情绪四项 + 情绪周期的卡片。移植自 Ashare Review Workbench v2.0.0 的 EmotionMetricsPanel,口径说明原样保留。
  * 和 VA 的不同:外框用工作台的方框面板;梯队按板位从高到低排成一列(缺的档插在原位);
  * 样本没取全时说出来;周期分位按实际窗口写,不写死「十日」。
  */

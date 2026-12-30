@@ -430,7 +430,7 @@ class TdxMcpClient:
                 "params": {
                     "protocolVersion": DEFAULT_PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": {"name": "vibe-astock-data-access", "version": "0.1.0"},
+                    "clientInfo": {"name": "ashare-review-workbench-data-access", "version": "0.1.0"},
                 },
             }
             msg = self._post_rpc(payload)

@@ -1,11 +1,11 @@
-# Vibe AStock 守护进程(局域网 + nginx HTTPS 子路径部署)
+# Ashare Review Workbench 守护进程(局域网 + nginx HTTPS 子路径部署)
 # 安装:
-#   sudo cp deploy/vibe-astock.service /etc/systemd/system/vibe-astock.service
+#   sudo cp deploy/ashare-review-workbench.service /etc/systemd/system/ashare-review-workbench.service
 #   sudo systemctl daemon-reload
-#   sudo systemctl enable --now vibe-astock.service
+#   sudo systemctl enable --now ashare-review-workbench.service
 # 查看状态 / 日志:
-#   systemctl status vibe-astock.service
-#   journalctl -u vibe-astock.service -f
+#   systemctl status ashare-review-workbench.service
+#   journalctl -u ashare-review-workbench.service -f
 #
 # 说明:
 # - 页面前端与 API 只监听回环地址,由 nginx 的 HTTPS 443 转发 /a/;
@@ -15,7 +15,7 @@
 # - VRA_PUSH_LINK_BASE 是通知里「打开」链接用的对外地址,按实际域名/IP 与子路径修改。
 
 [Unit]
-Description=Vibe AStock workbench
+Description=Ashare Review Workbench
 After=network-online.target nginx.service
 Wants=network-online.target
 # 常驻服务：异常退出后自动重试；显式 systemctl stop 仍会正常停止且不会自动拉起。
@@ -25,7 +25,7 @@ StartLimitIntervalSec=0
 Type=simple
 User=admin
 Group=admin
-WorkingDirectory=/mnt/storage/projects/astock
+WorkingDirectory=/mnt/storage/projects/ashare-review-workbench
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=NODE_ENV=production
 Environment=VRA_LAN=1
@@ -35,13 +35,13 @@ Environment=VRA_PUSH_LINK_BASE=https://192.168.2.20/a
 # 统一历史行情 DuckDB(只读);不设或未构建时回退旧 .local/history 派生库
 Environment=ASTOCK_HISTORY_DB=/mnt/storage/data/astock/astock.db
 # 取数跨进程锁/限流/并发配置(状态目录须为 admin 可写;root 手动脚本也须沿用同一目录)
-Environment=VRA_STATE_DIR=/mnt/storage/projects/astock/.local/state
+Environment=VRA_STATE_DIR=/mnt/storage/projects/ashare-review-workbench/.local/state
 Environment=VRA_FETCH_CONCURRENCY=4
 Environment=VRA_FETCH_QUEUE_TIMEOUT_MS=30000
 Environment=VRA_FETCH_MAX_BUFFER_MB=12
 Environment=VRA_EM_LOCK_TIMEOUT_SEC=45
 Environment=VRA_HTTP_CROSS_PROCESS_THROTTLE=1
-ExecStart=/mnt/storage/projects/astock/scripts/start --no-open --prod-static
+ExecStart=/mnt/storage/projects/ashare-review-workbench/scripts/start --no-open --prod-static
 Restart=always
 RestartSec=5
 # 停止时先给启动器发 SIGTERM,由它同步关闭 API 与页面;超时后 systemd 再强杀整个 cgroup。

@@ -1,5 +1,5 @@
 /**
- * 从旧版(Python 版 Vibe AStock)导入:类型与给人看的文字。后端见 orchestrator/src/finance/va_import.ts。
+ * 从旧版(Python 版 Ashare Review Workbench)导入:类型与给人看的文字。后端见 orchestrator/src/finance/va_import.ts。
  * 先预览(不写)→ 用户确认 → 导入(先备份涉及的台账文件)。已经导过的按来源跳过,可以重复导。
  */
 

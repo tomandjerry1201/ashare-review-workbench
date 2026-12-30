@@ -95,7 +95,7 @@ def _src_note(d: dict) -> str:
 def _computation(fn: str, params: dict, note: str = "池子取东财涨停 / 炸板 / 跌停 / 昨日涨停池") -> dict:
     extra = "；本地历史库回填(DuckDB)" if _local_active() else ""
     return {"kind": "computed_endpoint", "library": f"sources.{fn}", "params": params,
-            "note": f"取数层确定性计算(非 calc DAG);移植自 Vibe AStock v2.0.0,{note}{extra}"}
+            "note": f"取数层确定性计算(非 calc DAG);移植自 Ashare Review Workbench v2.0.0,{note}{extra}"}
 
 
 # ---------------------------------------------------------------- 当天四项

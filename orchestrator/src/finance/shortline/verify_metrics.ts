@@ -1,5 +1,5 @@
 /**
- * 明日验证能选的市场读数(移植自 Vibe AStock v2.0.0 duanxian/verification.py 的 METRICS,阈值不变)。
+ * 明日验证能选的市场读数(移植自 Ashare Review Workbench v2.0.0 duanxian/verification.py 的 METRICS,阈值不变)。
  * 单独成文件:台账种类(ledger_kinds.ts)要拿键名做枚举,不该为此导入取数和视图代码。
  *
  * `eps` 是「变了才算变」的阈值:没有它,涨停家数 40→41 就成了「上升」,噪声被当成判断兑现。

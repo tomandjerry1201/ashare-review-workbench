@@ -1,4 +1,4 @@
-// Vibe AStock 沿用旧版规矩:用户自己的成交、持仓、盈亏不放进发给 AI 的页面上下文(旧版「个人交易记录不接入任何 AI」)。
+// Ashare Review Workbench 沿用旧版规矩:用户自己的成交、持仓、盈亏不放进发给 AI 的页面上下文(旧版「个人交易记录不接入任何 AI」)。
 // 后端那一半(聊天助手读台账)见 orchestrator/test/assistant_ledger_privacy.test.ts。
 import assert from "node:assert/strict";
 import test from "node:test";

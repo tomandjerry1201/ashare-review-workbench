@@ -791,7 +791,7 @@ function codeBuddyLoginHint(bin: string, env: NodeJS.ProcessEnv): string {
   if (!isWorkBuddyBundledCli(bin)) return "CodeBuddy 登录已失效，请先运行 codebuddy 并完成登录";
   // 指定的位置不会被自动检测换掉（见 resolveCodeBuddyRuntime），装好独立命令行后还要先撤掉指定。
   if (String(env.CODEBUDDY_BIN ?? "").trim()) {
-    return `${WORKBUDDY_LOGIN_UNAVAILABLE}；现在由环境变量 CODEBUDDY_BIN 指定程序，装好后把它改成独立命令行或去掉，再重启 Vibe AStock`;
+    return `${WORKBUDDY_LOGIN_UNAVAILABLE}；现在由环境变量 CODEBUDDY_BIN 指定程序，装好后把它改成独立命令行或去掉，再重启 Ashare Review Workbench`;
   }
   return codeBuddyPathFlags(bin, env).custom_path
     ? `${WORKBUDDY_LOGIN_UNAVAILABLE}；你在设置页指定了 WorkBuddy 的位置，装好后先点「恢复自动检测」` : WORKBUDDY_LOGIN_UNAVAILABLE;
@@ -1764,7 +1764,7 @@ export async function runLocalAgent(
       hardKillTimer = setTimeout(() => {
         signalTree("SIGKILL");
         // Windows：taskkill /F 之后 stdio 管道收尾与子树退出可能超过 2 秒，实测出现
-        // "进程树退出未确认"的假阴性（2026-10-14，vibe-astock 旧架构上复现）。确认窗口
+        // "进程树退出未确认"的假阴性（2026-10-14，ashare-review-workbench 旧架构上复现）。确认窗口
         // 放宽到 5 秒，期间树仍活着就每秒补一次 KILL；确认成功或窗口耗尽才落定。
         const confirmWindowMs = process.platform === "win32" ? 5_000 : 2_000;
         const retryKillMs = process.platform === "win32" ? 1_000 : confirmWindowMs;

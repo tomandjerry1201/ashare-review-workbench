@@ -1,6 +1,6 @@
 /**
  * 短线端点(cn_shortline_*)返回结果的形状 —— 都在信封的 `extra.result` 里。
- * 移植自 Vibe AStock v2.0.0 的 lib/agent.ts,字段按 2026-10-09 真实返回核对过。
+ * 移植自 Ashare Review Workbench v2.0.0 的 lib/agent.ts,字段按 2026-10-09 真实返回核对过。
  * 和 VA 的不同:四项读数、盘面事实、题材树、周期、首板各是一个端点,不再塞在一份复盘快照里;
  * 样本类读数多了 coverage / coverage_rate / partial(行情只取到一部分时如实说)。
  */
