@@ -140,7 +140,7 @@ export default defineConfig({
     strictPort: true,
     proxy: apiProxy,
   },
-  // 远程访问模式(startup.ts 先 vite build 再 vite preview)和打包好的页面(--prebuilt / 免安装包)用。
+  // 远程访问模式(startup.ts 先 vite build 再 vite preview)和打包好的页面(--prebuilt)用。
   preview: {
     host: remote ? "0.0.0.0" : "127.0.0.1",
     port: uiPort,

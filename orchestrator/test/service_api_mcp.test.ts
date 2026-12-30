@@ -931,7 +931,7 @@ test("MCP 错误指引:临时故障可重试,配置问题要用户处理,其余�
   for (const code of ["agent_required", "ai_source_not_configured", "missing_key", "missing_model", "bad_provider"]) {
     const g = errorGuide(code);
     assert.equal(g.retryable, false, code);
-    // MCP 用后台默认来源;页面「接入 AI」里的选择不会变成后台默认,不能把人指到那里去
+    // MCP 用后台默认来源;页面「设置」里的选择不会变成后台默认,不能把人指到那里去
     assert.match(g.next, /provider\.profile/, code);
     assert.match(g.next, /VRA_PROVIDER/, code);
     assert.doesNotMatch(g.next, /接入 AI/, code);
@@ -956,8 +956,8 @@ test("README 的「在 Claude Code / Codex / Cursor 里调用」:命令指向真
   const entry = "orchestrator/src/mcp.ts";
   assert.ok(fs.existsSync(path.join(REPO, entry)), "README 里的入口文件要存在");
   const docs = [
-    { file: "README.md", intro: `${PRODUCT_NAME} 提供 MCP 接口`, count: `共 ${regs.length} 个工具：${readOnly} 个只读`, pageChoice: /页面「接入 AI」里的选择不算/ },
-    { file: "README_en.md", intro: `${PRODUCT_NAME} provides an MCP interface`, count: `There are ${regs.length} tools: ${readOnly} read-only`, pageChoice: /"Connect AI" page does not count/ },
+    { file: "README.md", intro: `${PRODUCT_NAME} 提供 MCP 接口`, count: `共 ${regs.length} 个工具：${readOnly} 个只读`, pageChoice: /页面「设置」里的选择不算/ },
+    { file: "README_en.md", intro: `${PRODUCT_NAME} provides an MCP interface`, count: `There are ${regs.length} tools: ${readOnly} read-only`, pageChoice: /"Settings" page does not count/ },
   ];
   for (const d of docs) {
     const md = fs.readFileSync(path.join(REPO, d.file), "utf8");

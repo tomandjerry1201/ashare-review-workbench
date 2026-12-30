@@ -1,4 +1,4 @@
-import { Check, Cpu, KeyRound, LoaderCircle, RefreshCw, ShieldCheck, Sparkles, Terminal, Trash2, Type, X } from "lucide-react";
+import { Check, KeyRound, LoaderCircle, RefreshCw, ShieldCheck, Sparkles, Terminal, Trash2, Type, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
@@ -10,7 +10,6 @@ import { clearLlm, loadUserLlm, saveLlm } from "@/lib/llm";
 import { LLM_KEY } from "@/lib/llmStore";
 import { testAndSaveAi } from "@/lib/aiConnection";
 import { useAiRuntime } from "@/hooks/useAiRuntime";
-import { UpdateSettingsCard } from "@/components/UpdateSettingsCard";
 import { SecContactCard } from "@/components/SecContactCard";
 import { ExaKeyCard } from "@/components/ExaKeyCard";
 import { TdxKeyCard } from "@/components/TdxKeyCard";
@@ -20,7 +19,7 @@ import { useFontScale } from "@/lib/fontScale";
 import { API_PORT } from "@/lib/brand";
 
 /**
- * 「接入 AI」—— Agent 运行时是产品的一部分；用户只在这里选择模型、填自己的 key。
+ * 「设置」—— Agent 运行时是产品的一部分；用户在这里选择模型、填自己的 key，以及配置数据源与界面偏好。
  *
  * 🔴 口径与开源版 Vibe-Research 对齐（那一份经过真实用户验证）：
  *    配置**只存本地 localStorage**，随请求发给**本机**后端，后端拼进临时 env 交给引擎。
@@ -275,7 +274,7 @@ export function Settings() {
 
   useAiPage({
     key: "settings",
-    title: "接入 AI",
+    title: "设置",
     // 🔴 **只放模型的名字，绝不放 key**。这段 context 会随提问发出去 ——
     //    把密钥拼进来等于用户在这一页填的东西被原样送进对话历史。
     context:
@@ -302,11 +301,14 @@ export function Settings() {
     : runtimeLabel(runtime.config?.source.provider);
 
   return (
-    <div>
-      <PageHeader title="接入 AI" />
+    <div className="mx-auto max-w-6xl">
+      <PageHeader
+        title="设置"
+        subtitle="AI 接入、数据源密钥、界面与更新；浏览器里的 key 只保存在本机，其他配置保存在本机数据目录。"
+      />
 
       {err && (
-        <GlassCard className="border-destructive/40">
+        <GlassCard className="mb-4 border-destructive/40">
           <p className="text-sm text-destructive">读不到后端配置:{err}</p>
           <p className="mt-1 text-xs text-muted-foreground">
             先把编排器 API 起起来:<span className="font-mono">node orchestrator/src/api.ts --port {API_PORT}</span>
@@ -314,35 +316,66 @@ export function Settings() {
         </GlassCard>
       )}
 
-      {/* 第一张卡只解决“AI 从哪里来”。 */}
-      <h2 className="mb-3 text-lg font-bold">一、连接 AI</h2>
-      <div className="mb-4 flex items-start gap-2 rounded-lg border border-success/25 bg-success/5 p-3 text-xs text-muted-foreground">
-        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" />
-        <span>
-          API key 只保存在这台机器的浏览器里，经本机后端转发给你选定的模型服务商，不进入配置文件、日志、台账或仓库。
-          AI 联网时搜索词会发给搜索服务，请勿提交含私密令牌或签名凭据的链接。
-        </span>
+      {/* 顶部状态条：当前 AI / 本地 API / 版本一眼看清 */}
+      <div data-testid="agent-runtime-card" className="mb-5">
+        <GlassCard>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="min-w-0">
+              <p className="text-[11px] text-muted-foreground">当前 AI</p>
+              <p className="mt-0.5 truncate text-sm font-semibold" title={selectedRuntime}>{selectedRuntime}</p>
+            </div>
+            <div>
+              <p className="text-[11px] text-muted-foreground">本地 API</p>
+              <span className={`mt-1 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${runtimeState.cls}`}>
+                <span className="h-1.5 w-1.5 rounded-full bg-current" />{runtimeState.label}
+              </span>
+            </div>
+            <div>
+              <p className="text-[11px] text-muted-foreground">产品版本</p>
+              <p className="mt-0.5 font-mono text-sm">{info?.version ?? "—"}</p>
+            </div>
+          </div>
+        </GlassCard>
       </div>
 
-      <div className="mb-4 grid gap-3 sm:grid-cols-2">
-        <button type="button" onClick={() => setMode("subscription")} aria-pressed={mode === "subscription"}
-          className={`glass p-5 text-left ${mode === "subscription" ? "ring-1 ring-primary/60" : "hover:border-primary/40"}`}>
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-primary" />
-            <h3 className="font-semibold">订阅接入</h3>
-            {mode === "subscription" && <Check className="ml-auto h-4 w-4 text-primary" />}
-          </div>
-        </button>
+      <section className="mb-6">
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-bold">AI 接入</h2>
+          <span className="text-[11px] text-muted-foreground">选一种方式，填好后点「测试并保存」</span>
+        </div>
+        <div className="mb-3 flex items-start gap-2 rounded-lg border border-success/25 bg-success/5 p-3 text-xs text-muted-foreground">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+          <span>
+            API key 只保存在这台机器的浏览器里，经本机后端转发给你选定的模型服务商，不进入配置文件、日志、台账或仓库。
+            AI 联网时搜索词会发给搜索服务，请勿提交含私密令牌或签名凭据的链接。
+          </span>
+        </div>
 
-        <button type="button" onClick={() => setMode("api")} aria-pressed={mode === "api"}
-          className={`glass p-5 text-left ${mode === "api" ? "ring-1 ring-primary/60" : "hover:border-primary/40"}`}>
-          <div className="flex items-center gap-2">
-            <KeyRound className="h-5 w-5 text-primary" />
-            <h3 className="font-semibold">API 接入</h3>
-            {mode === "api" && <Check className="ml-auto h-4 w-4 text-primary" />}
-          </div>
-        </button>
-      </div>
+        <div className="mb-3 grid gap-2 sm:grid-cols-2">
+          <button type="button" onClick={() => setMode("subscription")} aria-pressed={mode === "subscription"}
+            className={`glass flex items-start gap-3 p-3 text-left ${mode === "subscription" ? "ring-1 ring-primary/60" : "hover:border-primary/40"}`}>
+            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            <span className="min-w-0">
+              <span className="flex items-center gap-1.5 text-sm font-semibold">
+                订阅接入
+                {mode === "subscription" && <Check className="h-3.5 w-3.5 text-primary" />}
+              </span>
+              <span className="mt-0.5 block text-[11px] leading-4 text-muted-foreground">用本机已登录的 Codex / Claude Code / WorkBuddy</span>
+            </span>
+          </button>
+
+          <button type="button" onClick={() => setMode("api")} aria-pressed={mode === "api"}
+            className={`glass flex items-start gap-3 p-3 text-left ${mode === "api" ? "ring-1 ring-primary/60" : "hover:border-primary/40"}`}>
+            <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            <span className="min-w-0">
+              <span className="flex items-center gap-1.5 text-sm font-semibold">
+                API 接入
+                {mode === "api" && <Check className="h-3.5 w-3.5 text-primary" />}
+              </span>
+              <span className="mt-0.5 block text-[11px] leading-4 text-muted-foreground">填写模型服务商的 Base URL、模型名与 API Key</span>
+            </span>
+          </button>
+        </div>
 
       <GlassCard className="mb-4">
         {mode === "subscription" ? (
@@ -469,43 +502,23 @@ export function Settings() {
           </div>
         )}
       </GlassCard>
+      </section>
 
-      {/* 接入后 AI 能做什么。没有开关：页面上的请求一律可以联网、取数、计算 */}
-      <div data-testid="agent-runtime-card">
-        <GlassCard glow className="relative mb-5 overflow-hidden border-primary/25">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2">
-                <Cpu className="h-5 w-5 text-primary" />
-                <h2 className="text-xl font-extrabold tracking-tight">二、接入后能做什么</h2>
-              </div>
-              <p className="mt-2 text-sm text-muted-foreground">当前运行时：<b className="text-foreground">{selectedRuntime}</b></p>
-            </div>
-            <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${runtimeState.cls}`}><span className="h-1.5 w-1.5 rounded-full bg-current" />{runtimeState.label}</span>
-          </div>
-        </GlassCard>
-      </div>
-
-      {info && (
-        <details className="mb-4 rounded-xl border border-border/60 bg-card/20 p-3">
-          <summary className="cursor-pointer text-xs font-medium text-muted-foreground">高级运行信息</summary>
-          <div className="mt-3 space-y-4">
+      <details className="mb-6 rounded-xl border border-border/60 bg-card/20 p-3">
+        <summary className="cursor-pointer text-xs font-medium text-muted-foreground">高级运行信息（后台默认来源与本机数据路径）</summary>
+        <div className="mt-3 grid gap-4 lg:grid-cols-2">
           <GlassCard>
             <div className="mb-3 flex items-center gap-2">
               <Terminal className="h-4 w-4 text-primary" />
               <h3 className="font-semibold">后台默认 AI 来源</h3>
-              {info.provider.kind === "api" && (
-                <span
-                  className={`ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
-                    info.provider.key_present ? "bg-success/15 text-success" : "bg-destructive/15 text-destructive"
-                  }`}
-                >
+              {info?.provider.kind === "api" && (
+                <span className={`ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${info.provider.key_present ? "bg-success/15 text-success" : "bg-destructive/15 text-destructive"}`}>
                   {info.provider.key_present ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
                   {info.provider.key_present ? "凭据就绪" : "缺凭据"}
                 </span>
               )}
             </div>
-            {info.provider.profile ? (
+            {info?.provider.profile ? (
               <>
                 <Row k="来源" v={info.provider.label ?? info.provider.profile} />
                 <Row k="模板" v={info.provider.profile} mono />
@@ -514,71 +527,70 @@ export function Settings() {
                   <>
                     <Row k="端点" v={info.provider.base_url ?? "—"} mono />
                     <Row k="实测" v={VERIFICATION_TEXT[info.provider.verification ?? ""] ?? "—"} />
-                    <Row
-                      k="密钥来自"
-                      v={
-                        <span className="inline-flex items-center gap-1.5">
-                          {/* 🔴 只说"设没设",不说"是什么" */}
-                          <span className="font-mono text-xs">${info.provider.env_key ?? "—"}</span>
-                          <span className="text-muted-foreground">{info.provider.key_present ? "· 已设置" : "· 未设置"}</span>
-                        </span>
-                      }
-                    />
+                    <Row k="密钥来自" v={<span className="inline-flex items-center gap-1.5"><span className="font-mono text-xs">${info.provider.env_key ?? "—"}</span><span className="text-muted-foreground">{info.provider.key_present ? "· 已设置" : "· 未设置"}</span></span>} />
                   </>
                 )}
                 <Row k="默认模型" v={String(info.defaults.model ?? "(未指定)")} />
               </>
-            ) : (
-              <p className="text-sm text-muted-foreground">没有配置。</p>
-            )}
-            {info.config_error && <p className="mt-2 text-xs text-destructive">{info.config_error}</p>}
-            {info.ignored_legacy.length > 0 && (
+            ) : <p className="text-sm text-muted-foreground">没有配置，或在下方选择模型 API / 订阅接入后使用。</p>}
+            {info?.config_error && <p className="mt-2 text-xs text-destructive">{info.config_error}</p>}
+            {info?.ignored_legacy.length ? (
               <p className="mt-2 text-xs text-muted-foreground">
                 这些是 v1 的旧配置，v2 已不再使用，可以删掉：<span className="font-mono">{info.ignored_legacy.join("、")}</span>
               </p>
-            )}
+            ) : null}
           </GlassCard>
 
           <GlassCard>
+            <h3 className="mb-2 font-semibold">数据与路径</h3>
+            <Row k="产品版本" v={info?.version ?? "—"} />
+            <Row k="数据根" v={info?.paths.data_root ?? "—"} mono />
+            <Row k="Python" v={info?.paths.python ?? "—"} mono />
+            <Row k="配置来源" v={info?.sources.join("  ←  ") ?? "—"} mono />
+          </GlassCard>
+
+          <GlassCard className="lg:col-span-2">
             <div className="mb-2 flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-primary" />
               <h3 className="font-semibold">要改后台默认?</h3>
             </div>
             <ol className="list-decimal space-y-1.5 pl-5 text-sm leading-relaxed text-muted-foreground">
               <li>
-                改数据根(见下方)里 <span className="font-mono text-xs">config.json</span> 的{" "}
-                <span className="font-mono text-xs">provider.profile</span>,或设环境变量{" "}
-                <span className="font-mono text-xs">VRA_PROVIDER</span>:模型 API 填模板名(见{" "}
-                <span className="font-mono text-xs">providers/</span> 目录),本机订阅填{" "}
-                <span className="font-mono text-xs">cli-claude</span> / <span className="font-mono text-xs">cli-codex</span> /{" "}
-                <span className="font-mono text-xs">cli-codebuddy</span>
+                改数据根里 <span className="font-mono text-xs">config.json</span> 的 <span className="font-mono text-xs">provider.profile</span>，或设环境变量{" "}
+                <span className="font-mono text-xs">VRA_PROVIDER</span>：模型 API 填模板名（见 <span className="font-mono text-xs">providers/</span>），本机订阅填{" "}
+                <span className="font-mono text-xs">cli-claude</span> / <span className="font-mono text-xs">cli-codex</span> / <span className="font-mono text-xs">cli-codebuddy</span>
               </li>
-              <li>用模型 API 时,在启动服务的那个终端里 <span className="font-mono text-xs">export</span> 该模板要求的密钥变量</li>
-              <li>重启服务;回到这一页看「凭据就绪」</li>
+              <li>用模型 API 时，在启动服务的终端里 <span className="font-mono text-xs">export</span> 该模板要求的密钥变量</li>
+              <li>重启服务后回到这一页看「凭据就绪」</li>
             </ol>
             <p className="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground/80">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
-              密钥不要写进配置文件 —— 配置文件会被读进产品,也可能被一起拷走。
+              密钥不要写进配置文件 —— 配置文件会被读进产品，也可能被一起拷走。
             </p>
           </GlassCard>
+        </div>
+      </details>
 
-          <GlassCard>
-            <h3 className="mb-2 font-semibold">数据与路径</h3>
-            <Row k="产品版本" v={info.version} />
-            <Row k="数据根" v={info.paths.data_root} mono />
-            <Row k="Python" v={info.paths.python} mono />
-            <Row k="配置来源" v={info.sources.join("  ←  ")} mono />
-          </GlassCard>
-          </div>
-        </details>
-      )}
+      <section className="mb-6">
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-bold">数据源与工具</h2>
+          <span className="text-[11px] text-muted-foreground">按需填写，留空也能正常使用</span>
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <ExaKeyCard />
+          <SecContactCard />
+          <TdxKeyCard />
+          <div className="lg:col-span-2"><VaImportCard /></div>
+        </div>
+      </section>
 
-      <div className="mb-4"><FontScaleCard /></div>
-      <div className="mb-4"><ExaKeyCard /></div>
-      <div className="mb-4"><SecContactCard /></div>
-      <div className="mb-4"><TdxKeyCard /></div>
-      <div className="mb-4"><UpdateSettingsCard /></div>
-      <div className="mb-4"><VaImportCard /></div>
+      <section className="mb-6">
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-bold">外观</h2>
+          <span className="text-[11px] text-muted-foreground">只影响当前浏览器显示</span>
+        </div>
+        <FontScaleCard />
+      </section>
 
       <Disclaimer />
     </div>

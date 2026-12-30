@@ -121,7 +121,7 @@ const MAX_API_TOOL_ROUNDS = 24;
  * 模型返回 `finish_reason: "length"` = 输出到上限被截断了。
  * 🔴 以前照常当成功回答显示、还记进对话历史当正式发言(Codex 审计第三轮 A5)。普通问答和直连一次性问答共用这句。
  */
-export const REPLY_TRUNCATED = "模型的回答超出了它这次的输出长度上限、被截断了，这一轮不算完成。请把问题拆小一点再问，或到「接入 AI」换一个输出上限更大的模型。";
+export const REPLY_TRUNCATED = "模型的回答超出了它这次的输出长度上限、被截断了，这一轮不算完成。请把问题拆小一点再问，或到「设置」换一个输出上限更大的模型。";
 /** 模型 API 没有上下文压缩:单条工具结果与一轮累计结果都要收紧,超了让模型缩小范围 */
 const API_TOOL_RESULT_CHARS = 48_000;
 const API_TOOL_CONTEXT_CHARS = 200_000;
@@ -182,22 +182,22 @@ function apiFingerprint(api: ResolvedApiProvider): string {
 /** 本地 CLI 的 stderr / 异常正文不进入 HTTP；只按受控错误码生成产品文案。 */
 function publicLocalAgentFailure(error: LocalAgentError): ChatError {
   const messages: Record<string, string> = {
-    agent_not_authenticated: "当前 AI 登录已失效或尚未完成。请先到「接入 AI」重新连接。",
-    agent_not_installed: "本机尚未安装所选 Agent。请先到「接入 AI」完成连接。",
+    agent_not_authenticated: "当前 AI 登录已失效或尚未完成。请先到「设置」重新连接。",
+    agent_not_installed: "本机尚未安装所选 Agent。请先到「设置」完成连接。",
     agent_quota: "当前 Agent 的额度或调用频率受限，请稍后再试。",
     agent_busy: "本地 Agent 当前任务较多，请稍后再试。",
     agent_timeout: "本地 Agent 响应超时，请稍后重试。",
     agent_output_too_large: "本地 Agent 返回内容超出上限，本轮已停止。",
     agent_cancelled: "本地 Agent 请求已取消。",
-    unsupported_cli: "当前只支持已经接通的本地 Agent。请到「接入 AI」重新选择。",
-    agent_bad_output: "本地 Agent 本轮没有返回可用结果。请重试，或到「接入 AI」检查当前连接。",
-    agent_failed: "本地 Agent 本轮没有返回可用结果。请重试，或到「接入 AI」检查当前连接。",
-    agent_empty_output: "本地 Agent 本轮没有返回可用结果。请重试，或到「接入 AI」检查当前连接。",
-    agent_start_failed: "本地 Agent 本轮没有返回可用结果。请重试，或到「接入 AI」检查当前连接。",
+    unsupported_cli: "当前只支持已经接通的本地 Agent。请到「设置」重新选择。",
+    agent_bad_output: "本地 Agent 本轮没有返回可用结果。请重试，或到「设置」检查当前连接。",
+    agent_failed: "本地 Agent 本轮没有返回可用结果。请重试，或到「设置」检查当前连接。",
+    agent_empty_output: "本地 Agent 本轮没有返回可用结果。请重试，或到「设置」检查当前连接。",
+    agent_start_failed: "本地 Agent 本轮没有返回可用结果。请重试，或到「设置」检查当前连接。",
   };
   return new ChatError(
     error.code,
-    messages[error.code] ?? "当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。",
+    messages[error.code] ?? "当前 AI 暂时没有连接成功。请到「设置」检查当前连接后重试。",
   );
 }
 
@@ -661,14 +661,14 @@ const AGENT_TRANSPORT_DETAIL = /reconnecting|unexpected status|https?:\/\/|wss?:
 function publicAgentFailure(error: unknown, key: string): ChatError {
   const clean = scrubKey(error instanceof Error ? error.message : String(error), key);
   if (AGENT_AUTH_ERROR.test(clean)) {
-    return new ChatError("agent_not_ready", "当前 AI 登录已失效或尚未完成。请先到「接入 AI」重新连接。");
+    return new ChatError("agent_not_ready", "当前 AI 登录已失效或尚未完成。请先到「设置」重新连接。");
   }
   if (AGENT_TRANSPORT_DETAIL.test(clean)) {
-    return new ChatError("turn_failed", "当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。");
+    return new ChatError("turn_failed", "当前 AI 暂时没有连接成功。请到「设置」检查当前连接后重试。");
   }
   // 未知报错同样是内部诊断信息。默认不透传，只有进入本函数前由产品自己构造的
   // ChatError / RuntimeProviderError / LocalAgentError 才保留具体、可行动的产品文案。
-  return new ChatError("turn_failed", "当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。");
+  return new ChatError("turn_failed", "当前 AI 暂时没有连接成功。请到「设置」检查当前连接后重试。");
 }
 
 /**

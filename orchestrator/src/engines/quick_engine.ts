@@ -286,8 +286,8 @@ function checkedProvider(provider: QuickProvider): QuickProvider {
 function safeTransportMessage(error: DirectTransportError): string {
   if (error.code === "cancelled") return "Quick 请求已取消";
   if (error.code === "timeout") return "Quick 模型请求超时";
-  if (error.code === "redirect") return "Quick 模型地址返回了跳转（未跟随），请到「接入 AI」把 Base URL 改成最终地址";
-  if (error.code === "forbidden_address") return "Quick 模型地址解析到了本机或内网地址，远程访问模式下不允许连接，请到「接入 AI」改用服务商的公网地址";
+  if (error.code === "redirect") return "Quick 模型地址返回了跳转（未跟随），请到「设置」把 Base URL 改成最终地址";
+  if (error.code === "forbidden_address") return "Quick 模型地址解析到了本机或内网地址，远程访问模式下不允许连接，请到「设置」改用服务商的公网地址";
   if (error.status !== null) return `Quick 模型端点返回 ${error.status}`;
   return "Quick 无法连接模型端点";
 }

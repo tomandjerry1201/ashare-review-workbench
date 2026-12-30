@@ -39,7 +39,7 @@ test("本机端口只有一组值:启动器、Windows 启动脚本、页面服�
   assert.doesNotMatch(ps1, /^\$(?:Api|Ui)Port = /m, "start.ps1 不能再给 $ApiPort / $UiPort 赋值");
   // 其余源码里不许再写死端口数字(注释里的说明不算)
   const files = ["orchestrator/src/startup.ts", "orchestrator/src/api.ts", "orchestrator/src/notify.ts", "orchestrator/src/startup_health.ts",
-    "orchestrator/src/startup_ports.ts", "desktop/vite.config.ts", "desktop/src/verticals/finance/pages/Settings.tsx", "scripts/portable/build.mts", "scripts/portable/smoke.mts"];
+    "orchestrator/src/startup_ports.ts", "desktop/vite.config.ts", "desktop/src/verticals/finance/pages/Settings.tsx"];
   for (const f of files) {
     const code = fs.readFileSync(path.join(REPO, f), "utf8").split("\n").filter((l) => !/^\s*(?:\/\/|\*|\/\*\*)/.test(l)).join("\n");
     for (const port of [5930, 8765, UI_PORT, API_PORT]) assert.doesNotMatch(code, new RegExp(`\\b${port}\\b`), `${f} 里写死了 ${port}`);
@@ -48,7 +48,7 @@ test("本机端口只有一组值:启动器、Windows 启动脚本、页面服�
   for (const port of [5930, 8765, UI_PORT, API_PORT]) assert.doesNotMatch(ps1Code, new RegExp(`\\b${port}\\b`), `start.ps1 里写死了 ${port}`);
   // 启动提示里的产品名也跟 brand.ts 走(从 Vibe Research 搬过来的代码最容易漏改这里;注释里提到 Vibe Research 不算)
   for (const f of ["orchestrator/src/startup.ts", "orchestrator/src/startup_ports.ts", "orchestrator/src/startup_health.ts", "orchestrator/src/notify.ts",
-    "scripts/portable/build.mts", "scripts/portable/smoke.mts", "scripts/start.ps1", "scripts/portable/start-portable.ps1"]) {
+    "scripts/start.ps1"]) {
     const code = fs.readFileSync(path.join(REPO, f), "utf8").split("\n").filter((l) => !/^\s*(?:\/\/|\*|\/\*\*|#)/.test(l)).join("\n");
     assert.doesNotMatch(code, /Vibe ?Research/, `${f} 的提示里写成了 Vibe Research`);
   }
@@ -190,7 +190,7 @@ test("远程模式只把口令交给页面服务器：API 进程的环境里没�
   assert.match(source, /: access \|\| args\.prebuilt\s*\? spawn\(process\.execPath, \[viteBin, "preview"\]/, "打包好的页面本机模式也走 preview");
 });
 
-test("打包好的页面（免安装包）：Windows 启动器先查 desktop\\dist 再起 vite preview，工作目录是 desktop；不带 -Prebuilt 照旧走开发服务器", () => {
+test("打包好的页面（--prebuilt）：Windows 启动器先查 desktop\\dist 再起 vite preview，工作目录是 desktop；不带 -Prebuilt 照旧走开发服务器", () => {
   const ps = fs.readFileSync(path.join(REPO, "scripts/start.ps1"), "utf8");
   assert.match(ps, /^\ufeff(?:#[^\n]*\n)*param\(\[switch\]\$Prebuilt, \[switch\]\$NoOpen, \[int\]\$Port = 0, \[int\]\$ApiPort = 0\)\n/, "param 必须是第一条语句(前面只能有注释)");
   const check = ps.indexOf('Test-Path (Join-Path $root "desktop\\dist\\index.html")');

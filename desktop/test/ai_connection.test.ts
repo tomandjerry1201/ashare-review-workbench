@@ -7,9 +7,9 @@ import { API_MODELS, PROVIDER_BASE, SUBSCRIPTION_MODELS } from "../src/verticals
 import { aiConnectionLabel, subscriptionConfig, testAndSaveAi } from "../src/verticals/finance/lib/aiConnection.ts";
 
 test("接入标签按来源显示，不泄露模型密钥或地址", () => {
-  for (const status of ["none", "broken", "unavailable"] as const) assert.equal(aiConnectionLabel({ status, config: null }), "未接入AI，请设置");
+  for (const status of ["none", "broken", "unavailable"] as const) assert.equal(aiConnectionLabel({ status, config: null }), "未设置 AI，请到「设置」");
   for (const [provider, label] of Object.entries({ "cli-codex": "Codex订阅版", "cli-claude": "Claude订阅", "cli-codebuddy": "WorkBuddy CLI", deepseek: "DeepSeek API", mimo: "MiMo API", "opencode-go": "OpenCode Go 订阅", "openai-compatible": "自定义 API" })) {
-    assert.equal(aiConnectionLabel({ status: "ok", config: { schemaVersion: 2, source: { provider, apiKey: "secret", baseURL: "private", model: "model" } } }), `已接入AI：${label}`);
+    assert.equal(aiConnectionLabel({ status: "ok", config: { schemaVersion: 2, source: { provider, apiKey: "secret", baseURL: "private", model: "model" } } }), `已接入 AI：${label}`);
   }
 });
 

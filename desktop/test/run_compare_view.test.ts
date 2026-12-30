@@ -230,7 +230,7 @@ test("模型擂台界面:按钮只列已登录的、跑着研究时禁用;没有
     assert.match(ready, /用 Codex 订阅 研究/); assert.match(ready, /用 Claude Code 研究/);
     assert.doesNotMatch(ready, /WorkBuddy \/ CodeBuddy 研究/, "没装的不列");
     assert.match(ready, /表里已有 1 次/);
-    assert.match(ready, /取数范围沿用这次的「完整」/); assert.match(ready, /不改「接入 AI」里的设置/);
+    assert.match(ready, /取数范围沿用这次的「完整」/); assert.match(ready, /不改「设置」里的模型配置/);
     assert.doesNotMatch(ready, /disabled=""/);
 
     const busy = render({ agents: [agent("cli-codex", "ready")], researchBusy: true });

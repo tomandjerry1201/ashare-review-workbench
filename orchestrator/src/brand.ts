@@ -11,7 +11,7 @@ export const PRODUCT_SLUG = "ashare-review-workbench";
 export const REPO_SLUG = "tomandjerry1201/ashare-review-workbench";
 /**
  * 本机端口:页面 / API。和 Vibe Research(5930 / 8765)错开,两个能同时开;浏览器本地存储按「地址 + 端口」分开,
- * 错开以后两边的接入 AI 设置、对话记录也不会混在一起。启动脚本、页面服务器、免安装包、提示文字都从这里取。
+ * 错开以后两边的 AI 接入设置、对话记录也不会混在一起。启动脚本、页面服务器、提示文字都从这里取。
  */
 export const UI_PORT = 5940;
 export const API_PORT = 8770;

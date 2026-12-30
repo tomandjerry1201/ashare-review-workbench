@@ -16,8 +16,8 @@ export function aiSourceName(provider: string): string {
 
 /** Saved connection identity, not a claim that the remote subscription never expires. */
 export function aiConnectionLabel(runtime: AiRuntimeRead): string {
-  if (runtime.status !== "ok" || !runtime.config) return "未接入AI，请设置";
-  return `已接入AI：${aiSourceName(runtime.config.source.provider)}`;
+  if (runtime.status !== "ok" || !runtime.config) return "未设置 AI，请到「设置」";
+  return `已接入 AI：${aiSourceName(runtime.config.source.provider)}`;
 }
 
 export function subscriptionConfig(provider: string): LlmConfig {

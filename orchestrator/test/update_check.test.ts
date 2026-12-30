@@ -64,7 +64,6 @@ test("新版提示:有新版就提示;请求只带版本号;链接按版本号�
   assert.equal(v.update_available, true);
   assert.deepEqual(v.latest, { version: "2.1.0", tag: "v2.1.0", url: "https://github.com/tomandjerry1201/ashare-review-workbench/releases/tag/v2.1.0", published_at: "2026-10-08T00:00:00Z" });
   assert.equal(v.current, "2.0.0");
-  assert.equal(v.install, "source");
   assert.equal(v.error, null);
   const savedRow = testDb(d.dataRoot).prepare("SELECT value FROM kv WHERE key = ?").get(UPDATE_STATE_KEY) as { value: string };
   const saved = JSON.parse(savedRow.value);
@@ -220,10 +219,8 @@ test("新版提示:接口给的标签带路径或怪字符就不用", async () =
   assert.equal(padded.latest?.url, "https://github.com/tomandjerry1201/ashare-review-workbench/releases/tag/v2.1.0", "前后空白去掉后再拼");
 });
 
-test("新版提示:免安装包按 package-info.json 识别;写不了盘也照样返回", async () => {
+test("新版提示:写不了盘也照样返回", async () => {
   const d = deps({ fetchImpl: fakeFetch(() => release("v2.1.0")).f });
-  fs.writeFileSync(path.join(d.repoRoot, "package-info.json"), JSON.stringify({ kind: "portable", version: "2.0.0" }));
-  assert.equal((await updateStatus(d)).install, "portable");
   const ro = tmp();
   const file = path.join(ro, "not-a-dir");
   fs.writeFileSync(file, "");
@@ -249,7 +246,6 @@ test("新版提示 API:要口令;GET / POST 走通;环境变量关掉时不联�
     assert.equal(g.code, 200);
     assert.equal(g.json.env_disabled, true);
     assert.equal(g.json.checked_at, null, "没联网");
-    assert.equal(g.json.install, "source");
     assert.ok(!JSON.stringify(g.json).includes(ctx.dataRoot), "不回传路径");
     const p = await call("POST", "/update", { action: "disable" });
     assert.equal(p.code, 200);

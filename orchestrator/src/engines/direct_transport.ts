@@ -112,17 +112,17 @@ export function publicApiFailure(error: DirectTransportError, rejectedHint: stri
   console.error(`[${tag}] 模型 API 请求失败:${error.code}${error.status !== null ? ` HTTP ${error.status}` : ""}`);
   // 跳转是地址填错了,不是"稍后再试"能好的事:单独一句,告诉用户去改地址
   if (error.code === "redirect") {
-    return { code: "api_redirect", message: "模型 API 地址返回了跳转，产品不会跟随。请到「接入 AI」把 Base URL 改成服务商文档里给出的最终地址。" };
+    return { code: "api_redirect", message: "模型 API 地址返回了跳转，产品不会跟随。请到「设置」把 Base URL 改成服务商文档里给出的最终地址。" };
   }
   if (error.code === "forbidden_address") {
-    return { code: "api_address_forbidden", message: "模型 API 地址解析到了本机或内网地址，远程访问模式下不允许连接。请到「接入 AI」改用服务商的公网地址。" };
+    return { code: "api_address_forbidden", message: "模型 API 地址解析到了本机或内网地址，远程访问模式下不允许连接。请到「设置」改用服务商的公网地址。" };
   }
   if (error.status === 401 || error.status === 403) {
-    return { code: "api_key_rejected", message: "模型 API 拒绝了当前的 API key（可能填错、已过期，或没有这个模型的权限）。请到「接入 AI」检查后重试。" };
+    return { code: "api_key_rejected", message: "模型 API 拒绝了当前的 API key（可能填错、已过期，或没有这个模型的权限）。请到「设置」检查后重试。" };
   }
   if (error.status === 429) return { code: "api_rate_limited", message: "模型 API 的调用频率或额度受限，请稍后再试。" };
   if (error.status !== null && error.status >= 400 && error.status < 500) {
-    return { code: "api_request_rejected", message: `模型 API 拒绝了这次请求（常见原因：${rejectedHint}）。请到「接入 AI」检查模型后重试。` };
+    return { code: "api_request_rejected", message: `模型 API 拒绝了这次请求（常见原因：${rejectedHint}）。请到「设置」检查模型后重试。` };
   }
   if (error.code === "network_error") return { code: "turn_failed", message: "连不上模型 API。请检查网络与 Base URL 后重试。" };
   return { code: "turn_failed", message: "模型 API 暂时没有给出可用结果，请稍后重试或换一个模型。" };

@@ -85,7 +85,7 @@ test("没写过 / 正在写 / 刚才那次没存下来;旧版是没收盘时写�
     const empty = textOf(r.html(ReviewView, { r: base, onChanged: noop }));
     assert.match(empty, /让 AI 复盘 2026-10-09/);
     assert.match(empty, /2026-10-09 还没写过 AI 复盘。/);
-    assert.doesNotMatch(empty, /先接入 AI/, "还没点就不提示");
+    assert.doesNotMatch(empty, /先到设置/, "还没点就不提示");
 
     const run = {
       id: "r1", date: "2026-10-09", settled: true, ai: "Codex订阅版", started_at: "2026-10-10T10:43:00.000Z", finished_at: null,

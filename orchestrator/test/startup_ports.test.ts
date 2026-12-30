@@ -18,7 +18,7 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const U = UI_PORT;
 const A = API_PORT;
 const local = { ui: null, api: null, uiHost: "127.0.0.1", strictUi: false };
-const SWITCH_HINT = `注意：接入 AI 里的模型 API 设置和对话记录存在浏览器里、按地址分开，在新地址要重新设置；${U} 空出来后重启，就回到原来的地址和设置。`;
+const SWITCH_HINT = `注意：「设置」页里的模型 API 设置和对话记录存在浏览器里、按地址分开，在新地址要重新设置；${U} 空出来后重启，就回到原来的地址和设置。`;
 const states = (map: Record<number, PortState>) => async (port: number) => map[port] ?? "free";
 const notRunning = async () => null;
 
@@ -268,6 +268,4 @@ test("Windows 启动器:先选端口再起两个进程,API、页面、就绪检�
   assert.match(ps, /"orchestrator\\src\\api\.ts", "--port", "\$apiPortChosen", "--host", "127\.0\.0\.1"/);
   assert.match(ps, /if \(-not \$NoOpen\) \{ Start-Process \$uiUrl \}/);
   assert.doesNotMatch(ps.slice(ps.indexOf("try {")), new RegExp(`${U}|${A}|5930|8765`), "启动流程里不再写死端口");
-  const portable = fs.readFileSync(path.join(REPO, "scripts", "portable", "start-portable.ps1"), "utf8");
-  assert.match(portable, /start\.ps1"\) -Prebuilt -NoOpen:\$NoOpen -Port \$Port -ApiPort \$ApiPort/);
 });

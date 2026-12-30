@@ -88,7 +88,7 @@ export function Layout() {
     storageSet("vr-sidebar", collapsed ? "collapsed" : "expanded");
   }, [collapsed]);
 
-  // 品牌区、「接入 AI」和底部链接固定，导航本身会滚动。窗口偏矮、二级栏目又展开时，
+  // 品牌区、「设置」和底部链接固定，导航本身会滚动。窗口偏矮、二级栏目又展开时，
   // 当前页可能刚好落在可视区外 —— 路由变化后把当前项拉回视野。
   useEffect(() => {
     const nav = navRef.current;
@@ -249,7 +249,7 @@ export function Layout() {
               {mobile && <button aria-label="关闭导航" title="关闭导航" className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-muted" onClick={closeMobileNav}><X className="h-4 w-4" /></button>}
             </div>
             {!compact && <div data-ai-identity className="mt-1.5 space-y-0.5">
-              <Link to="/settings" data-testid="ai-runtime-badge" title="查看或更改已保存的 AI 接入" className="flex min-h-6 min-w-0 items-start gap-1 py-0.5 text-[10px] leading-5 text-muted-foreground hover:text-primary">
+              <Link to="/settings" data-testid="ai-runtime-badge" title="查看或更改 AI 接入设置" className="flex min-h-6 min-w-0 items-start gap-1 py-0.5 text-[10px] leading-5 text-muted-foreground hover:text-primary">
                 <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-primary" /><span>{aiConnectionLabel(aiRuntime)}</span>
               </Link>
             </div>}
@@ -257,7 +257,7 @@ export function Layout() {
           <nav ref={navRef} aria-label="原产品板块导航" className={cn("min-h-0 flex-1 space-y-0.5 overflow-auto py-2", compact ? "px-1.5" : "px-2")}>
             {MAIN_SECTIONS.map(renderSection)}
           </nav>
-          {/* 接入 AI 固定在导航下面，不随导航滚动 */}
+          {/* 设置固定在导航下面，不随导航滚动 */}
           <div className={cn("border-t border-border py-1.5", compact ? "px-1.5" : "px-2")}>{PINNED_SECTIONS.map(renderSection)}</div>
           {flyoutSection && compact && (
             <div ref={flyoutRef} role="group" aria-label={`${flyoutSection.label}的二级栏目`}

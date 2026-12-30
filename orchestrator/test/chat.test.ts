@@ -774,7 +774,7 @@ test("本地 Agent 的内部诊断不按 message 透传，只按受控错误码�
     ),
     (e: unknown) => e instanceof ChatError
       && e.code === "agent_failed"
-      && e.message === "本地 Agent 本轮没有返回可用结果。请重试，或到「接入 AI」检查当前连接。"
+      && e.message === "本地 Agent 本轮没有返回可用结果。请重试，或到「设置」检查当前连接。"
       && !/opaque|diagnostic|secret-value/i.test(e.message),
   );
 });
@@ -787,7 +787,7 @@ test("本机 Agent 抛出未归类的原始错误(带鉴权原文与地址) → 
       { session: "t-auth", message: "复盘今天", llm: { provider: "cli-codex" } }),
     (e: unknown) => e instanceof ChatError
       && e.code === "agent_not_ready"
-      && e.message === "当前 AI 登录已失效或尚未完成。请先到「接入 AI」重新连接。"
+      && e.message === "当前 AI 登录已失效或尚未完成。请先到「设置」重新连接。"
       && !/401|Unauthorized|Missing bearer|wss?:\/\/|cf-ray|Reconnecting/i.test(e.message),
   );
 });
@@ -846,7 +846,7 @@ test("未归类错误默认不把 Authorization 头、普通上游地址或 HTML
       { session: "t-private", message: "问", llm: { provider: "deepseek", apiKey: "sk-private-test-1234567890" } }),
     (e: unknown) => e instanceof ChatError
       && e.code === "agent_not_ready"
-      && e.message === "当前 AI 登录已失效或尚未完成。请先到「接入 AI」重新连接。"
+      && e.message === "当前 AI 登录已失效或尚未完成。请先到「设置」重新连接。"
       && !/authorization|bearer|https?:\/\/|<html|bad gateway/i.test(e.message),
   );
 });
@@ -858,7 +858,7 @@ test("未归类诊断默认收口，不把未识别的内部原文交给浏览�
       { session: "t-opaque", message: "问", llm: { provider: "deepseek", apiKey: "sk-opaque-test-1234567890" } }),
     (e: unknown) => e instanceof ChatError
       && e.code === "turn_failed"
-      && e.message === "当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。"
+      && e.message === "当前 AI 暂时没有连接成功。请到「设置」检查当前连接后重试。"
       && !/opaque|diagnostic|secret-value/i.test(e.message),
   );
 });

@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
   <a href="CHANGELOG.md"><img alt="源码版本 v2.3.0" src="https://img.shields.io/badge/source-v2.3.0-F35D2B"></a>
   <img alt="A 股短线" src="https://img.shields.io/badge/market-A%20%E8%82%A1-c92a2a">
   <img alt="232 个数据端点" src="https://img.shields.io/badge/data-232%20endpoints-2f9e44">
@@ -31,9 +31,9 @@
 
 Ashare Review Workbench 是一个 A 股短线复盘与跟踪工作台。盘中在「盯盘」看持仓、自选和昨日梯队的异动；收盘后在「情绪复盘」看情绪读数，让 AI 分情绪、资金、题材、龙虎榜、龙头五段写复盘，写下明天要验证的条件，下一个交易日收盘自动对账；自己的每笔交易记进「交易日志」，按入场那天的情绪和板位回头自查。行情和统计由程序算，AI 只负责解读，每个数字都由程序核对出处；数据和记录都存在自己的电脑上。
 
-v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用同一套底座：接入 AI、个股深挖（A 股、港股、美股）、回测、产业资讯、产业研究、研报库、远程访问和免安装包都和它一样。用过旧版（v1.x，Python 版）的可以把数据导进来，见[从旧版升级](#从旧版v1x升级)。
+v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用同一套底座：AI 接入、个股深挖（A 股、港股、美股）、回测、产业资讯、产业研究、研报库和远程访问都和它一样。用过旧版（v1.x，Python 版）的可以把数据导进来，见[从旧版升级](#从旧版v1x升级)。
 
-- **10 个一级栏目**：首页、盯盘、复盘、交易日志、产业资讯、产业研究、研究工具、我的股票、资料库、接入 AI。短线相关的排在前面：「盯盘」下面是实时动态、竞价与盘中，「复盘」下面是情绪复盘、每日复盘，「交易日志」单独一个栏目；「研究工具」下面是个股深挖、多空辩论、回测、候选池，「产业研究」下面直接列出各个板块。
+- **10 个一级栏目**：首页、盯盘、复盘、交易日志、产业资讯、产业研究、研究工具、我的股票、资料库、设置。短线相关的排在前面：「盯盘」下面是实时动态、竞价与盘中，「复盘」下面是情绪复盘、每日复盘，「交易日志」单独一个栏目；「研究工具」下面是个股深挖、多空辩论、回测、候选池，「产业研究」下面直接列出各个板块。
 - **盯盘**：持仓、自选、昨日梯队、大票和成交额前十的当下读数，3 分钟涨跌超 1.5% 记急拉 / 急跌，碰到或离开涨停价记封板 / 开板；昨日涨停股 09:25 的竞价强弱，和全天六个时点的情绪路径。
 - **情绪复盘**：赚钱效应、晋级率、连板天梯、连板溢价、梯队断层、情绪周期、封板质量、题材事件树、首板名单、近 5 天题材轮动；AI 复盘与 AI 周报、明日验证（头天晚上写条件，第二天收盘自动对账）、涨停样本统计、结构变化。
 - **交易日志**：每笔交易自动对上入场那天的情绪强中弱和当时板位，按情绪环境、板位、打法、是否按计划分组看胜率；风险与纪律、复查、模式卡。只存在本机，不发给 AI。
@@ -46,7 +46,7 @@ v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用
 
 本仓库是基于 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 底座维护的 A 股复盘工作台 fork（v2.0.0+ 底座来自 Vibe Research），研究方法、数据脚本和计算口径继续跟随上游；本 fork 的主要差异：
 
-- **AI 接入与联网搜索**：新增 OpenCode Go 订阅（OpenCode Console 个人 API key + OpenAI 兼容地址，自动带 `x-opencode-session` 与产品 User-Agent）；「接入 AI」页可填 Exa API key（或 `VRA_EXA_API_KEY`），没填时沿用免费公开通道。
+- **AI 接入与联网搜索**：新增 OpenCode Go 订阅（OpenCode Console 个人 API key + OpenAI 兼容地址，自动带 `x-opencode-session` 与产品 User-Agent）；「设置」页可填 Exa API key（或 `VRA_EXA_API_KEY`），没填时沿用免费公开通道。
 - **访问控制与部署**：局域网模式增加单用户登录（scrypt 密码哈希 + HttpOnly 签名 Cookie，登录页不显示产品名或站点类型提示），未配置密码拒绝启动；支持 `/a/` 子路径挂载与 HTTPS 反向代理；生产部署用 `scripts/start --prod-static` 托管 `desktop/dist`，模板见 [`deploy/ashare-review-workbench.service`](deploy/ashare-review-workbench.service)、[`deploy/nginx.conf`](deploy/nginx.conf) 和 [`deploy/README.md`](deploy/README.md)。本机生产切换已于 2026-12-29 完成并冒烟验证。
 - **历史行情库**：可设置 `ASTOCK_HISTORY_DB` 只读接入统一 DuckDB 历史库（`/mnt/storage/data/astock/astock.db`）；未设置时回退旧 `.local/history` 派生库，设置后库不可用或必要表缺失按错误/缺口说明；运行时异步查询、维护写窗口与缺表处理见 [`docs/fork/统一历史数据源DuckDB方案_2026-12-28.md`](docs/fork/统一历史数据源DuckDB方案_2026-12-28.md)。
 - **交割单与推送**：持仓页提供世纪证券交割单导入（本机解析、`source_ref` 幂等去重、写入前备份到本机数据库 `ledger_backups` 表）；「提醒」页增加 Bark 推送（官方 `api.day.app`），key 只留本机并打码显示。
@@ -109,7 +109,7 @@ v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="assets/screenshots/2026-10-10/candidates.png" alt="候选池"><br><b>候选池</b>：按条件逐只核对指数成分股，只排除、不排名</td>
-<td width="50%" valign="top"><img src="assets/screenshots/2026-10-10/connect-ai.png" alt="接入 AI"><br><b>接入 AI</b>：第一次打开时选订阅或模型 API</td>
+<td width="50%" valign="top"><img src="assets/screenshots/2026-10-10/connect-ai.png" alt="设置"><br><b>设置</b>：第一次打开时选订阅或模型 API</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="assets/screenshots/2026-10-10/settings-import.png" alt="从旧版导入"><br><b>从旧版导入</b>：先预览、再导入，导入前自动备份</td>
@@ -138,6 +138,7 @@ v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用
 <tr><td nowrap>交易日志</td><td nowrap>—</td><td>记下自己的每笔 A 股交易（有成交明细的写进持仓流水，盈亏按流水扣掉佣金、印花税、过户费算；没有明细的只记盈亏 %），自动对上入场那天的情绪强中弱和当时板位（首板、连板、炸板、没碰涨停），按情绪环境、板位、打法、是否按计划、持有天数分组看胜率和平均每笔；<strong>风险与纪律</strong>看按计划止损估算的在险资金、权益曲线、最近 10 / 20 / 50 笔的状态、计划外交易的代价和自己的规矩有没有违反；<strong>复查</strong>列出值得回头看的单子、最大浮盈浮亏、看错了还是没执行好；<strong>模式卡</strong>把自己的打法写下来，按版本分段看业绩。只存在本机，不发给 AI</td></tr>
 <tr><td nowrap>产业资讯</td><td nowrap>资讯雷达</td><td>新闻、公司公告与事件线索，找出需要进一步核对的信息</td></tr>
 <tr><td nowrap>产业资讯</td><td nowrap>产业信号</td><td>GPU 租金、月度产业数据、原材料与招聘等上下游信号</td></tr>
+<tr><td nowrap>产业资讯</td><td nowrap>新闻快讯</td><td>东方财富 7x24 公开快讯，按北京时间与交易日自适应抓取（盘前 / 盘后适中、盘中快速、非交易日缓慢），保存在本机业务数据库，支持关键词搜索和翻页</td></tr>
 <tr><td nowrap>产业研究</td><td nowrap>20 个板块</td><td>侧栏里直接列出 20 个产业板块（点「产业研究」本身是全部板块一览），每个板块一页，配一组分步研究提示词：先让 AI 读研报，再按栏目一页页梳理技术路线、产业链和格局；可以复制到自己常用的 AI，也可以填进「问 Agent」。板块内容由你的 AI 查资料产出，产品不预先填写</td></tr>
 <tr><td nowrap>研究工具</td><td nowrap>个股深挖</td><td>选一只股票（A 股、港股、美股），分两个分页：<strong>概览</strong>直接看 K 线、财报前瞻与复盘、事件回看（A 股看业绩预告、股东增减持、回购、机构调研、龙虎榜和限售解禁，港股、美股看业绩公布前后的涨跌）；<strong>深度研究</strong>分阶段整理公司业务、财务、盈利预期、估值和风险，生成带证据的研究报告，可生成分享卡</td></tr>
 <tr><td nowrap>研究工具</td><td nowrap>多空辩论</td><td>目前只做 A 股：对照支持与反对的观点，找出遗漏的前提、风险与反证</td></tr>
@@ -148,7 +149,7 @@ v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用
 <tr><td nowrap>我的股票</td><td nowrap>提醒</td><td>A 股交易日开盘前整理盘前提醒（隔夜外围、连板股公告与停复牌、当天新股），收盘后整理收盘摘要、自选变化和到期的判据，放进收件箱，可推到系统通知或飞书 / 企业微信 / 钉钉群</td></tr>
 <tr><td nowrap>资料库</td><td nowrap>我的研报</td><td>导入、查阅和检索自己的资料，围绕资料提问并核对原文</td></tr>
 <tr><td nowrap>资料库</td><td nowrap>研究记录</td><td>按时间回看、搜索和管理研究、回测与辩论报告</td></tr>
-<tr><td nowrap>接入 AI</td><td nowrap>—</td><td>选择订阅或模型 API，测试成功后全站共用；固定在侧栏底部</td></tr>
+<tr><td nowrap>设置</td><td nowrap>—</td><td>连接 AI（订阅或模型 API）、配置数据源密钥、界面字体与更新；固定在侧栏底部</td></tr>
 </tbody>
 </table>
 
@@ -256,12 +257,12 @@ v2.0.0 起和 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 用
 
 K 线下面是「财报前瞻与复盘」（A 股、港股、美股都能看）：下一份财报的日期（A 股取东财预约披露日，公司可以改期，以交易所公告为准；港美股取 Yahoo，写明是估计日期还是公司公布的日期）、一致预期的均值和区间（A 股是全年每股收益，港美股是本季每股收益），A 股有下一期业绩预告时一并列出；过去几次财报发布后第一个交易日的涨跌（复权收盘价，含当天大盘涨跌；几份财报落在同一天的合并算一次），和此前几次的平均绝对涨跌对照，以及实际和预期差多少（A 股对照业绩预告区间，港美股对照一致预期）。数字都由计算库算出；只描述过去，不预测下一次，不出目标价。取不到的写进缺口。「问 Agent」会带上这张卡片。
 
-概览里还有「事件回看」。A 股可选七类事件——业绩预告、重要股东增持、重要股东减持、回购方案、机构调研、龙虎榜上榜、限售解禁（东财数据），列出这只股票历史上每一次事件前 5 个交易日到后 20 个交易日、相对沪深300指数的累计超额收益（每天的涨跌减去指数当天的涨跌，再累加），按「事件前 5 日 / 第 0–1 日 / 第 0–5 日 / 第 0–20 日」四档给平均、中位数和上涨占比，再画一条平均路径；业绩预告另按向好（预增、略增、扭亏、减亏）和向差（预减、略减、首亏、增亏）分组，龙虎榜按上榜席位合计净买入 / 净卖出分组，限售解禁按实际可流通股数占总股本 ≥ 1% / 不到 1% 分组。回购按方案第一次公告的日子算；机构调研按调研记录的公告日算（东财只保留近一年左右）；龙虎榜收盘后才公布，第 0 天从上榜日的下一个交易日算起，上榜当天的涨跌落在「事件前 5 日」；限售解禁另把已经排期、还没到的批次列在最上面（只列出来，不算涨跌）。港股、美股看「业绩公布」：港股按港交所披露易的末期 / 中期 / 季度业绩公告，16:00 收市后发的从下一个交易日算起（平安夜、除夕这类半日市午后发的仍算当天），对照盈富基金（跟踪恒生指数）；美股按 SEC 8-K 里的业绩公布（Item 2.02）：在「接入 AI」页填了 SEC 联系方式（英文姓名和邮箱，SEC 要求每个访问者留下）就用 SEC 官方全文检索，大银行这类也能取全；没填用东财转载的申报，大银行每年上千份债券申报翻不完，可能取不到，结果里会提示去填。第 0 天是美东提交日（多数公司收市后发，主要看「第 0–1 日」），对照 SPY；外国公司（ADR）用 6-K 报业绩，取不到；港美股日线只能取到约 10 年前，更早的事件不算。同一天的几条公告算一次；窗口里有停牌的照列、不进平均；最近的还没满 20 个交易日的只进已有的几档；两次相隔太近、窗口重叠的会标出来；少于 8 次不给平均，只列逐次结果。A 股用前复权日线，沪深300指数是价格指数、不含分红；港美股用 Yahoo 拆股调整后的收盘价，对照的 ETF 也是收盘价、不含分红。港美股的股东增减持这一版没做。回购多数公司只做过几次、机构调研只有近一年，次数常常不到 8 次，这时只列逐次结果。点「开始回看」才取数，「问 Agent」会带上结果；只描述过去，不预测、不给买卖提示。
+概览里还有「事件回看」。A 股可选七类事件——业绩预告、重要股东增持、重要股东减持、回购方案、机构调研、龙虎榜上榜、限售解禁（东财数据），列出这只股票历史上每一次事件前 5 个交易日到后 20 个交易日、相对沪深300指数的累计超额收益（每天的涨跌减去指数当天的涨跌，再累加），按「事件前 5 日 / 第 0–1 日 / 第 0–5 日 / 第 0–20 日」四档给平均、中位数和上涨占比，再画一条平均路径；业绩预告另按向好（预增、略增、扭亏、减亏）和向差（预减、略减、首亏、增亏）分组，龙虎榜按上榜席位合计净买入 / 净卖出分组，限售解禁按实际可流通股数占总股本 ≥ 1% / 不到 1% 分组。回购按方案第一次公告的日子算；机构调研按调研记录的公告日算（东财只保留近一年左右）；龙虎榜收盘后才公布，第 0 天从上榜日的下一个交易日算起，上榜当天的涨跌落在「事件前 5 日」；限售解禁另把已经排期、还没到的批次列在最上面（只列出来，不算涨跌）。港股、美股看「业绩公布」：港股按港交所披露易的末期 / 中期 / 季度业绩公告，16:00 收市后发的从下一个交易日算起（平安夜、除夕这类半日市午后发的仍算当天），对照盈富基金（跟踪恒生指数）；美股按 SEC 8-K 里的业绩公布（Item 2.02）：在「设置」页填了 SEC 联系方式（英文姓名和邮箱，SEC 要求每个访问者留下）就用 SEC 官方全文检索，大银行这类也能取全；没填用东财转载的申报，大银行每年上千份债券申报翻不完，可能取不到，结果里会提示去填。第 0 天是美东提交日（多数公司收市后发，主要看「第 0–1 日」），对照 SPY；外国公司（ADR）用 6-K 报业绩，取不到；港美股日线只能取到约 10 年前，更早的事件不算。同一天的几条公告算一次；窗口里有停牌的照列、不进平均；最近的还没满 20 个交易日的只进已有的几档；两次相隔太近、窗口重叠的会标出来；少于 8 次不给平均，只列逐次结果。A 股用前复权日线，沪深300指数是价格指数、不含分红；港美股用 Yahoo 拆股调整后的收盘价，对照的 ETF 也是收盘价、不含分红。港美股的股东增减持这一版没做。回购多数公司只做过几次、机构调研只有近一年，次数常常不到 8 次，这时只列逐次结果。点「开始回看」才取数，「问 Agent」会带上结果；只描述过去，不预测、不给买卖提示。
 
 同一家公司研究过两次以上，打开报告时可以另选一次来比较：关键数据逐条对齐，分「变了 / 新增 / 消失」，每个数都能追回各自的证据编号；报告按章节列出哪几行改了。只并列两次写了什么，不解读涨跌；证据和计算编号每次都会重新生成，比较时已经忽略。
 
 换一家 Agent 再研究同一只股票，「各次研究过程对比」能把这几次的研究过程并排看：取了多少证据、实际引用多少、报告里引了证据编号的数字有多少对得上、几个阶段资料齐全、几个阶段一次就过校验、写出了几条缺口、用了多久。只比研究过程，不比结论对错，也不比收益；不打总分、不排名次，读不到的显示「—」。取数范围不同、只跑了部分阶段时会先说明，这时数量不能直接比。
-对比出来以后，下面会列出本机已登录的订阅 Agent（Codex / Claude Code / WorkBuddy），点一下就用那家的订阅、同样的取数范围再研究这只股票，只这一次用它，不改你在「接入 AI」里的设置。对比表可以存进研究记录；研究归档旁的「本周对比周报」把近 7 天被两家以上 Agent 研究过的股票汇成一份，只存在本机。
+对比出来以后，下面会列出本机已登录的订阅 Agent（Codex / Claude Code / WorkBuddy），点一下就用那家的订阅、同样的取数范围再研究这只股票，只这一次用它，不改你在「设置」里的模型配置。对比表可以存进研究记录；研究归档旁的「本周对比周报」把近 7 天被两家以上 Agent 研究过的股票汇成一份，只存在本机。
 
 报告通过校验后可以生成「分享卡」：竖版（手机）或横版的 PNG，也能复制成文字。卡片只放这次研究取到的原始数据（股价、总市值、市盈率、市净率、营业收入、归母净利润、一致预期每股收益，各带日期和来源；同一期几个来源的值不一样就都列出，图上每项最多两个，文字版最多三个）、用了多少证据 / 来源 / 计算、哪几项数据有缺口，以及一句声明；不放报告里的判断、评分和目标价。
 
@@ -336,7 +337,7 @@ A 股最多查 30 只，持有的优先。某个来源没取到会列在「没�
 
 ## 数据与市场
 
-数据注册表共 **232 个端点、39 层**，其中 14 个是短线专用（`cn_shortline_*`）：情绪四项、情绪周期、每日读数、六张事实表、连板天梯、题材事件树、近 5 天题材轮动、首板名单、昨日涨停股当日表现、涨停结构、盘中情绪、昨日梯队、成交额前十、大市值股；已收盘的日子长期缓存，没收盘的一天标「部分」、不缓存。SEC 的 10 个端点要先在「接入 AI」页填 SEC 联系方式（或设环境变量 `VRA_SEC_CONTACT`），没填时会说明缺这一项。其余类别包括行情、K 线、逐笔、财务、一致预期、公告、研报、资金、筹码、南向资金、AH 溢价、公司资料、期权、指数、期货与大宗、事件驱动、可转债、公募基金、SEC / FINRA / CBOE、新闻、宏观、全球利率汇率、美国资金面、台股、能源与航运、产业温度计、招聘、管制与数据日历。A 股数据同步到 [a-stock-data](https://github.com/simonlin1212/a-stock-data) v3.11.1，美股 / 港股数据同步到 [global-stock-data](https://github.com/simonlin1212/global-stock-data) v2.4.0。
+数据注册表共 **232 个端点、39 层**，其中 14 个是短线专用（`cn_shortline_*`）：情绪四项、情绪周期、每日读数、六张事实表、连板天梯、题材事件树、近 5 天题材轮动、首板名单、昨日涨停股当日表现、涨停结构、盘中情绪、昨日梯队、成交额前十、大市值股；已收盘的日子长期缓存，没收盘的一天标「部分」、不缓存。SEC 的 10 个端点要先在「设置」页填 SEC 联系方式（或设环境变量 `VRA_SEC_CONTACT`），没填时会说明缺这一项。其余类别包括行情、K 线、逐笔、财务、一致预期、公告、研报、资金、筹码、南向资金、AH 溢价、公司资料、期权、指数、期货与大宗、事件驱动、可转债、公募基金、SEC / FINRA / CBOE、新闻、宏观、全球利率汇率、美国资金面、台股、能源与航运、产业温度计、招聘、管制与数据日历。A 股数据同步到 [a-stock-data](https://github.com/simonlin1212/a-stock-data) v3.11.1，美股 / 港股数据同步到 [global-stock-data](https://github.com/simonlin1212/global-stock-data) v2.4.0。
 
 | | A 股 | 美股 | 港股 |
 |---|---|---|---|
@@ -372,10 +373,10 @@ A 股最多查 30 只，持有的优先。某个来源没取到会列在「没�
 
 **各家怎么连接：**
 
-- **Codex**：`npm install -g @openai/codex`，在终端运行 `codex login`，用 ChatGPT 账号登录；回到「接入 AI」点「重新检测」，显示可用后点「测试并保存」。用 API key 登录的 Codex 不可用，避免订阅悄悄变成按量计费。
+- **Codex**：`npm install -g @openai/codex`，在终端运行 `codex login`，用 ChatGPT 账号登录；回到「设置」点「重新检测」，显示可用后点「测试并保存」。用 API key 登录的 Codex 不可用，避免订阅悄悄变成按量计费。
 - **Claude Code**：用 claude.ai 订阅登录后，设置页会自动检测；API key、Bedrock、Vertex 登录不算订阅。
 - **WorkBuddy / CodeBuddy**：装好并登录 WorkBuddy 桌面版就能直接识别，不用重复安装或登录；Windows 上装在别的盘或自定义文件夹，也会从「已安装的程序」登记或正在运行的 WorkBuddy 里找到。没有桌面版时，运行 `npm install -g @tencent-ai/codebuddy-code`，再运行 `codebuddy` 登录。仍找不到时（卡片显示「未安装」），先打开 WorkBuddy 再点「重新检测」，或在 WorkBuddy 卡片里填它的安装文件夹，或在启动前设环境变量 `CODEBUDDY_BIN`。
-- **模型 API**：「接入 AI」→「API 接入」，选供应商，填 API 地址、模型名和 key，点「测试并保存」。
+- **模型 API**：「设置」→「API 接入」，选供应商，填 API 地址、模型名和 key，点「测试并保存」。
 
 本机状态不明确时，运行 `scripts/doctor`（Windows 为 `scripts\doctor.ps1`）查看修复提示。
 
@@ -440,32 +441,15 @@ scripts/start
 
 - setup（`scripts/setup` 或 `scripts\setup-windows.cmd`）会创建 `.venv`、安装 Node / Python 依赖、初始化私有数据目录并运行体检。
 - start（`scripts/start` 或 `scripts\start.cmd`）会检查安装状态和端口，同时启动本机 API 与页面，两边都可用后打开 [http://127.0.0.1:5940](http://127.0.0.1:5940)；不需要开两个终端，按 Ctrl+C 同时关闭。
-- 端口和 Vibe Research（5930）错开，两个可以同时开，接入 AI 的设置、对话记录和登录状态也不会两边混用。环境变量沿用 Vibe Research 的 `VRA_` 前缀：在系统里全局设过 `VRA_DATA_ROOT` 的话两个产品会用同一个数据目录，只在单条命令前设置就不会。
+- 端口和 Vibe Research（5930）错开，两个可以同时开，AI 接入设置、对话记录和登录状态也不会两边混用。环境变量沿用 Vibe Research 的 `VRA_` 前缀：在系统里全局设过 `VRA_DATA_ROOT` 的话两个产品会用同一个数据目录，只在单条命令前设置就不会。
 - 端口：页面默认 5940、本机 API 默认 8770。默认端口被别的程序占用、或被系统保留（Windows 上 Hyper-V / WSL 常整段预留端口）时，会自动换一个空闲端口并在终端说明，浏览器打开的就是实际地址；已经开着一个 Ashare Review Workbench 时，会提示直接打开它。
-  - 换了端口后，「接入 AI」里的模型 API 设置和对话记录要在新地址重新设置：它们存在浏览器里，按地址分开。同样的占用情况每次换到同一个端口；默认端口空出来后重启，就回到原来的地址和设置。
+  - 换了端口后，「设置」里的模型 API 设置和对话记录要在新地址重新设置：它们存在浏览器里，按地址分开。同样的占用情况每次换到同一个端口；默认端口空出来后重启，就回到原来的地址和设置。
   - 想固定端口：`scripts/start --port 6940 --api-port 9770`（Windows：`scripts\start.cmd -Port 6940 -ApiPort 9770`），或设环境变量 `VRA_UI_PORT` / `VRA_API_PORT`。自己指定的端口不能用时直接报错，不会擅自换。
 - macOS / Linux 不想自动打开浏览器时，运行 `scripts/start --no-open`。
 - Vite 只在本机代理 `/api/*`，并在服务端补上鉴权信息。若设置了 `VRA_DATA_ROOT`，两个进程必须使用同一个值。
 - 盯盘的自动刷新、收盘取数和盘中快照都要程序开着；电脑关机或程序没开时不会运行，盘中快照过了时点补不回来。
 
 部署、接口与维护说明见 [AGENTS.md](AGENTS.md)、[deploy/README.md](deploy/README.md)（生产 systemd / nginx 部署与运维）和[统一历史数据源方案](docs/fork/统一历史数据源DuckDB方案_2026-12-28.md)；`desktop/` 是浏览器前端目录，不是桌面客户端。
-
-### 免安装版（Windows / macOS）
-
-不想装 Node、Python 和 Git，可以到 [Releases](https://github.com/tomandjerry1201/ashare-review-workbench/releases) 下载对应电脑的压缩包，包里带好了 Node 和 Python：
-
-| 电脑 | 系统要求 | 压缩包 |
-|---|---|---|
-| Windows（x64） | 64 位 Windows 10 及以上 | `AshareReviewWorkbench-<版本>-win-x64.zip` |
-| Apple 芯片 Mac | macOS 14 及以上 | `AshareReviewWorkbench-<版本>-mac-arm64.zip` |
-| Intel Mac | macOS 14 及以上 | `AshareReviewWorkbench-<版本>-mac-x64.zip` |
-
-1. 解压到任意文件夹，双击里面的 `Start-AshareReviewWorkbench.cmd`（Windows）或 `Start-AshareReviewWorkbench.command`（macOS）。会开一个命令行 / 终端窗口，浏览器自动打开 [http://127.0.0.1:5940](http://127.0.0.1:5940)（5940 被占用时自动换一个端口，以窗口里显示的地址为准）；关掉那个窗口就退出。
-2. 包没有代码签名，第一次打开会被系统拦：Windows 弹出「Windows 已保护你的电脑」时点「更多信息」→「仍要运行」；macOS 提示无法验证开发者时，在终端运行 `xattr -dr com.apple.quarantine <解压出来的文件夹>`，再双击启动。
-3. 交易记录、复盘、研究记录和设置都存在这个文件夹的 `.local` 里（macOS 的访达默认不显示以点开头的文件夹，按 Command+Shift+. 就能看到）。升级时把新版本解压到新文件夹，把旧文件夹里的 `.local` 整个复制过去，再从新文件夹启动；确认没问题再删旧文件夹。
-4. 接入 AI 和源码版一样：沿用电脑上已登录的 Claude Code / Codex / WorkBuddy，或在「接入 AI」填模型 API。
-
-每个压缩包旁边有同名的 `.sha256` 文件，可核对下载是否完整。免安装版只在本机打开，不开放局域网；要局域网或云端访问、或用的是 Linux / 更早的 macOS，请用上面的源码安装。
 
 ### 远程访问（云端电脑）
 
@@ -508,9 +492,9 @@ scripts/start --remote --no-open --public-url https://<平台给页面端口（�
 
 旧版 v1.x 是 Python 程序（数据在 `~/.duanxian-agents`，页面在 8910 端口），新版是另一套程序，不能原地升级：
 
-- 重新克隆仓库，或下载免安装包，按上面的步骤安装。旧版的文件夹和数据目录不用删，新版不会改动它们。
+- 重新克隆仓库，按上面的步骤安装。旧版的文件夹和数据目录不用删，新版不会改动它们。
 - 页面地址从 `http://127.0.0.1:8910` 换成 `http://127.0.0.1:5940`（本机 API 在 8770）。
-- 旧版数据：到「接入 AI」页最下面的「从旧版导入」，先预览、再导入。能导的有交易记录、交易日志设置（费率、规矩、账户规模）、模式卡（带全部版本）、AI 复盘、明日验证条件、盘中快照和个股深挖；导入前把涉及种类的现有记录快照备份到本机数据库的 `ledger_backups` 表（备份标识 `ledger/旧版导入备份-日期`），旧版的文件只读。不导的（方向命中评估、涨停池存档、各种缓存、回测结果、被拒的复盘）在预览里列出数量和原因。旧版设过 `ASTOCK_DATA_HOME` 的，导入时默认去那里找。
+- 旧版数据：到「设置」页最下面的「从旧版导入」，先预览、再导入。能导的有交易记录、交易日志设置（费率、规矩、账户规模）、模式卡（带全部版本）、AI 复盘、明日验证条件、盘中快照和个股深挖；导入前把涉及种类的现有记录快照备份到本机数据库的 `ledger_backups` 表（备份标识 `ledger/旧版导入备份-日期`），旧版的文件只读。不导的（方向命中评估、涨停池存档、各种缓存、回测结果、被拒的复盘）在预览里列出数量和原因。旧版设过 `ASTOCK_DATA_HOME` 的，导入时默认去那里找。
 - 导入前先按新版规则预演：会算不了的、已记的标注会被顶掉的、和已记的成交一模一样（可能记重）的，预览里先列出来；不合新版规则的（读不出的文件、符号链接、超过 30MB、卖出超过持有、代码或价格不对、B 股等）跳过并写原因。可以重复导，导过的按来源跳过。
 - AI 要重新接一次：Claude Code、Codex、WorkBuddy 订阅直接用本机已登录的官方 CLI；旧版产品专用的 Codex 登录不再使用。
 - 旧版的启动方式（`scripts/manage.py`、`启动 Ashare Review Workbench.command / .cmd`）和 `VIBE_ALLOW_HOSTS` 不再使用；局域网和远程访问的开法见上文。
@@ -554,7 +538,7 @@ Cursor：在 `~/.cursor/mcp.json`（只给某个项目用就放项目里的 `.cu
 
 共 8 个工具：7 个只读（端点列表、取数、研究状态、报告、证据、研究列表、知识档案），1 个发起研究（目前只支持 A 股）。连接时会附上使用说明；出错时会写明能不能重试、下一步怎么做。
 
-- 发起研究用这台电脑的**后台默认 AI 来源**，页面「接入 AI」里的选择不算：在 `.local/config.json` 写 `provider.profile`（如 `cli-claude`），或者添加时带上环境变量，例如 `claude mcp add ashare-review-workbench -e VRA_PROVIDER=cli-claude -- node …`、`codex mcp add ashare-review-workbench --env VRA_PROVIDER=cli-codex -- node …`。研究会消耗所选 AI 的额度。
+- 发起研究用这台电脑的**后台默认 AI 来源**，页面「设置」里的选择不算：在 `.local/config.json` 写 `provider.profile`（如 `cli-claude`），或者添加时带上环境变量，例如 `claude mcp add ashare-review-workbench -e VRA_PROVIDER=cli-claude -- node …`、`codex mcp add ashare-review-workbench --env VRA_PROVIDER=cli-codex -- node …`。研究会消耗所选 AI 的额度。
 - 只取数、读报告和证据不需要 AI。
 
 ## 安全与隐私
@@ -572,8 +556,8 @@ Cursor：在 `~/.cursor/mcp.json`（只给某个项目用就放项目里的 `.cu
 - 研究阶段没有网络，只能用 5 个受控工具；取数由编排器用受控脚本完成，原始响应落盘并记录哈希。
 - 本机 API 默认只绑定 `127.0.0.1`，写请求必须鉴权并使用 JSON。
 - 隐私模式（右上角眼睛图标）：录屏、截图前打开，金额、股数、成本价和交易日志里自己写的价位显示成 ••••（输入框按密码样式显示），百分比照常；交易日志的权益曲线不画。只遮屏幕显示，不影响计算和发给 AI 的内容；对话按措辞识别，个别说法可能遮不到。
-- 新版提示：每天访问一次 GitHub 接口（没查成隔一小时再试），查有没有新的正式版本，请求里只带当前版本号；可在「接入 AI」页最下面关掉，或设环境变量 `VRA_UPDATE_CHECK=0`（完全不联网）。
-- SEC 联系方式（选填）：在「接入 AI」页填了才有，存在数据目录的 `sec-contact.json`（只在本机、只有自己可读），只交给要访问 SEC 的取数，放进发往 SEC 的请求头；页面上只显示打码后的样子。也可以用环境变量 `VRA_SEC_CONTACT` 设置，设了以环境变量为准。
+- 新版提示：每天访问一次 GitHub 接口（没查成隔一小时再试），查有没有新的正式版本，请求里只带当前版本号；可在「设置」页最下面关掉，或设环境变量 `VRA_UPDATE_CHECK=0`（完全不联网）。
+- SEC 联系方式（选填）：在「设置」页填了才有，存在数据目录的 `sec-contact.json`（只在本机、只有自己可读），只交给要访问 SEC 的取数，放进发往 SEC 的请求头；页面上只显示打码后的样子。也可以用环境变量 `VRA_SEC_CONTACT` 设置，设了以环境变量为准。
 - 防篡改核对：研究结果和台账记录的指纹登记在数据目录的 `audit/chain.jsonl`，只在本机，不上传。它能发现绕开软件的改动，但防不住能同时改写登记簿的人——要防这一点，把页面给的链头另存到别处。
 - 输出只包含数据、分析框架、情景概率、待验证条件和裁决点，不提供建仓、加减仓、目标价或止损位；交易日志里的止损和目标价是你自己写的计划，程序只拿来对账。
 
@@ -582,7 +566,7 @@ Cursor：在 `~/.cursor/mcp.json`（只给某个项目用就放项目里的 `.cu
 - 盯盘：v2.0.0 开发和截图都在 2026-10-10、10-11（周末），实时刷新、盘中异动、昨日梯队「封没封」和到点自动存快照还没在交易时段实测过；README 里「竞价与盘中」的截图用的是旧版 2026-09-23 交易时段存下、再导进来的快照。
 - AI 复盘和 AI 周报：2026-10-10 只用 Claude Code 订阅实测过（复盘 4 版、周报 3 版）；Codex、WorkBuddy 和模型 API 还没在这两个功能上跑过。
 - 从旧版导入：用一份真实旧数据的副本实测过预览和导入；旧版其他写法的文件会在预览里列为跳过并写原因。
-- 提供源码和 Windows / macOS 免安装包，界面都是本地浏览器页面。免安装包没有代码签名，发版时在 GitHub Actions 上构建、冒烟通过才上传，没在实机上验收。
+- 纯 web：提供源码 + 本地浏览器页面（也可远程模式部署到云端电脑打开），不提供桌面客户端或免安装包。
 - 内置模型 API 模板都还没用真实 key 实测；没跑过兼容矩阵的模板不会标成「已实测」。三家订阅的实测范围见 [CHANGELOG](CHANGELOG.md)。
 - Windows 11 原生支持已接入：PowerShell 初始化 / 启动脚本、Windows 路径与进程处理、受控研究工具链。CI 配置包含 `windows-latest` / `macos-latest` / `ubuntu-latest`，Windows 跑的是选定的跨平台契约测试，并非全部后端测试。仍未在 Windows 实机验收，也尚未验证正常退出后的 Job Object 子进程回收保证。Windows 10 未验证。
 - 港股、美股六阶段研究和 Vibe Research 是同一套代码：Vibe Research v2.1.0 发布前用 Claude Code 订阅各真跑了一只完整研究（苹果、腾讯控股），美股按现在的判分硬测试全部通过（报告数字 142/142 对上出处），港股只差一项：报告里还有 3 处数字真没标出处。其他 AI 来源还没在港股、美股上跑过硬测试。研究过去某天的港股时，东财会把旧报告期的公告日改成之后再次披露的日期，按公告日筛选会保守地丢掉这些期，近四季合计可能算不出（只会少用数据，不会用到研究日之后才公布的数）。ADR 与本地股的换股比例本版不处理。
@@ -737,13 +721,13 @@ npm run build --prefix desktop
 <tbody>
 <tr><td nowrap>程序</td><td>Python 后端 + React 网页，内置 OpenAI Codex Harness 当 Agent 底座</td><td>换到 Vibe Research v2.1.0 的底座（Node + React，Python 只做计算和取数），不再内置 Codex Harness</td></tr>
 <tr><td nowrap>页面地址</td><td><code>http://127.0.0.1:8910</code></td><td><code>http://127.0.0.1:5940</code>（本机 API 在 8770），和 Vibe Research 错开</td></tr>
-<tr><td nowrap>数据目录</td><td><code>~/.duanxian-agents</code>、<code>~/.ashare-review-workbench-agent</code> 和浏览器本地存储</td><td>仓库里的 <code>.local/</code>（免安装包在解压出来的文件夹里）；旧数据用「从旧版导入」</td></tr>
+<tr><td nowrap>数据目录</td><td><code>~/.duanxian-agents</code>、<code>~/.ashare-review-workbench-agent</code> 和浏览器本地存储</td><td>仓库里的 <code>.local/</code>；旧数据用「从旧版导入」</td></tr>
 <tr><td nowrap>盯盘</td><td>盘面数据、实时动态、昨日梯队、盘中核验</td><td>实时动态（持仓、自选、昨日梯队、大票、成交额、盘中异动）+ 竞价与盘中（竞价强弱、全天六个时点的情绪路径），快照到点自动存</td></tr>
 <tr><td nowrap>复盘</td><td>复盘报告、首板分析、近 5 天热度、历史统计</td><td>情绪复盘 8 个分页（今日情绪、AI 复盘、AI 周报、近 5 天、情绪历史、明日验证、涨停样本、结构变化）+ 每日复盘；AI 复盘分五段写，每个数字由程序核对</td></tr>
 <tr><td nowrap>交易日志</td><td>在「我的股票」下</td><td>单独一个栏目：自动对上入场日的情绪和板位，另有风险与纪律、复查、模式卡；不发给 AI</td></tr>
 <tr><td nowrap>其他栏目</td><td>资讯雷达、个股研究与多空辩论、回测、持仓自选、研究记录</td><td>另有产业信号、产业研究（20 个板块）、六阶段个股研究（A 股、港股、美股）、候选池、事件日历、定时提醒、我的研报</td></tr>
-<tr><td nowrap>接入 AI</td><td>Codex 用产品专用登录；模型 API 要支持 Responses API</td><td>Claude Code、Codex、WorkBuddy 订阅直接用本机已登录的官方 CLI；模型 API 走 Chat Completions</td></tr>
-<tr><td nowrap>安装方式</td><td>源码 + <code>scripts/manage.py</code>，或双击启动脚本</td><td>源码 <code>scripts/setup</code> + <code>scripts/start</code>，另有 Windows / macOS 免安装包；可以装在云端电脑上远程打开</td></tr>
+<tr><td nowrap>设置</td><td>Codex 用产品专用登录；模型 API 要支持 Responses API</td><td>Claude Code、Codex、WorkBuddy 订阅直接用本机已登录的官方 CLI；模型 API 走 Chat Completions</td></tr>
+<tr><td nowrap>安装方式</td><td>源码 + <code>scripts/manage.py</code>，或双击启动脚本</td><td>源码 <code>scripts/setup</code> + <code>scripts/start</code>，纯 web，不提供免安装包；可以装在云端电脑上远程打开</td></tr>
 </tbody>
 </table>
 
@@ -757,6 +741,6 @@ npm run build --prefix desktop
 
 ## License
 
-Apache-2.0，详见 [LICENSE](LICENSE)。v2.0.0 起的底座来自同一作者的 [Vibe Research](https://github.com/simonlin1212/Vibe-Research)（MIT），原许可声明见 [NOTICE](NOTICE)。
+MIT，详见 [LICENSE](LICENSE)。v2.0.0 起的底座来自同一作者的 [Vibe Research](https://github.com/simonlin1212/Vibe-Research)（MIT），原许可声明见 [NOTICE](NOTICE)。
 
 **作者：** Simon 林 · X [@linsizhen](https://x.com/linsizhen) · 邮箱：[simonlin0423@gmail.com](mailto:simonlin0423@gmail.com)

@@ -1,4 +1,4 @@
-﻿# -Prebuilt:用已经打包好的页面(desktop\dist,由 vite preview 提供),不起开发服务器。免安装包用它
+﻿# -Prebuilt:用已经打包好的页面(desktop\dist,由 vite preview 提供),不起开发服务器
 # -NoOpen:启动后不自动打开浏览器
 # -Port / -ApiPort:页面 / 本机 API 端口。默认 5940 / 8770(orchestrator/src/brand.ts 的 UI_PORT / API_PORT,和 Vibe Research 的 5930 / 8765 错开)，被占用或被系统保留时自动换一个空闲的；指定了就只用它
 param([switch]$Prebuilt, [switch]$NoOpen, [int]$Port = 0, [int]$ApiPort = 0)

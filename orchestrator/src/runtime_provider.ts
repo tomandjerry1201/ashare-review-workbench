@@ -225,7 +225,7 @@ export function defaultLlm(repoRoot: string, dataRoot: string, baseEnv: NodeJS.P
     const legacy = pc.ignoredLegacy.some((k) => k === "provider.auth" || k === "VRA_PROVIDER_AUTH")
       ? "（v1 的产品专用 Codex 登录已移除；要用 Codex 订阅，请选「Codex 订阅」即 cli-codex，它用你自己在本机登录的 Codex CLI）" : "";
     throw new RuntimeProviderError("ai_source_not_configured",
-      `还没有选择 AI 来源：请在页面「接入 AI」里选一个，或在 <数据根>/config.json 写 provider.profile、或设环境变量 VRA_PROVIDER${legacy}`);
+      `还没有选择 AI 来源：请在页面「设置」里选一个，或在 <数据根>/config.json 写 provider.profile、或设环境变量 VRA_PROVIDER${legacy}`);
   }
   const renamed = renamedProviderHint(id);
   if (renamed) throw new RuntimeProviderError("provider_renamed", renamed);

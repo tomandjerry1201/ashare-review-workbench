@@ -9,7 +9,7 @@
  * 🔴 **后端鉴权不在这里**:访问底座用的 Bearer token 由 Vite 代理注入,浏览器侧不持有
  *    (见 vite.config.ts)。⚠️ 别把它跟**模型 key** 混为一谈 —— 那是两件事:
  *    底座 token 浏览器永远拿不到;模型 key 是**用户自己的**,存在他自己的 localStorage 里,
- *    随请求发给本机后端、用完即弃(见 llmStore.ts 与「接入 AI」页)。
+ *    随请求发给本机后端、用完即弃(见 llmStore.ts 与「设置」页)。
  */
 import { readAiRuntime, type ExecutionMode, type LlmConfig } from "./llmStore.ts";
 import {
@@ -88,19 +88,19 @@ export function friendlyAgentError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   const code = error instanceof ApiError ? error.code : "";
   if (code === "agent_probe_failed") {
-    return "当前 AI 状态检测未完成，请重试；若持续失败，请到「接入 AI」检查运行环境。现有登录不会被清除。";
+    return "当前 AI 状态检测未完成，请重试；若持续失败，请到「设置」检查运行环境。现有登录不会被清除。";
   }
   if (code === "agent_not_ready" || code === "agent_not_authenticated" || AGENT_AUTH_ERROR.test(raw)) {
-    return "当前 AI 登录已失效或尚未完成。请先到「接入 AI」重新连接。";
+    return "当前 AI 登录已失效或尚未完成。请先到「设置」重新连接。";
   }
   if (AGENT_TRANSPORT_DETAIL.test(raw)) {
-    return "当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。";
+    return "当前 AI 暂时没有连接成功。请到「设置」检查当前连接后重试。";
   }
   if (SAFE_AGENT_MESSAGE_CODES.has(code)) return raw;
   if (code === "bad_llm" || code === "bad_template") {
-    return "当前 AI 配置无法使用。请到「接入 AI」检查模型与连接配置后重试。";
+    return "当前 AI 配置无法使用。请到「设置」检查模型与连接配置后重试。";
   }
-  return "当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。";
+  return "当前 AI 暂时没有连接成功。请到「设置」检查当前连接后重试。";
 }
 
 const isAgentPath = (path: string): boolean =>
@@ -209,13 +209,13 @@ function requestRuntime(llm?: unknown): { llm: unknown; executionMode: Execution
   const r = readAiRuntime();
   if (llm !== undefined) return { llm, executionMode: "agent" };
   if (r.status === "broken") {
-    throw new ApiError("本机存的模型配置读不懂了 —— 请到「接入 AI」重新选一次", 400, "llm_broken");
+    throw new ApiError("本机存的模型配置读不懂了 —— 请到「设置」重新选一次", 400, "llm_broken");
   }
   if (r.status === "unavailable") {
-    throw new ApiError("浏览器不让读本地存储（隐私模式？）—— 「接入 AI」的配置这一轮用不了", 400, "llm_unavailable");
+    throw new ApiError("浏览器不让读本地存储（隐私模式？）—— 「设置」的配置这一轮用不了", 400, "llm_unavailable");
   }
   if (r.status === "none" || !r.config) {
-    throw new ApiError("请先到「接入 AI」选择订阅或 API，连接成功后再使用 AI 功能", 409, "ai_not_configured");
+    throw new ApiError("请先到「设置」选择订阅或 API，连接成功后再使用 AI 功能", 409, "ai_not_configured");
   }
   return { llm: r.config.source, executionMode: "agent" };
 }
@@ -228,7 +228,7 @@ interface CallOptions {
 }
 
 function timeoutError(agentPath: boolean, timeoutMs: number): ApiError {
-  if (agentPath) return new ApiError("当前 AI 请求超时，请到「接入 AI」检查后重试。", 0, "timeout");
+  if (agentPath) return new ApiError("当前 AI 请求超时，请到「设置」检查后重试。", 0, "timeout");
   return new ApiError(`请求超时（${timeoutText(timeoutMs)}），请重试`, 0, "timeout");
 }
 
@@ -256,7 +256,7 @@ async function rawCall<T>(path: string, init: RequestInit | undefined, timeoutMs
       if (linked.didTimeout()) throw timeoutError(agentPath, timeoutMs);
       // fetch 只在网络层失败时抛。这里不能静默成空数据,否则页面把"连不上"渲染成"没有数据"
       if (agentPath) {
-        throw new ApiError("当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。", 0, "network");
+        throw new ApiError("当前 AI 暂时没有连接成功。请到「设置」检查当前连接后重试。", 0, "network");
       }
       throw new ApiError(`连接不到编排器 API:${e instanceof Error ? e.message : String(e)}`, 0, "network");
     }
@@ -266,7 +266,7 @@ async function rawCall<T>(path: string, init: RequestInit | undefined, timeoutMs
     } catch {
       // 代理错误页是 HTML,直接 res.json() 会炸在 "Unexpected token <",把真正原因埋掉
       if (agentPath) {
-        throw new ApiError("当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。", res.status, "bad_response");
+        throw new ApiError("当前 AI 暂时没有连接成功。请到「设置」检查当前连接后重试。", res.status, "bad_response");
       }
       throw new ApiError(`返回不是 JSON:${text.slice(0, 120)}`, res.status, "bad_response");
     }
@@ -307,10 +307,10 @@ async function ensureSelectedLocalAgentReady(llm: unknown, signal?: AbortSignal)
   if (status?.available) return;
   const name = status?.name ?? (provider === "cli-codex" ? "Codex" : "本地 Agent");
   const message = status?.status === "not_installed"
-    ? `当前选择的 ${name} 尚未安装。请先到「接入 AI」完成连接。`
+    ? `当前选择的 ${name} 尚未安装。请先到「设置」完成连接。`
     : !status || status.status === 'probe_failed'
-      ? '当前 AI 状态检测未完成，请重试；若持续失败，请到「接入 AI」检查运行环境。现有登录不会被清除。'
-      : "当前 AI 登录已失效或尚未完成。请先到「接入 AI」重新连接。";
+      ? '当前 AI 状态检测未完成，请重试；若持续失败，请到「设置」检查运行环境。现有登录不会被清除。'
+      : "当前 AI 登录已失效或尚未完成。请先到「设置」重新连接。";
   const code = status?.status === "not_installed" ? "agent_not_installed"
     : !status || status.status === "probe_failed" ? "agent_probe_failed" : "agent_not_ready";
   throw new ApiError(message, 409, code);
@@ -570,7 +570,7 @@ export const backend = {
    *    而界面上每页各自干净，这种不一致从界面上完全看不出来。
    */
   /**
-   * 一轮对话。`llm` = 用户自己在「接入 AI」里配的那一份；不给则读取全局 AI 来源。
+   * 一轮对话。`llm` = 用户自己在「设置」里配的那一份；不给则读取全局 AI 来源。
    * 🔴 key 随请求发给**本机**后端，用完即弃：不写配置文件、不进日志、不入账本。
    */
   chat: async (message: string, session = "default", signal?: AbortSignal, llm?: unknown) => {
@@ -705,7 +705,7 @@ export const backend = {
    * 🔴 这条链路后端一直都有，界面却**没有任何入口** —— 用户完全不知道产品能生成
    *    带证据链、确定性计算、数据缺口与裁决点的正式研究；「我的研报」只是上传外部文件的归档柜。
    * ⚠️ 它会真的花模型额度、跑十几分钟，所以必须由用户显式点，不能页面一打开就跑。
-   * `llm` 给了就只这一次用它（研究对比里「请另一家 Agent 也研究这只」），不改「接入 AI」里存的设置。
+   * `llm` 给了就只这一次用它（研究对比里「请另一家 Agent 也研究这只」），不改「设置」里存的设置。
    */
   startResearch: (body: { symbol: string; company_name?: string; market?: string; endpoints?: "core" | "full"; knowledge?: "on" | "off"; stages?: string[] }, llm?: LlmConfig) => {
     const runtime = requestRuntime(llm);

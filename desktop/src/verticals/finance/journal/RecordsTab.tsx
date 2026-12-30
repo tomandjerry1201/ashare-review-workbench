@@ -145,7 +145,7 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
         <p className="mt-2 text-[12px]">
           有券商交割单?<Link to="/my-stocks?tab=hold&import=1" className="text-primary hover:underline">从交割单导入</Link>
         </p>
-        <p className="mt-2 text-[12px]">用过旧版 Ashare Review Workbench?到<Link to="/settings" className="text-primary hover:underline">「接入 AI」</Link>页最下面的「从旧版导入」把以前的记录搬过来。</p>
+        <p className="mt-2 text-[12px]">用过旧版 Ashare Review Workbench?到<Link to="/settings" className="text-primary hover:underline">「设置」</Link>页最下面的「从旧版导入」把以前的记录搬过来。</p>
       </div>
     );
   }

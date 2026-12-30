@@ -1,10 +1,9 @@
 /**
  * 新版提示(后端 GET/POST /update)。后端每天去 GitHub 查一次最新正式发布(没查成隔一小时再试);
- * 这里只负责把「有新版」说成人话:免安装包和源码安装的升级做法不一样。
+ * 这里只负责把「有新版」说成人话:纯 web 源码部署的升级做法。
  */
 export interface UpdateInfo {
   current: string;
-  install: "portable" | "source";
   enabled: boolean;
   env_disabled: boolean;
   skip_version: string | null;
@@ -28,11 +27,9 @@ export function onUpdateChanged(fn: (u: UpdateInfo) => void): () => void {
   return () => window.removeEventListener(UPDATE_CHANGED, h);
 }
 
-/** 升级做法:免安装包 = 下载新包解压到新文件夹再搬 .local;源码 = git pull 后重跑 setup */
-export function upgradeSteps(install: UpdateInfo["install"]): string {
-  return install === "portable"
-    ? "下载新的免安装包，解压到一个新文件夹，把旧文件夹里的 .local 整个复制过去，再双击新文件夹里的启动文件。你的设置和记录都在 .local 里（Mac 的访达默认不显示以点开头的文件夹，按 Command+Shift+. 就能看到）。"
-    : "先备份 .local，在仓库目录运行 git pull，再重新运行一次 setup（scripts/setup，Windows 用 scripts\\setup-windows.cmd）。";
+/** 升级做法:先备份 .local，再 git pull 并重跑 setup */
+export function upgradeSteps(): string {
+  return "先备份 .local，在仓库目录运行 git pull，再重新运行一次 setup（scripts/setup，Windows 用 scripts\\setup-windows.cmd）。";
 }
 
 /** 设置页的状态一句话:关着 / 没查过 / 查失败 / 已是最新 / 有新版 / 这一版已跳过 */

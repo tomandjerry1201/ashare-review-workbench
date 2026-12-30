@@ -10,8 +10,8 @@
 
 本地运行的 A 股短线复盘与跟踪工作台:浏览器页面 + 本机服务 + 六阶段研究编排器 + Python 取数层 + 确定性计算库(`calc/`)。
 短线功能在三个一级栏目:盯盘(实时动态、竞价与盘中)、复盘(情绪复盘、每日复盘)、交易日志;其余栏目(个股深挖、回测、产业资讯、
-产业研究、资料库、接入 AI、远程访问、免安装包)与 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 是同一套底座。
-v1.x 是另一套 Python 程序,v2.0.0 起换成现在的代码;老用户在「接入 AI」页「从旧版导入」迁数据。
+产业研究、资料库、设置、远程访问)与 [Vibe Research](https://github.com/simonlin1212/Vibe-Research) 是同一套底座。
+v1.x 是另一套 Python 程序,v2.0.0 起换成现在的代码;老用户在「设置」页「从旧版导入」迁数据。
 
 研究的「大脑」可以换,换了以后受控工具、方法论、校验与合规 gate 都是同一套:
 
@@ -42,16 +42,12 @@ scripts/start     # Windows:scripts\start.cmd
   换了页面端口时,浏览器里存的模型 API 设置和对话记录按地址分开,要在新地址重新设置(终端会提醒;默认端口空出来后重启就回到原来的);
   要固定端口用 `--port` / `--api-port`(Windows `-Port` / `-ApiPort`)或环境变量 `VRA_UI_PORT` / `VRA_API_PORT`,指定的端口不能用时直接报错。
   启动时提示「已经有一个 Ashare Review Workbench 在运行」:让使用者直接打开那个地址,不要终止别的进程去抢端口。
-- 页面打开后到左侧栏最下方的「接入 AI」选大脑并做一次真实对话测试,测试通过才会保存。
+- 页面打开后到左侧栏最下方的「设置」选大脑并做一次真实对话测试,测试通过才会保存。
   本机 CLI 要先由使用者本人登录(`claude` / `codex login` / `codebuddy`);登录发生在使用者自己的终端和浏览器里,你不代填、不转存任何账号信息。
 - Windows 上 WorkBuddy 装在别的盘也会从「已安装的程序」登记或正在运行的 WorkBuddy 里自动找到;
-  仍显示「未安装」时:先打开 WorkBuddy 再点「重新检测」,或在「接入 AI」的 WorkBuddy 卡片里填它的安装文件夹,
+  仍显示「未安装」时:先打开 WorkBuddy 再点「重新检测」,或在「设置」的 WorkBuddy 卡片里填它的安装文件夹,
   或在启动前设环境变量 `CODEBUDDY_BIN` / `CLAUDE_BIN` / `CODEX_BIN`(设了就只认它)。
 - 所有私有数据(配置、运行产物、对话、台账、上传资料)都在 `.local/`,已被 git 忽略。不要把它提交、打包或发给任何第三方。
-- 使用者不想装 Node / Python / git 时,让他到 Releases 下载免安装包(Windows x64 / Apple 芯片 / Intel Mac),解压后双击 `Start-AshareReviewWorkbench`;
-  数据在包文件夹的 `.local/`,升级 = 新版本解压到新文件夹再把 `.local/` 整个复制过去。包由 `.github/workflows/portable.yml` 构建
-  (本机构建:`node scripts/portable/build.mts`;冒烟:`node scripts/portable/smoke.mts <解压出来的目录>`),
-  包里 Node / Python 的版本、下载地址和 SHA256 只写在 `scripts/portable/runtimes.json`,升级运行时只改这一个文件。
 - 页面每天查一次 GitHub 最新正式版本(只带版本号;没查成隔一小时再试);设环境变量 `VRA_UPDATE_CHECK=0` 完全不联网。
 
 ## 3. 在你自己的云端电脑上部署(Muse 一类个人云端 Agent)
@@ -100,6 +96,7 @@ scripts/start --remote --no-open --public-url https://<平台给页面端口(默
 | 整体架构、编排器、命令行跑一次研究 | [`orchestrator/README.md`](orchestrator/README.md) |
 | 让你自己的 Agent 直接调取数与研究(MCP 8 个工具、本机 HTTP API) | [`orchestrator/README.md`](orchestrator/README.md)「服务层与接口」 |
 | 模型接入、provider 模板、兼容性测试 | [`docs/upstream/model-access.md`](docs/upstream/model-access.md)、[`providers/README.md`](providers/README.md) |
+| 数据源/口径矩阵与每日维护计划 | [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) — 历史行情库 19 张表 + 待建表 + 分钟 Parquet 的权威来源/主口径/缺口/维护流程先查这里 |
 | 取数脚本、端点与数据源 | [`.agents/skills/data-access/SKILL.md`](.agents/skills/data-access/SKILL.md) |
 | 确定性计算函数契约 | [`calc/SPEC.md`](calc/SPEC.md) |
 | 研究运行的磁盘契约(manifest / evidence / calculations / report) | [`methodology/constitution.md`](methodology/constitution.md) §4 |
@@ -171,7 +168,7 @@ Python 用安装时建的虚拟环境；mypy 的安装与约定见 [`docs/upstre
 - 本地工作台左下角显示品牌官网 `https://phoenixtree.ai/`(新标签页打开;折叠侧栏保留可访问图标),不扩展为其他推广入口。
 - 对外定位:可接入多种 Agent 大脑的本地 A 股短线复盘与跟踪工作台。必须区分「大脑」(本机订阅 Agent 或模型 API)与产品本身,
   不能把产品说成一次 API 问答的包装。
-- 不提供 Mac 原生客户端(`.app` / `.dmg`);桌面使用走源码 + 本地浏览器页面或免安装包。
+- 纯 web:只提供源码 + 本地浏览器页面(或云端远程打开),不提供桌面客户端、免安装包或 Mac 原生客户端(`.app` / `.dmg`)。
 - 新建 Release、删除历史安装包、改仓库简介都需要仓库主人单独授权。
 - 用户要求「打开给我看」时打开可见的浏览器页;无头浏览器只用于短时自动化验证,完成后关闭。
 

@@ -40,14 +40,11 @@ const PY_IMPORTS = "requests, pandas, lxml, akshare, baostock, mootdx.quotes";
 const NET_PROBE_ENDPOINT = "tx_quote";
 /**
  * 不扫的目录。
- * 🔴 `payload` / `release` 是**桌面外壳的构建产物**(装配好的载荷、打好的 App)。
- *    它们里面是三万多个文件(整棵 Python + 引擎二进制),不排掉就会把 SCAN_MAX_FILES 的
- *    额度吃光 —— 表现是"密钥扫描 warn:文件数超过 5000,已截断未全扫",**真正的源码反而没扫到**。
- *    ⚠️ 跳过它们不降低覆盖:`payload/app` 是按清单从仓库源文件拷过去的副本,原件本来就在扫描范围内;
- *    另外两块(Python 依赖、引擎二进制)是第三方产物,不是我们的产品文件。
+ * 🔴 `payload` / `release` 是旧打包配置留下的目录名；若将来出现构建产物，它们可能包含上万第三方文件，
+ *    不排掉就会把 SCAN_MAX_FILES 的额度吃光，表现是"密钥扫描 warn:文件数超过 5000,已截断未全扫"。
  */
 const SCAN_SKIP_DIRS = new Set([".local", "node_modules", ".venv", ".git", "assets", "__pycache__", ".pytest_cache", "test", "tests", "dist", "htmlcov", "payload", "release"]);
-/** 只在产品根下跳过:免安装包自带的 Node / Python 运行时(第三方产物,文件上万,会把额度吃光;别处同名目录照扫) */
+/** 只在产品根下跳过:随包附带的 Node / Python 运行时(第三方产物,文件上万,会把额度吃光;别处同名目录照扫) */
 const SCAN_SKIP_ROOT_DIRS = new Set(["runtime"]);
 const SCAN_SKIP_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".pdf", ".ico", ".woff", ".woff2", ".zip", ".gz", ".lock"]);
 const SCAN_MAX_BYTES = 2 * 1024 * 1024;
@@ -249,7 +246,7 @@ export async function runDoctor(opts: {
     id: "local_agents", title: "本机订阅 Agent",
     status: probeError ? "warn" : ready.length || defaultUsable ? "ok" : "warn",
     detail: probeError ? `检测失败:${probeError}` : agents.map((a) => `${a.name}:${a.status === "ready" ? `已登录${a.version ? `(${a.version})` : ""}` : a.detail}`).join(" · "),
-    fix: ready.length || defaultUsable ? undefined : "安装并登录 Claude Code / Codex CLI / WorkBuddy 任一;或在页面「接入 AI」里填模型 API 的 key",
+    fix: ready.length || defaultUsable ? undefined : "安装并登录 Claude Code / Codex CLI / WorkBuddy 任一;或在页面「设置」里填模型 API 的 key",
   });
 
   // 4. 方法论宪法(产品在每个研究阶段把它放进提示词;根目录 AGENTS.md 是给来部署的 coding agent 看的指南)

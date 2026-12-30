@@ -70,7 +70,7 @@ test("init:幂等建 .local 目录 + 配置骨架 + .gitignore;已有配置不�
   assert.deepEqual(cfg.provider, { profile: null }, "没给 --provider 就不替用户挑大脑:研究 / 对话会明确报「还没选 AI 来源」");
   assert.deepEqual(cfg.defaults, { model: null });
   assert.ok(fs.readFileSync(path.join(repo, ".gitignore"), "utf8").split("\n").includes(".local/"));
-  assert.ok(r1.next.some((n) => n.includes("scripts/start")) && r1.next.some((n) => n.includes("接入 AI")));
+  assert.ok(r1.next.some((n) => n.includes("scripts/start")) && r1.next.some((n) => n.includes("「设置」")));
   assert.ok(r1.next.every((n) => !n.includes("codex login") && !n.includes("~/.codex")));
   // 第二次:全部 exists / kept,文件不变
   const before = fs.readFileSync(path.join(repo, ".local", "config.json"), "utf8");
@@ -161,7 +161,7 @@ test("doctor:版本比较;密钥扫描命中 sk-… / Bearer / 环境密钥值,�
   const more = r2.hits.filter((h) => h.file === "test/more.txt").map((h) => h.what);
   assert.deepEqual(more, ["AWS access key", "GitHub token", "Slack token", "Slack token"], more.join(","));
   assert.ok(r2.hits.some((h) => h.file === "src/c.py" && /字面赋值/.test(h.what)));
-  // 免安装包根下的 runtime/(自带的 Node / Python)不扫;别处叫 runtime 的目录照扫
+  // 产品根下的 runtime/(随包自带的 Node / Python)不扫;别处叫 runtime 的目录照扫
   fs.mkdirSync(path.join(repo, "runtime", "python"), { recursive: true });
   fs.mkdirSync(path.join(repo, "src", "runtime"));
   fs.writeFileSync(path.join(repo, "runtime", "python", "k.pem"), "-----BEGIN RSA " + "PRIVATE KEY-----\n");
@@ -221,7 +221,7 @@ test("doctor:假 exec + 假 Agent 探测 → 全绿;没有可用大脑 → warn;
   const none = await doctor(base, { probeAgents: probes("not_installed") });
   const nb = byId(none);
   assert.equal(nb.ai_default.status, "skip"); assert.equal(nb.local_agents.status, "warn");
-  assert.match(nb.local_agents.fix ?? "", /接入 AI/); assert.equal(none.exit_code, 2);
+  assert.match(nb.local_agents.fix ?? "", /「设置」/); assert.equal(none.exit_code, 2);
 
   // ③ 后台默认选了 Claude 但没登录 → fail,修复提示是在终端里自己登录(产品不经手)
   const noLogin = await doctor(claudeEnv, { probeAgents: probes("not_authenticated", "ready") });

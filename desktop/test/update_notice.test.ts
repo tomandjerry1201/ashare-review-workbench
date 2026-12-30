@@ -6,18 +6,13 @@ import { announceUpdate, onUpdateChanged, updateStatusText, upgradeSteps, type U
 
 const src = (rel: string) => fs.readFileSync(new URL(`../src/verticals/finance/${rel}`, import.meta.url), "utf8");
 const info = (patch: Partial<UpdateInfo> = {}): UpdateInfo => ({
-  current: "2.0.0", install: "source", enabled: true, env_disabled: false, skip_version: null, checked_at: "2026-10-09T08:00:00Z",
+  current: "2.0.0", enabled: true, env_disabled: false, skip_version: null, checked_at: "2026-10-09T08:00:00Z",
   latest: { version: "2.1.0", url: "https://github.com/simonlin1212/Vibe-Research/releases/tag/v2.1.0", published_at: null },
   error: null, update_available: true, ...patch,
 });
 
-test("新版提示:免安装包和源码安装各说各的升级做法", () => {
-  const p = upgradeSteps("portable");
-  assert.match(p, /解压到一个新文件夹/);
-  assert.match(p, /旧文件夹里的 \.local 整个复制过去/);
-  assert.match(p, /Command\+Shift\+\./, "Mac 的访达默认看不到 .local,要说怎么显示");
-  assert.ok(!/git pull/.test(p));
-  const s = upgradeSteps("source");
+test("新版提示:纯 web 源码部署的升级做法", () => {
+  const s = upgradeSteps();
   assert.match(s, /先备份 \.local/);
   assert.match(s, /git pull/);
   assert.match(s, /scripts\/setup/);
@@ -55,23 +50,17 @@ test("新版提示:接口调用 GET /update 与 POST /update {action, version}",
   assert.deepEqual(JSON.parse(String(calls[2].init?.body)), { action: "disable" });
 });
 
-test("新版提示界面:顶部提示条只在有新版时出现、查失败不打扰;设置页能重新打开并看到原因", () => {
+test("新版提示界面:顶部提示条只在有新版时出现、查失败不打扰;设置页不再放新版提示卡片", () => {
   const layout = src("components/layout/Layout.tsx");
   assert.match(layout, /<\/header>\n\s*<UpdateBanner \/>\n\s*<main /, "提示条在顶栏和正文之间");
   const banner = src("components/layout/UpdateBanner.tsx");
   assert.match(banner, /if \(hidden \|\| !info\?\.update_available \|\| !latest\) return null;/);
   assert.match(banner, /\.catch\(\(\) => \{ \/\* 只是提示/);
   assert.match(banner, /target="_blank" rel="noreferrer"/);
-  for (const t of ["这个版本不再提示", "关掉新版提示", "这次先不提示", "upgradeSteps(info.install)", "action === \"skip\" ? latest.version : undefined"]) assert.ok(banner.includes(t), t);
+  for (const t of ["这个版本不再提示", "关掉新版提示", "这次先不提示", "upgradeSteps()", "action === \"skip\" ? latest.version : undefined"]) assert.ok(banner.includes(t), t);
   const settings = src("pages/Settings.tsx");
-  assert.match(settings, /<UpdateSettingsCard \/>/);
-  assert.ok(settings.indexOf("<UpdateSettingsCard />") > settings.indexOf("</details>"), "不藏进「高级运行信息」");
-  const card = src("components/UpdateSettingsCard.tsx");
-  for (const t of ["有新版时提示我", "现在检查", "恢复提示 v{info.skip_version}", "updateStatusText(info)", "只发送当前版本号", "{err && <p role=\"alert\""]) assert.ok(card.includes(t), t);
-  assert.match(card, /disabled=\{busy \|\| info\.env_disabled\}/, "环境变量关掉时开关不可点");
-  // 两边改了开关互相通知,不用刷新
-  assert.ok(banner.includes("setInfo(announceUpdate(await backend.updateAct(") && card.includes("setInfo(announceUpdate(await backend.updateAct(action)))"));
-  assert.ok(banner.includes("onUpdateChanged((u) => { setInfo(u); setHidden(false); })") && card.includes("return onUpdateChanged(setInfo);"));
+  assert.doesNotMatch(settings, /UpdateSettingsCard/);
+  assert.equal(fs.existsSync(new URL("../src/verticals/finance/components/UpdateSettingsCard.tsx", import.meta.url)), false, "新版提示卡片已移除");
 });
 
 test("新版提示:一边改了开关就广播,另一边收到同一份状态;取消订阅后不再收", () => {

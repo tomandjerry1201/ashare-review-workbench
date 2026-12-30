@@ -137,7 +137,7 @@ test("根路径是极简功能首页,首屏可直接与 Agent 交流", () => {
   assert.deepEqual(NAV_SECTIONS[0]!.pages.map((p) => p.to), ["/"]);
   // 接入 AI 固定在侧栏底部,所以首页目录里不用再列一遍
   const ai = NAV_SECTIONS.find((s) => s.pages.some((p) => p.to === "/settings"));
-  assert.equal(ai?.label, "接入 AI");
+  assert.equal(ai?.label, "设置");
   assert.equal(ai?.pinned, true);
   assert.match(homeSrc, /<FinanceHomeAgent\s*\/>/);
   // M23 首屏改为聊天与快捷接入，状态在侧栏显示；不强制跳离首页。
@@ -248,8 +248,10 @@ test("全局 AI 来源在品牌区、对话面板与模型页三处口径一致�
   }
   assert.match(dockSrc, /研究助手/);
   assert.match(dockSrc, /trigger: "问 Agent"/);
-  assert.match(settingsSrc, /一、连接 AI/);
-  assert.match(settingsSrc, /二、接入后能做什么/);
+  assert.match(settingsSrc, /<PageHeader[\s\S]*?title="设置"/);
+  assert.match(settingsSrc, /AI 接入/);
+  assert.match(settingsSrc, /数据源与工具/);
+  assert.match(settingsSrc, /外观/);
   assert.match(settingsSrc, /等待连接 AI/, "未配置时不能冒充已经选中了某个运行时");
   assert.match(settingsSrc, /本地 API 已连接/);
   assert.match(settingsSrc, /WorkBuddy \/ CodeBuddy/);

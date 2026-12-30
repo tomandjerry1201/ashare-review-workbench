@@ -9,7 +9,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { kvGet, kvSet, openDb, tx } from "./db.ts";
-import { readJsonIfExists } from "./fsutil.ts";
 import { ServiceError } from "./service.ts";
 import { productVersion } from "./version.ts";
 import { PRODUCT_NAME, REPO_SLUG } from "./brand.ts";
@@ -35,8 +34,6 @@ export interface UpdateState {
 }
 export interface UpdateView extends UpdateState {
   current: string;
-  /** portable = 免安装包(包根有 package-info.json 且 kind=portable);其余按源码安装 */
-  install: "portable" | "source";
   env_disabled: boolean;
   update_available: boolean;
 }
@@ -72,11 +69,6 @@ const sameVersion = (a: string | null, b: string | null): boolean => {
 
 export function envDisabled(env: NodeJS.ProcessEnv): boolean {
   return /^(0|false|off|no)$/i.test((env.VRA_UPDATE_CHECK ?? "").trim());
-}
-
-export function installKind(repoRoot: string): "portable" | "source" {
-  const info = readJsonIfExists<{ kind?: unknown }>(path.join(repoRoot, "package-info.json"));
-  return info?.kind === "portable" ? "portable" : "source";
 }
 
 const normalizeVersion = (v: string): string => (parseVersion(v) as number[]).join(".");
@@ -126,7 +118,7 @@ function view(d: UpdateDeps, s: UpdateState): UpdateView {
   const current = d.current ?? productVersion();
   const off = envDisabled(d.env ?? process.env);
   const update_available = s.enabled && !off && s.latest !== null && isNewer(s.latest.version, current) && !sameVersion(s.latest.version, s.skip_version);
-  return { ...s, current, install: installKind(d.repoRoot), env_disabled: off, update_available };
+  return { ...s, current, env_disabled: off, update_available };
 }
 
 function due(s: UpdateState, now: number): boolean {

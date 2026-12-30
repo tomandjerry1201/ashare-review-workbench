@@ -25,7 +25,7 @@ test("首页保留工作流入口，聊天已开放实际联网与取数能力",
   const features = HOME_FEATURE_GROUPS.flatMap((group) => [...group.features]);
   assert.equal(new Set(features.map((entry) => entry.to)).size, features.length, "入口不重复");
   const layout = readFileSync(new URL("../src/verticals/finance/components/layout/Layout.tsx", import.meta.url), "utf8");
-  // 首页分组 = 侧栏一级栏目（首页本身和固定在底部的「接入 AI」除外），每组列全它的二级栏目
+  // 首页分组 = 侧栏一级栏目（首页本身和固定在底部的「设置」除外），每组列全它的二级栏目
   const sections = NAV_SECTIONS.filter((s) => s.label !== "首页" && !s.pinned);
   assert.deepEqual(HOME_FEATURE_GROUPS.map((g) => g.title), sections.map((s) => s.label), "首页分组和侧栏一级栏目一一对应");
   for (const s of sections) {

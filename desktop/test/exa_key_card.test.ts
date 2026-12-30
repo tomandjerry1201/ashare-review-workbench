@@ -92,7 +92,7 @@ test("Exa Key 卡片:已填 / 环境变量 / 未填 / 编辑各状态显示正�
   });
 });
 
-test("Exa Key 卡片:在「接入 AI」页、不藏进高级信息;页面拿不到原文", () => {
+test("Exa Key 卡片:在「设置」页、不藏进高级信息;页面拿不到原文", () => {
   const settings = src("pages/Settings.tsx");
   assert.match(settings, /<ExaKeyCard \/>/);
   assert.ok(settings.indexOf("<ExaKeyCard />") > settings.indexOf("</details>"), "不藏进「高级运行信息」");

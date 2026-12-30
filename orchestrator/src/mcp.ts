@@ -28,7 +28,7 @@ type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean
  * 出错时告诉调用方:原样再试有没有用(retryable)、下一步怎么做(next)。
  * 只列需要特别说明的码;没列出的一律是「参数或对象不对,改了再调」,原样重试结果不会变。
  */
-// 🔴 MCP 发起研究用的是**后台默认** AI 来源;页面「接入 AI」里的选择只跟着页面请求走,不会变成后台默认(见 doctor 的 ai_default 项)
+// 🔴 MCP 发起研究用的是**后台默认** AI 来源;页面「设置」里的选择只跟着页面请求走,不会变成后台默认(见 doctor 的 ai_default 项)
 const NOT_SET_NEXT = "这台机器还没有后台默认 AI 来源:在 <数据根>/config.json 写 provider.profile(如 cli-claude / cli-codex),或启动 MCP 时设环境变量 VRA_PROVIDER;只要取数与校验时可传 no_agent=true";
 const SETUP_NEXT = "AI 来源的配置有问题,按 message 修正(后台默认来源在 <数据根>/config.json 的 provider.profile 或环境变量 VRA_PROVIDER;模型 API 的 key 只从环境变量读);只要取数与校验时可传 no_agent=true";
 const ERROR_GUIDE: Record<string, { retryable: boolean; next: string }> = {

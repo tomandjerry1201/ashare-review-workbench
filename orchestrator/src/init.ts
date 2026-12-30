@@ -119,7 +119,7 @@ export function runInit(opts: { repoRoot?: string; python?: string; provider?: s
   else { fs.appendFileSync(gi, `${giText.endsWith("\n") || !giText ? "" : "\n"}# 用户私有层(init 追加)\n${relLocal}\n`); steps.push({ id: "gitignore", action: "appended", detail: `已追加 ${relLocal} 到 .gitignore` }); }
   const next = [
     "运行 scripts/start（Windows: scripts\\start.cmd）打开产品",
-    "在‘接入 AI’里选择订阅或模型 API，测试成功后即可使用",
+    "在「设置」里选择订阅或模型 API，测试成功后即可使用",
     "排查环境:运行 scripts/doctor（Windows: scripts\\doctor.ps1）",
   ];
   return { repoRoot, dataRoot, steps, next };

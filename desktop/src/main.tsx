@@ -16,7 +16,7 @@ import { PRODUCT_NAME } from "./verticals/finance/lib/brand";
  *    换个垂类 = 换这一行 import。
  * 🔴 **只有数据与密钥这一层改写**:上游把用户的 API key 存在浏览器 localStorage、
  *    每个请求带着走;我们的密钥只在后端环境变量里。改写集中在
- *    `verticals/finance/lib/{api,llm,agents,notes,watchlist}.ts` 与「接入 AI」页,其余一律照搬。
+ *    `verticals/finance/lib/{api,llm,agents,notes,watchlist}.ts` 与「设置」页,其余一律照搬。
  */
 
 document.title = PRODUCT_NAME;

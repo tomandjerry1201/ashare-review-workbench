@@ -183,7 +183,7 @@ export async function runUnifiedTask(ctx: ServiceContext, input: unknown, signal
     return Object.freeze({ status: "routed", executionAvailable, route, events: Object.freeze([]) });
   }
   if (route.target === "deep" && req.executionMode === "direct") {
-    throw new ServiceError("agent_required", "这个任务要长流程取证和调用工具：请先接入 AI；接口调用时 executionMode 要用 agent");
+    throw new ServiceError("agent_required", "这个任务要长流程取证和调用工具：请先到设置；接口调用时 executionMode 要用 agent");
   }
   if (route.target === "deep" && !dependencies.deepTargetResolver) {
     throw new ServiceError("deep_executor_unavailable", "当前产品没有注册 Deep 研究对象解析器");

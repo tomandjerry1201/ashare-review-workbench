@@ -237,7 +237,7 @@ function InvestmentNewsPanel() {
                   ) : tr?.status === "partial" ? (
                     <span className="text-warning">标题已翻译 {tr.done}/{tr.total}，其余保留原文{tr.error ? `（${tr.error}）` : ""}</span>
                   ) : tr?.status === "need-key" ? (
-                    <span>标题尚未翻译 · <Link to="/settings" className="text-primary">先接入 AI</Link></span>
+                    <span>标题尚未翻译 · <Link to="/settings" className="text-primary">先到设置</Link></span>
                   ) : (
                     <span>标题翻译将在资讯刷新后自动开始</span>
                   )}

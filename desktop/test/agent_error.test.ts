@@ -67,7 +67,7 @@ test("Agent 认证失败只显示可行动的中文提示，不暴露重连地�
     "turn_failed",
   );
   const shown = friendlyAgentError(raw);
-  assert.equal(shown, "当前 AI 登录已失效或尚未完成。请先到「接入 AI」重新连接。");
+  assert.equal(shown, "当前 AI 登录已失效或尚未完成。请先到「设置」重新连接。");
   assert.doesNotMatch(shown, /401|Unauthorized|Missing bearer|wss?:\/\/|cf-ray|Reconnecting/i);
 });
 
@@ -93,7 +93,7 @@ test("选中的本地 Agent 不可用时先拦住，不再发起对话请求", a
     await assert.rejects(
       () => backend.chat("复盘今天", "daily-review", undefined, { provider: "cli-codex" }),
       (e: unknown) => e instanceof ApiError && e.code === "agent_not_ready"
-        && e.message.includes("接入 AI"),
+        && e.message.includes("「设置」"),
     );
     assert.deepEqual(paths, ["/api/local-agents?provider=cli-codex"], "只检测所选来源，不等待其他来源，也不调用 /chat");
   } finally {
@@ -106,7 +106,7 @@ test("选中的本地 Agent 不可用时先拦住，不再发起对话请求", a
 test("检测失败与未安装不再被误报成登录失效", () => {
   assert.match(friendlyAgentError(new ApiError("opaque secret diagnostic", 409, "agent_probe_failed")), /检测未完成/);
   assert.doesNotMatch(friendlyAgentError(new ApiError("opaque secret diagnostic", 409, "agent_probe_failed")), /secret|登录已失效/);
-  assert.match(friendlyAgentError(new ApiError("当前选择的 Claude 尚未安装。请先到「接入 AI」完成连接。", 409, "agent_not_installed")), /尚未安装/);
+  assert.match(friendlyAgentError(new ApiError("当前选择的 Claude 尚未安装。请先到「设置」完成连接。", 409, "agent_not_installed")), /尚未安装/);
 });
 
 test("Agent 端点返回非 JSON 错误页时也不回显底层正文", async () => {
@@ -119,7 +119,7 @@ test("Agent 端点返回非 JSON 错误页时也不回显底层正文", async ()
     await assert.rejects(
       () => backend.chat("复盘今天", "daily-review", undefined, { provider: "deepseek", apiKey: "k" }),
       (e: unknown) => e instanceof ApiError
-        && e.message === "当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。"
+        && e.message === "当前 AI 暂时没有连接成功。请到「设置」检查当前连接后重试。"
         && !/wss?:\/\/|cf-ray|Reconnecting|502 upstream/i.test(e.message),
     );
   } finally {
@@ -137,7 +137,7 @@ test("Agent 端点返回 JSON 错误时默认不透传鉴权头、普通上游�
     await assert.rejects(
       () => backend.chat("复盘今天", "daily-review", undefined, { provider: "deepseek", apiKey: "k" }),
       (e: unknown) => e instanceof ApiError
-        && e.message === "当前 AI 登录已失效或尚未完成。请先到「接入 AI」重新连接。"
+        && e.message === "当前 AI 登录已失效或尚未完成。请先到「设置」重新连接。"
         && !/authorization|bearer|https?:\/\/|<html|bad gateway/i.test(e.message),
     );
   } finally {
@@ -155,7 +155,7 @@ test("Agent 未知 JSON 错误也默认收口，不把内部诊断原文交给�
       () => backend.chat("复盘今天", "daily-review", undefined, { provider: "deepseek", apiKey: "k" }),
       (e: unknown) => e instanceof ApiError
         && e.code === "turn_failed"
-        && e.message === "当前 AI 暂时没有连接成功。请到「接入 AI」检查当前连接后重试。"
+        && e.message === "当前 AI 暂时没有连接成功。请到「设置」检查当前连接后重试。"
         && !/opaque|diagnostic|secret-value/i.test(e.message),
     );
   } finally {
@@ -200,7 +200,7 @@ test("远程访问链接失效 / 来源不对:按页面服务器的原话提示�
     new ApiError("请从工作台自身页面发起请求。", 403, "forbidden_origin"),
   ]) {
     assert.equal(friendlyAgentError(raw), raw.message);
-    assert.doesNotMatch(friendlyAgentError(raw), /接入 AI|登录已失效/);
+    assert.doesNotMatch(friendlyAgentError(raw), /「设置」|登录已失效/);
   }
 });
 

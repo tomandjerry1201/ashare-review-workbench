@@ -114,7 +114,7 @@ export function FinanceHomeAgent() {
         )}
       </div>
 
-      {!configured && <div className="flex shrink-0 items-center justify-end px-5 pt-3"><button onClick={() => setSetupOpen(true)} className="rounded-lg border border-primary/30 px-3 py-2 text-xs text-primary hover:bg-primary/10">请接入AI</button></div>}
+      {!configured && <div className="flex shrink-0 items-center justify-end px-5 pt-3"><button onClick={() => setSetupOpen(true)} className="rounded-lg border border-primary/30 px-3 py-2 text-xs text-primary hover:bg-primary/10">设置 AI</button></div>}
       <AiMessages
         msgs={chat.msgs}
         loading={chat.loading}

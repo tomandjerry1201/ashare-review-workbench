@@ -67,7 +67,7 @@ export function RunCompareTable({ res }: { res: RunCompareResult }) {
  * 只在点按钮时读（要把每次的报告数字重新对一遍）。
  *
  * `onRunWith` 给了，对比出来后列出本机已登录的订阅 Agent，一键请它用同样的取数范围再研究这只
- * （只这一次用它，不改「接入 AI」里的设置）；`researchBusy` = 页面上已有一次研究在跑，跑完才能再开。
+ * （只这一次用它，不改「设置」里的模型配置）；`researchBusy` = 页面上已有一次研究在跑，跑完才能再开。
  */
 export function RunCompareCard({ current, onRunWith, researchBusy = false }: {
   current: RunListItem;
@@ -90,7 +90,7 @@ export function RunCompareCard({ current, onRunWith, researchBusy = false }: {
   const label = current.name ? `${current.name}（${current.symbol ?? current.run_id}）` : current.symbol ?? current.run_id;
   async function runWith(c: AgentChoice, scope: "core" | "full") {
     if (!onRunWith) return;
-    if (!window.confirm(`用 ${c.name} 再研究一次 ${label}？\n\n取数范围沿用这次的「${SCOPE[scope]}」。会用掉它的订阅额度，可能要几十分钟；不改你在「接入 AI」里的设置。`)) return;
+    if (!window.confirm(`用 ${c.name} 再研究一次 ${label}？\n\n取数范围沿用这次的「${SCOPE[scope]}」。会用掉它的订阅额度，可能要几十分钟；不改你在「设置」里的设置。`)) return;
     setLaunch({ state: "starting", text: `正在请 ${c.name} 开始…` });
     try {
       await onRunWith(c.provider, scope);
@@ -135,7 +135,7 @@ export function AskAnother({ res, agents, agentsErr, launch, researchBusy, onPic
         : agents === null ? <p className="text-xs text-muted-foreground">正在查本机已登录的 Agent…</p>
         : choices.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            没有已登录的订阅 Agent，可到<Link to="/settings" className="text-primary hover:underline">「接入 AI」</Link>配置。
+            没有已登录的订阅 Agent，可到<Link to="/settings" className="text-primary hover:underline">「设置」</Link>配置。
           </p>
         ) : (
           <div className="flex flex-wrap gap-2">
@@ -148,7 +148,7 @@ export function AskAnother({ res, agents, agentsErr, launch, researchBusy, onPic
           </div>
         )}
       <p className="mt-2 text-[11px] text-muted-foreground">
-        取数范围沿用这次的「{SCOPE[scope]}」，用那家订阅的额度，不改「接入 AI」里的设置。
+        取数范围沿用这次的「{SCOPE[scope]}」，用那家订阅的额度，不改「设置」里的模型配置。
         {researchBusy && <span className="text-warning"> 页面上方还有一次研究在跑，跑完才能再开。</span>}
       </p>
       {launch && <p role="status" className={cn("mt-1.5 text-xs", launch.state === "failed" ? "text-destructive" : "text-primary")}>{launch.text}</p>}

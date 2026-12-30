@@ -1,8 +1,8 @@
 Ashare Review Workbench
 Copyright 2026 simonlin1212
 
-本项目以 Apache License 2.0 发布（见 LICENSE）。
-This project is licensed under the Apache License, Version 2.0 (see LICENSE).
+本项目以 MIT License 发布（见 LICENSE）。
+This project is licensed under the MIT License (see LICENSE).
 
 自 v2.0.0 起，本项目的底座取自同一作者的 Vibe Research（https://github.com/simonlin1212/Vibe-Research），
 该项目以 MIT License 发布，原许可声明如下：

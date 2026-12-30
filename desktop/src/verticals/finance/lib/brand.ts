@@ -11,7 +11,7 @@ export const REPO_SLUG = "tomandjerry1201/ashare-review-workbench";
 export const REPO_URL = `https://github.com/${REPO_SLUG}`;
 /**
  * 本机端口:页面 / API。和 Vibe Research(5930 / 8765)错开,两个能同时开;浏览器本地存储按「地址 + 端口」分开(cookie 不看端口,登录 cookie 名见 orchestrator/src/brand.ts),
- * 错开以后两边的接入 AI 设置、对话记录也不会混在一起。页面服务器(vite.config.ts)和设置页的提示从这里取,和 orchestrator/src/brand.ts 同值。
+ * 错开以后两边的AI 接入设置、对话记录也不会混在一起。页面服务器(vite.config.ts)和设置页的提示从这里取,和 orchestrator/src/brand.ts 同值。
  */
 export const UI_PORT = 5940;
 export const API_PORT = 8770;

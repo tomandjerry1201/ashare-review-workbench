@@ -98,7 +98,7 @@ jobs:
         shell: powershell
         run: |
           $failed = $false
-          Get-ChildItem scripts\*.ps1, scripts\portable\*.ps1 | ForEach-Object {
+          Get-ChildItem scripts\*.ps1 | ForEach-Object {
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)

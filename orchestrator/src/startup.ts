@@ -25,7 +25,7 @@ export interface StartupArgs {
   publicUrl: string | null;
   /** 重新生成访问口令，旧链接立即失效 */
   rotateAccess: boolean;
-  /** 用已经打包好的页面（desktop/dist，由 vite preview 提供），不起开发服务器、不重新打包。免安装包用它 */
+  /** 用已经打包好的页面（desktop/dist，由 vite preview 提供），不起开发服务器、不重新打包；用于已经构建好页面的部署 */
   prebuilt: boolean;
   /** 生产静态模式：由内置静态服务器托管 desktop/dist（不用 Vite dev / preview），适用于 systemd / nginx 反代部署 */
   prodStatic: boolean;

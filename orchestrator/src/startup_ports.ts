@@ -184,7 +184,7 @@ export async function chooseStartupPorts(
     // 远程模式的页面要访问口令，这里探不到；本机 / 局域网模式才看是不是已经开着
     alreadyRunning: request.strictUi ? undefined : alreadyRunning,
     strictHint: "远程访问模式不自动换端口（云平台映射的是固定端口）：先停掉占用它的程序，或用 --port 指定平台开放的另一个端口。",
-    switchHint: `注意：接入 AI 里的模型 API 设置和对话记录存在浏览器里、按地址分开，在新地址要重新设置；${DEFAULT_UI_PORT} 空出来后重启，就回到原来的地址和设置。`,
+    switchHint: `注意：「设置」页里的模型 API 设置和对话记录存在浏览器里、按地址分开，在新地址要重新设置；${DEFAULT_UI_PORT} 空出来后重启，就回到原来的地址和设置。`,
   });
   return { ui: ui.port, api: api.port, notes: [api.note, ui.note].filter((x): x is string => x !== null) };
 }

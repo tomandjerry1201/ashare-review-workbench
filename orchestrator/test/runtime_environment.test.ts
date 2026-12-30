@@ -55,7 +55,7 @@ test("no-bytecode / no-user-site policy survives fetch, research and local-agent
     const python = process.env.VRA_PYTHON || "python3";
     for (const env of envs) {
       assert.equal(env.PYTHONDONTWRITEBYTECODE, "1");
-      assert.equal(env.PYTHONNOUSERSITE, "1", "免安装包不看用户目录的 site-packages,子进程也要保持");
+      assert.equal(env.PYTHONNOUSERSITE, "1", "独立运行时不看用户目录的 site-packages,子进程也要保持");
       assert.equal(env.UNRELATED_SECRET, undefined);
       execFileSync(python, ["-c", "import probe; assert probe.value == 1"], { cwd: dir, env });
       assert.equal(fs.existsSync(path.join(dir, "__pycache__")), false);
