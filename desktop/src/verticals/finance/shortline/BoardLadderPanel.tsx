@@ -15,7 +15,7 @@ const CALIBER =
   "板数 = 涨停池的连板数(历史日读本地历史库通达信口径,实时读东财);断板后又涨停(反包)从 1 重新数,名字旁标「N天M板」。\n" +
   "「4进5 1/3」= 昨天 4 板的 3 只里,今天还在涨停池的有 1 只;和晋级率卡片是同一个算法。\n" +
   "没接上的按今天的去向写:跌停 / 炸板(盘中封过又打开)/ 没涨停;涨跌幅优先用收盘后「昨日涨停池」里的当日表现(历史日读本地历史库,实时读东财)。\n" +
-  "同一层按首次封板时间从早到晚排;「炸N」= 当天开板 N 次。首板太多,名单见下方「首板名单」。\n" +
+  "同一层按首次封板时间从早到晚排;「炸N」= 当天开板 N 次。首板也逐只列出;三池完整字段见下方「涨停池 / 炸板池 / 跌停池」,可用锚点跳转。\n" +
   "题材标签来自涨停原因(历史日读本地历史库 zt_pool.涨停原因,实时取同花顺/问财),是源站编辑归因,不是公司确认;北交所的涨停股不收录原因和标签。";
 
 /** 没接上的先列几只,多了折起来(1进2 常有二三十只) */
@@ -85,14 +85,16 @@ function LevelRow({ lv, prevAvailable }: { lv: LadderLevel; prevAvailable: boole
   return (
     <div className="grid gap-x-4 gap-y-1.5 border-b border-border/40 py-2.5 last:border-0 sm:grid-cols-[6.5rem_minmax(0,1fr)]">
       <div className="flex items-baseline gap-2 sm:block">
-        <p className="text-lg font-extrabold leading-none text-danger">{lv.boards}板</p>
+        <p className="text-lg font-extrabold leading-none text-danger">
+          <a href="#shortline-pool-zt" className="hover:underline" title={`跳到下方涨停池(${lv.boards}板)`} aria-label={`跳到下方涨停池(${lv.boards}板)`}>
+            {lv.boards}板
+          </a>
+        </p>
         <p className="text-[11px] text-muted-foreground sm:mt-1">{stocks.length} 只</p>
         {promo && <p className="text-[11px] tabular-nums text-muted-foreground sm:mt-0.5">{promo}</p>}
       </div>
       <div className="min-w-0 space-y-1.5">
-        {lv.boards === 1 ? (
-          <p className="text-[12px] text-muted-foreground">首板 {stocks.length} 只,名单见下方「首板名单」。</p>
-        ) : stocks.length === 0 ? (
+        {stocks.length === 0 ? (
           <p className="text-[12px] text-muted-foreground">这一层今天没有涨停的。</p>
         ) : (
           <ul className="flex flex-wrap gap-1.5">{stocks.map((s) => <StockChip key={s.code} s={s} />)}</ul>
@@ -119,7 +121,7 @@ export function BoardLadderPanel({ r }: { r: BoardLadderResult }) {
   const levels = safeArray<LadderLevel>(lad.levels);
   const prevOk = lad.prev_available !== false;
   return (
-    <div className="glass p-4">
+    <div id="shortline-ladder" className="glass p-4 scroll-mt-4">
       <div className="mb-1 flex flex-wrap items-center gap-2">
         <Layers className="h-4 w-4 text-primary" />
         <h3 className="text-sm font-semibold">连板天梯</h3>
@@ -130,6 +132,12 @@ export function BoardLadderPanel({ r }: { r: BoardLadderResult }) {
           </span>
         )}
       </div>
+      <nav aria-label="跳转到下方池子" className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
+        <span className="text-muted-foreground">跳到下方：</span>
+        <a href="#shortline-pool-zt" className="text-primary underline-offset-2 hover:underline">涨停池 ↓</a>
+        <a href="#shortline-pool-zb" className="text-primary underline-offset-2 hover:underline">炸板池 ↓</a>
+        <a href="#shortline-pool-dt" className="text-primary underline-offset-2 hover:underline">跌停池 ↓</a>
+      </nav>
       {!lad.available ? (
         <EmptyState compact icon={Layers} title={`连板天梯没取到:${lad.reason || "原因不明"}`} />
       ) : (
@@ -164,7 +172,10 @@ export function ladderSummary(r: BoardLadderResult): string {
   const rows = safeArray<LadderLevel>(lad.levels).map((lv) => {
     const stocks = safeArray<LadderStock>(lv.stocks);
     const promo = promotionText(lv, prevOk);
-    if (lv.boards === 1) return `首板 ${stocks.length} 只${promo ? `(${promo})` : ""}`;
+    if (lv.boards === 1) {
+      const names = stocks.map((s) => `${s.name}${s.rebound ? `[${s.label}]` : ""}`).join("、") || "无";
+      return `首板 ${stocks.length} 只${promo ? `(${promo})` : ""}:${names}`;
+    }
     const names = stocks.map((s) => `${s.name}${s.rebound ? `[${s.label}]` : ""}${s.tags?.length ? `(${s.tags.slice(0, 2).join("、")})` : ""}`).join("、") || "无";
     const fell = safeArray<LadderFell>(lv.fell);
     const fellText = fell.length ? `;${fellSummary(fell)}:${fell.slice(0, 5).map((f) => `${f.name}${f.outcome}${signed(f.ret)}`).join("、")}${fell.length > 5 ? " 等" : ""}` : "";

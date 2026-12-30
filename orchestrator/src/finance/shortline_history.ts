@@ -65,11 +65,31 @@ export function isShortlineLocalEndpoint(endpoint: string): boolean {
 
 type PoolKind = "zt" | "zb" | "dt";
 const POOL_TABLE: Record<PoolKind, DuckPoolTable> = { zt: "zt_pool", zb: "zb_pool", dt: "dt_pool" };
+/** 极简查询(周期 / 轮动用);展示类端点按表实际列做并集选择,缺列的老测试库也能跑。 */
 const POOL_COLUMNS: Record<DuckPoolTable, string> = {
   zt_pool: "date, 代码, 名称, 连续涨停天数, 首次涨停时间, 最近涨停时间, 涨停打开次数, 涨停原因, 最新价, 当日涨跌幅, 封单金额, 涨停成交额_万, 几天几板",
   zb_pool: "date, 代码, 名称, 首次涨停时间, 最近涨停时间, 涨停打开次数, 最新价, 涨跌幅, 涨停成交额_万",
   dt_pool: "date, 代码, 名称, 是否ST, 所属行业, 连续跌停天数, 首次跌停时间, 最近跌停时间, 跌停打开次数, 收盘价, 涨跌幅, 封单金额, 成交额, 换手率, 流通市值",
   yzt_pool: "date, 代码, 名称, 首次涨停时间, 涨停打开次数, 最新价, 涨跌幅, 涨停成交额_万",
+};
+/** 三池展示字段并集(以通达信原始列为主;实际查询时与表里真实存在的列取交集)。 */
+const FULL_POOL_COLUMNS: Record<DuckPoolTable, string[]> = {
+  zt_pool: [
+    "date", "代码", "名称", "市场", "最新价", "封单金额", "首次涨停时间", "最近涨停时间", "涨停打开次数",
+    "涨停原因", "连续涨停天数", "几天几板", "板型", "涨停成交额_万", "涨停最大封单额_万", "封成比",
+    "封单量", "原因揭秘", "抓取时间", "当日收盘", "当日涨跌幅", "收盘校验",
+  ],
+  zb_pool: [
+    "date", "代码", "名称", "市场", "最新价", "首次涨停时间", "最近涨停时间", "涨停打开次数",
+    "涨停成交额_万", "涨停最大封单额_万", "原因揭秘", "抓取时间", "数据源", "更新时间",
+    "收盘价", "涨跌幅", "待补标记",
+  ],
+  dt_pool: [
+    "date", "代码", "名称", "市场", "所属行业", "封单金额", "首次跌停时间", "最近跌停时间", "跌停打开次数",
+    "短线主题名称", "连续跌停天数", "板型", "封单量", "封成比", "原因揭秘", "是否ST", "收盘价",
+    "涨跌幅", "成交额", "换手率", "流通市值", "数据源", "抓取时间",
+  ],
+  yzt_pool: ["date", "代码", "名称", "首次涨停时间", "涨停打开次数", "最新价", "涨跌幅", "涨停成交额_万"],
 };
 
 interface PoolDayEntry {
@@ -82,12 +102,51 @@ interface PoolDayEntry {
   excludedSt: number;
 }
 
+interface DailyQuote {
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  close: number | null;
+  adjFactor: number | null;
+  volume: number | null;
+  amount: number | null;
+  turnoverRate: number | null;
+  pct: number | null;
+  isSt: number | null;
+}
+
+interface RefPoolRow {
+  poolType: PoolKind;
+  code: string;
+  close: number | null;
+  pct: number | null;
+  turnover: number | null;
+  amount: number | null;
+  totalMv: number | null;
+  floatMv: number | null;
+  industry: string | null;
+  firstLimitTime: string | null;
+  lastLimitTime: string | null;
+  openTimes: number | null;
+  boardCount: number | null;
+  reason: string | null;
+  isSt: boolean | null;
+  sourceId: string;
+  endpoint: string;
+  fetchedAt: string;
+  rawRef: string | null;
+}
+
+/** 每字段补齐记录:值是补上来的值,source 是来源键(东财参考池 / 日线推导 / 行业映射)。 */
+type PoolSupplement = Record<string, unknown> & { field_sources?: Record<string, string> };
+
 let poolDayCache: { gen: string; map: Map<string, PoolDayEntry> } = { gen: "", map: new Map() };
 let columnsCache: { gen: string; map: Map<string, string[]> } = { gen: "", map: new Map() };
-let quotesCache: { gen: string; map: Map<string, Map<string, { close: number | null; adjFactor: number | null }>> } = {
+let quotesCache: { gen: string; map: Map<string, Map<string, DailyQuote>> } = {
   gen: "",
   map: new Map(),
 };
+let refPoolCache: { gen: string; map: Map<string, Map<string, RefPoolRow>> } = { gen: "", map: new Map() };
 let stCodesCache: { gen: string; map: Map<string, Set<string>> } = { gen: "", map: new Map() };
 
 function cacheGen(): string {
@@ -175,6 +234,16 @@ async function loadDailyStCodes(isos: string[], opts: HistoryReadOptions): Promi
   return out;
 }
 
+/** 展示用列:按表真实列与期望并集取交集,老库/测试库缺列时不报错。 */
+async function fullPoolSelect(table: DuckPoolTable, opts: HistoryReadOptions): Promise<string> {
+  const present = new Set(await tableColumns(table, opts));
+  if (!present.size) return POOL_COLUMNS[table];
+  const cols = FULL_POOL_COLUMNS[table].filter((c) => present.has(c));
+  if (!cols.includes("date") && present.has("date")) cols.unshift("date");
+  if (!cols.includes("代码") && present.has("代码")) cols.unshift("代码");
+  return cols.length ? cols.join(", ") : POOL_COLUMNS[table];
+}
+
 /** 批量加载若干日期的池子,按代次 + 日期缓存;ST 过滤用 daily.is_st(按日批量查询 ST 代码,避免全表 join)。 */
 async function loadPoolDays(
   table: DuckPoolTable,
@@ -215,8 +284,9 @@ async function loadPoolDays(
     const lo = compactDates[0]!;
     const hi = compactDates[compactDates.length - 1]!;
     const want = new Set(inRange);
+    const selected = selectColumns ?? (await fullPoolSelect(table, opts));
     const rows = await duckQuery(
-      `SELECT ${selectColumns ?? POOL_COLUMNS[table]} FROM ${table} z WHERE z.date BETWEEN ? AND ? ORDER BY z.date, z.代码`,
+      `SELECT ${selected} FROM ${table} z WHERE z.date BETWEEN ? AND ? ORDER BY z.date, z.代码`,
       [lo, hi],
       opts,
     );
@@ -255,14 +325,14 @@ async function loadPoolDays(
   return out;
 }
 
-/** 按日期 + 代码取 daily 的 close/adj_factor(仅取需要的代码,不拉全市场 5200 行)。 */
+/** 按日期 + 代码取 daily 的收盘/复权因子/成交量/成交额/换手率(仅取需要的代码,不拉全市场 5200 行)。 */
 async function loadDailyQuotes(
   iso: string,
   codes: string[],
   opts: HistoryReadOptions,
-): Promise<Map<string, { close: number | null; adjFactor: number | null }>> {
+): Promise<Map<string, DailyQuote>> {
   const uniq = [...new Set(codes.filter(Boolean))].sort();
-  const out = new Map<string, { close: number | null; adjFactor: number | null }>();
+  const out = new Map<string, DailyQuote>();
   if (!uniq.length) return out;
   const key = `${iso}|${uniq.join(",")}`;
   const gen = cacheGen();
@@ -270,22 +340,162 @@ async function loadDailyQuotes(
   const hit = quotesCache.map.get(key);
   if (hit) return new Map(hit);
   if (!(await duckHasTable("daily", opts))) return out;
+  const present = new Set(await tableColumns("daily", opts));
+  const wanted = ["code", "open", "high", "low", "close", "adj_factor", "volume", "amount", "turnover_rate", "pct_chg", "is_st"].filter((c) => present.has(c));
+  if (!present.has("code") || !present.has("close")) return out;
   const ph = uniq.map(() => "?").join(",");
   const rows = await duckQuery(
-    `SELECT code, close, adj_factor FROM daily WHERE trade_date = CAST(? AS DATE) AND code IN (${ph})`,
+    `SELECT ${wanted.join(", ")} FROM daily WHERE trade_date = CAST(? AS DATE) AND code IN (${ph})`,
     [iso, ...uniq],
     opts,
   );
   for (const r of rows) {
     const code = String(r.code ?? "").trim().padStart(6, "0");
     if (!/^\d{6}$/.test(code)) continue;
-    out.set(code, { close: finiteNumber(r.close), adjFactor: finiteNumber(r.adj_factor) });
+    out.set(code, {
+      open: finiteNumber(r.open),
+      high: finiteNumber(r.high),
+      low: finiteNumber(r.low),
+      close: finiteNumber(r.close),
+      adjFactor: finiteNumber(r.adj_factor),
+      volume: finiteNumber(r.volume),
+      amount: finiteNumber(r.amount),
+      turnoverRate: finiteNumber(r.turnover_rate),
+      pct: finiteNumber(r.pct_chg),
+      isSt: finiteNumber(r.is_st),
+    });
   }
   const nowGen = cacheGen();
   if (quotesCache.gen !== nowGen) quotesCache = { gen: nowGen, map: new Map() };
   if (quotesCache.map.size > 200) quotesCache.map.clear();
   quotesCache.map.set(key, out);
   return new Map(out);
+}
+
+/** 读东财参考池 ref_eastmoney_pool(独立来源表,带 source_id/raw_ref/fetched_at 等溯源列);表不存在/无行返回空。 */
+async function loadRefPoolRows(isos: string[], opts: HistoryReadOptions): Promise<Map<string, RefPoolRow>> {
+  const out = new Map<string, RefPoolRow>();
+  const uniq = [...new Set(isos.filter((d) => normalizeHistoryDate(d) !== null))].sort();
+  if (!uniq.length) return out;
+  if (!(await duckHasTable("ref_eastmoney_pool", opts))) return out;
+  const key = uniq.join(",");
+  const gen = cacheGen();
+  if (refPoolCache.gen !== gen) refPoolCache = { gen, map: new Map() };
+  const hit = refPoolCache.map.get(key);
+  if (hit) return new Map(hit);
+  const lo = uniq[0]!;
+  const hi = uniq[uniq.length - 1]!;
+  const rows = await duckQuery(
+    `SELECT trade_date, pool_type, code, close, pct_chg, turnover_rate, amount, total_mv, float_mv, industry,
+            first_limit_time, last_limit_time, open_times, board_count, reason, is_st,
+            source_id, endpoint, fetched_at, raw_ref
+       FROM ref_eastmoney_pool
+      WHERE trade_date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)`,
+    [lo, hi],
+    opts,
+  );
+  const want = new Set(uniq);
+  for (const r of rows) {
+    const rawDate = r.trade_date === undefined || r.trade_date === null ? "" : String(r.trade_date);
+    const iso = normalizeHistoryDate(rawDate.slice(0, 10));
+    if (!iso || !want.has(iso)) continue;
+    const pt = String(r.pool_type ?? "").trim();
+    if (pt !== "zt" && pt !== "zb" && pt !== "dt") continue;
+    const code = String(r.code ?? "").trim().padStart(6, "0");
+    if (!/^\d{6}$/.test(code)) continue;
+    out.set(`${iso}|${pt}|${code}`, {
+      poolType: pt,
+      code,
+      close: finiteNumber(r.close),
+      pct: finiteNumber(r.pct_chg),
+      turnover: finiteNumber(r.turnover_rate),
+      amount: finiteNumber(r.amount),
+      totalMv: finiteNumber(r.total_mv),
+      floatMv: finiteNumber(r.float_mv),
+      industry: r.industry === null || r.industry === undefined ? null : String(r.industry),
+      firstLimitTime: r.first_limit_time === null || r.first_limit_time === undefined ? null : String(r.first_limit_time),
+      lastLimitTime: r.last_limit_time === null || r.last_limit_time === undefined ? null : String(r.last_limit_time),
+      openTimes: finiteNumber(r.open_times),
+      boardCount: finiteNumber(r.board_count),
+      reason: r.reason === null || r.reason === undefined ? null : String(r.reason),
+      isSt: typeof r.is_st === "boolean" ? r.is_st : r.is_st === null || r.is_st === undefined ? null : Boolean(r.is_st),
+      sourceId: String(r.source_id ?? ""),
+      endpoint: String(r.endpoint ?? ""),
+      fetchedAt: String(r.fetched_at ?? ""),
+      rawRef: r.raw_ref === null || r.raw_ref === undefined ? null : String(r.raw_ref),
+    });
+  }
+  const nowGen = cacheGen();
+  if (refPoolCache.gen !== nowGen) refPoolCache = { gen: nowGen, map: new Map() };
+  if (refPoolCache.map.size > 60) refPoolCache.map.clear();
+  refPoolCache.map.set(key, out);
+  return new Map(out);
+}
+
+function derivedFloatCap(q: DailyQuote | undefined): number | null {
+  if (!q || q.close === null || q.volume === null || q.turnoverRate === null || q.turnoverRate <= 0) return null;
+  const val = (q.close * q.volume) / (q.turnoverRate / 100);
+  return Number.isFinite(val) && val > 0 ? roundMoney(val) : null;
+}
+
+function exchangeOfCode(code: string): string {
+  return /^(60|68|90)/.test(code) ? "SH" : /^(00|30|20)/.test(code) ? "SZ" : /^(92|43|83|87|88)/.test(code) ? "BJ" : "";
+}
+
+/** 构造某日某池的展示层补齐字段:通达信主值优先,缺的才用东财参考池 / 日线推导 / 行业映射,并记字段来源。 */
+function buildSupplements(
+  date: string,
+  kind: PoolKind,
+  rows: DuckPoolRow[],
+  industry: Map<string, string>,
+  refMap: Map<string, RefPoolRow>,
+  quotes: Map<string, DailyQuote> | null,
+): Map<string, PoolSupplement> {
+  const out = new Map<string, PoolSupplement>();
+  for (const row of rows) {
+    const s: PoolSupplement = {};
+    const sources: Record<string, string> = {};
+    const em = refMap.get(`${date}|${kind}|${row.code}`);
+    const q = quotes?.get(row.code);
+    const put = (field: string, value: unknown, source: string): void => {
+      if (value === null || value === undefined || value === "") return;
+      s[field] = value;
+      sources[field] = source;
+    };
+    if (row.floatCap !== null) put("float_cap", row.floatCap, "tdx");
+    else if (em?.floatMv != null) put("float_cap", em.floatMv, "eastmoney_ref");
+    else put("float_cap", derivedFloatCap(q), "daily_derived");
+
+    if (row.turnover !== null) put("turnover", row.turnover, "tdx");
+    else if (em?.turnover != null) put("turnover", em.turnover, "eastmoney_ref");
+    else put("turnover", q?.turnoverRate ?? null, "daily");
+
+    if (row.amountYuan !== null) put("total_amount", row.amountYuan, "tdx");
+    else if (em?.amount != null) put("total_amount", em.amount, "eastmoney_ref");
+    else put("total_amount", q?.amount ?? null, "daily");
+
+    if (row.industry) put("sector", row.industry, "tdx");
+    else if (industry.get(row.code)) put("sector", industry.get(row.code), "stock_industry");
+    else put("sector", em?.industry ?? null, "eastmoney_ref");
+
+    if (!row.seal && em?.firstLimitTime) put("first_seal", em.firstLimitTime, "eastmoney_ref");
+    if (!row.lastSeal && em?.lastLimitTime) put("last_seal", em.lastLimitTime, "eastmoney_ref");
+    if (row.broken === null && em?.openTimes != null) put("open_times", em.openTimes, "eastmoney_ref");
+    if (row.boards === null && em?.boardCount != null) put("boards", em.boardCount, "eastmoney_ref");
+    if (kind === "zt" && !row.plateType.trim()) {
+      const derived = deriveZtPlateType(row, em, q);
+      if (derived) put("plate_type", derived.value, derived.source);
+    }
+    if (kind !== "zb" && !row.ztStat && em?.reason && /^\d+天\d+板$/.test(em.reason.trim())) {
+      put("zt_stat", em.reason.trim(), "eastmoney_ref");
+    }
+    if (kind === "dt" && (row.dtFlag === undefined || row.dtFlag === null)) {
+      if (em?.isSt !== null && em?.isSt !== undefined) put("is_st", em.isSt, "eastmoney_ref");
+    }
+    s.field_sources = sources;
+    out.set(row.code, s);
+  }
+  return out;
 }
 
 function sealHhmmss(v: string): string {
@@ -300,64 +510,153 @@ function roundMoney(n: number): number {
   return Number(n.toFixed(2));
 }
 
-function mapZtRows(rows: DuckPoolRow[], industry: Map<string, string>): Record<string, unknown>[] {
-  return [...rows]
-    .sort((a, b) => sealSortKey(a.seal).localeCompare(sealSortKey(b.seal)) || a.code.localeCompare(b.code))
-    .map((r) => ({
-      code: r.code,
-      name: r.name,
-      ret: r.pct,
-      close: r.price,
-      turnover: r.turnover,
-      sector: r.industry || industry.get(r.code) || "",
-      amount: r.amountWan === null ? null : roundMoney(r.amountWan * 10000),
-      float_cap: r.floatCap,
-      seal_fund: r.sealFund,
-      first_seal: sealHhmmss(r.seal),
-      last_seal: sealHhmmss(r.lastSeal),
-      broken_times: r.broken ?? 0,
-      boards: r.boards ?? 1,
-      zt_stat: r.ztStat.trim() || null,
-    }));
+/**
+ * 通达信 zt_pool 的「板型」经常为空(历史约 38%,且全部落在首封 >= 09:30 的股票上)。
+ * 展示层优先按当日 daily OHLC 推导:开=高=低=收→一字板;开=高=收且最低<收盘→T 字板;其余→换手板。
+ * 缺 OHLC 时退回首封时间推导:集合竞价内首封→一字/T字,09:30 后首封→换手板。
+ * 只在原值为空时补,并记录来源(daily_derived / tdx_derived);不回写通达信表。
+ */
+function deriveZtPlateType(
+  row: DuckPoolRow, em: RefPoolRow | undefined, q: DailyQuote | undefined,
+): { value: string; source: string } | null {
+  const o = q?.open, h = q?.high, l = q?.low, c = q?.close;
+  if (o !== null && o !== undefined && h !== null && h !== undefined &&
+      l !== null && l !== undefined && c !== null && c !== undefined && c > 0) {
+    const eq = (a: number, b: number): boolean => Math.abs(a - b) <= 0.005;
+    if (eq(o, h) && eq(h, c) && eq(l, c)) return { value: "一字板(涨停)", source: "daily_derived" };
+    if (eq(o, c) && eq(h, c) && l < c - 0.005) return { value: "Ｔ字板(涨停)", source: "daily_derived" };
+    return { value: "换手板(涨停)", source: "daily_derived" };
+  }
+  const first = normalizeSealHms(row.seal || em?.firstLimitTime || "");
+  if (!first) return null;
+  if (first >= "09:30:00") return { value: "换手板(涨停)", source: "tdx_derived" };
+  const last = normalizeSealHms(row.lastSeal || em?.lastLimitTime || "");
+  const opens = row.broken ?? em?.openTimes ?? 0;
+  return {
+    value: opens > 0 || (last !== "" && last > first) ? "Ｔ字板(涨停)" : "一字板(涨停)",
+    source: "tdx_derived",
+  };
 }
 
-function mapZbRows(rows: DuckPoolRow[], industry: Map<string, string>): Record<string, unknown>[] {
+function mapZtRows(rows: DuckPoolRow[], industry: Map<string, string>, supp?: Map<string, PoolSupplement>): Record<string, unknown>[] {
   return [...rows]
     .sort((a, b) => sealSortKey(a.seal).localeCompare(sealSortKey(b.seal)) || a.code.localeCompare(b.code))
-    .map((r) => ({
-      code: r.code,
-      name: r.name,
-      ret: r.pct,
-      close: r.price,
-      turnover: r.turnover,
-      sector: r.industry || industry.get(r.code) || "",
-      limit_price: null,
-      first_seal: sealHhmmss(r.seal),
-      broken_times: r.broken ?? 0,
-      amplitude: null,
-      zt_stat: r.ztStat.trim() || null,
-    }));
+    .map((r) => {
+      const s = supp?.get(r.code) ?? {};
+      const limitAmount = r.amountWan === null ? null : roundMoney(r.amountWan * 10000);
+      const sector = String(s.sector ?? (r.industry || industry.get(r.code) || ""));
+      return {
+        code: r.code,
+        name: r.name,
+        ret: r.pct,
+        close: r.price,
+        turnover: r.turnover ?? (s.turnover as number | undefined) ?? null,
+        sector,
+        amount: limitAmount,
+        limit_amount: limitAmount,
+        total_amount: s.total_amount ?? null,
+        float_cap: r.floatCap ?? (s.float_cap as number | undefined) ?? null,
+        seal_fund: r.sealFund,
+        max_seal_fund: r.maxSealFundWan === null ? null : roundMoney(r.maxSealFundWan * 10000),
+        seal_ratio: r.sealRatio,
+        seal_volume: r.sealVolume,
+        first_seal: sealHhmmss(r.seal || (s.first_seal as string | undefined) || ""),
+        last_seal: sealHhmmss(r.lastSeal || (s.last_seal as string | undefined) || ""),
+        broken_times: r.broken ?? (s.open_times as number | undefined) ?? 0,
+        boards: r.boards ?? (s.boards as number | undefined) ?? 1,
+        zt_stat: r.ztStat.trim() || (s.zt_stat as string | undefined) || null,
+        reason_raw: r.reason,
+        reason_detail: r.reasonDetail,
+        plate_type: r.plateType.trim() || (s.plate_type as string | undefined) || "",
+        market: r.market || exchangeOfCode(r.code),
+        last_price: r.lastPrice,
+        close_raw: r.closeRaw,
+        fetched_at: r.fetchedAt,
+        close_check: r.closeCheck,
+        field_sources: s.field_sources ?? {},
+      };
+    });
 }
 
-function mapDtRows(rows: DuckPoolRow[], industry: Map<string, string>): Record<string, unknown>[] {
+function mapZbRows(rows: DuckPoolRow[], industry: Map<string, string>, supp?: Map<string, PoolSupplement>): Record<string, unknown>[] {
+  return [...rows]
+    .sort((a, b) => sealSortKey(a.seal).localeCompare(sealSortKey(b.seal)) || a.code.localeCompare(b.code))
+    .map((r) => {
+      const s = supp?.get(r.code) ?? {};
+      const limitAmount = r.amountWan === null ? null : roundMoney(r.amountWan * 10000);
+      return {
+        code: r.code,
+        name: r.name,
+        ret: r.pct,
+        close: r.price,
+        turnover: r.turnover ?? (s.turnover as number | undefined) ?? null,
+        sector: String(s.sector ?? (r.industry || industry.get(r.code) || "")),
+        limit_price: null,
+        first_seal: sealHhmmss(r.seal || (s.first_seal as string | undefined) || ""),
+        last_seal: sealHhmmss(r.lastSeal || (s.last_seal as string | undefined) || ""),
+        broken_times: r.broken ?? (s.open_times as number | undefined) ?? 0,
+        amount: limitAmount,
+        limit_amount: limitAmount,
+        total_amount: s.total_amount ?? null,
+        float_cap: r.floatCap ?? (s.float_cap as number | undefined) ?? null,
+        max_seal_fund: r.maxSealFundWan === null ? null : roundMoney(r.maxSealFundWan * 10000),
+        amplitude: null,
+        zt_stat: r.ztStat.trim() || null,
+        reason_raw: r.reason,
+        reason_detail: r.reasonDetail,
+        plate_type: r.plateType,
+        market: r.market || exchangeOfCode(r.code),
+        last_price: r.lastPrice,
+        close_raw: r.closeRaw,
+        data_source: r.dataSource,
+        updated_at: r.updatedAt,
+        pending_flag: r.pendingFlag,
+        fetched_at: r.fetchedAt,
+        field_sources: s.field_sources ?? {},
+      };
+    });
+}
+
+function mapDtRows(rows: DuckPoolRow[], industry: Map<string, string>, supp?: Map<string, PoolSupplement>): Record<string, unknown>[] {
   return [...rows]
     .sort((a, b) => {
       const fa = a.sealFund ?? Number.POSITIVE_INFINITY;
       const fb = b.sealFund ?? Number.POSITIVE_INFINITY;
       return fa === fb ? a.code.localeCompare(b.code) : fa - fb;
     })
-    .map((r) => ({
-      code: r.code,
-      name: r.name,
-      ret: r.pct,
-      close: r.price,
-      turnover: r.turnover,
-      sector: r.industry || industry.get(r.code) || "",
-      seal_fund: r.sealFund,
-      last_seal: sealHhmmss(r.lastSeal),
-      consec_dt: r.boards ?? 1,
-      open_times: r.broken ?? 0,
-    }));
+    .map((r) => {
+      const s = supp?.get(r.code) ?? {};
+      const stFromFlag = r.dtFlag === null || r.dtFlag === undefined ? null : Boolean(Number(r.dtFlag));
+      const isSt = stFromFlag ?? (typeof s.is_st === "boolean" ? s.is_st : /ST/i.test(r.name));
+      return {
+        code: r.code,
+        name: r.name,
+        ret: r.pct,
+        close: r.price,
+        turnover: r.turnover ?? (s.turnover as number | undefined) ?? null,
+        sector: String(s.sector ?? (r.industry || industry.get(r.code) || "")),
+        seal_fund: r.sealFund,
+        max_seal_fund: r.maxSealFundWan === null ? null : roundMoney(r.maxSealFundWan * 10000),
+        seal_ratio: r.sealRatio,
+        seal_volume: r.sealVolume,
+        total_amount: s.total_amount ?? null,
+        float_cap: r.floatCap ?? (s.float_cap as number | undefined) ?? null,
+        first_seal: sealHhmmss(r.seal || (s.first_seal as string | undefined) || ""),
+        last_seal: sealHhmmss(r.lastSeal || (s.last_seal as string | undefined) || ""),
+        consec_dt: r.boards ?? (s.boards as number | undefined) ?? 1,
+        open_times: r.broken ?? (s.open_times as number | undefined) ?? 0,
+        theme_name: r.themeName,
+        reason_detail: r.reasonDetail,
+        plate_type: r.plateType,
+        is_st: isSt,
+        market: r.market || exchangeOfCode(r.code),
+        last_price: r.lastPrice,
+        close_raw: r.closeRaw,
+        data_source: r.dataSource,
+        fetched_at: r.fetchedAt,
+        field_sources: s.field_sources ?? {},
+      };
+    });
 }
 
 function normalizeReason(v: string): string {
@@ -525,6 +824,9 @@ export async function buildShortlineLocalContext(
     }
     case "cn_shortline_firstboard": {
       addDate("zt", iso);
+      addDate("zt", prevIso);
+      addDate("zb", iso);
+      addDate("dt", iso);
       reasonDates.push(iso);
       break;
     }
@@ -637,6 +939,31 @@ export async function buildShortlineLocalContext(
     }
   }
 
+  // 展示层补齐(仅用于三池展示 / 天梯 tooltip):主值仍来自通达信三池,缺失字段才用东财参考池或日线推导;
+  // 各来源表分开存储(ref_eastmoney_pool / daily 各自带溯源列),不把别源的值回写进通达信池表。
+  const supplementEndpoints = endpoint === "cn_shortline_firstboard" || endpoint === "cn_shortline_board_ladder";
+  const supplementByDate: Record<string, Partial<Record<PoolKind, Map<string, PoolSupplement>>>> = {};
+  if (supplementEndpoints) {
+    const refMap = await loadRefPoolRows([iso], opts);
+    for (const isoDay of [iso]) {
+      const codes: string[] = [];
+      for (const k of ["zt", "zb", "dt"] as const) {
+        if (!poolDates[k].includes(isoDay)) continue;
+        for (const r of loaded[k].get(isoDay)?.rows ?? []) codes.push(r.code);
+      }
+      const quotes = codes.length ? await loadDailyQuotes(isoDay, codes, opts) : new Map<string, DailyQuote>();
+      const daySupp: Partial<Record<PoolKind, Map<string, PoolSupplement>>> = {};
+      for (const kind of ["zt", "zb", "dt"] as const) {
+        if (!poolDates[kind].includes(isoDay)) continue;
+        daySupp[kind] = buildSupplements(
+          isoDay, kind, loaded[kind].get(isoDay)?.rows ?? [],
+          industryByDate.get(isoDay) ?? new Map<string, string>(), refMap, quotes,
+        );
+      }
+      supplementByDate[isoDay] = daySupp;
+    }
+  }
+
   // 组装 pool_days
   const poolDaysPayload: Record<string, Record<string, unknown>> = {};
   const allNeededDates = new Set<string>([...allPoolDates]);
@@ -651,14 +978,15 @@ export async function buildShortlineLocalContext(
         entry[kind] = null;
         continue;
       }
+      const supp = supplementByDate[isoDay]?.[kind];
       if (kind === "zt") {
         if (endpoint === "cn_shortline_cycle") entry.zt = dayData.rows.map((r) => ({ code: r.code, boards: r.boards ?? 1 }));
         else if (endpoint === "cn_shortline_theme_rotation") entry.zt = dayData.rows.map((r) => ({ code: r.code, name: r.name, boards: r.boards ?? 1 }));
-        else entry.zt = mapZtRows(dayData.rows, industry);
+        else entry.zt = mapZtRows(dayData.rows, industry, supp);
       } else if (kind === "zb") {
-        entry.zb = endpoint === "cn_shortline_cycle" ? dayData.rows.map((r) => ({ code: r.code })) : mapZbRows(dayData.rows, industry);
+        entry.zb = endpoint === "cn_shortline_cycle" ? dayData.rows.map((r) => ({ code: r.code })) : mapZbRows(dayData.rows, industry, supp);
       } else {
-        entry.dt = mapDtRows(dayData.rows, industry);
+        entry.dt = mapDtRows(dayData.rows, industry, supp);
       }
     }
     if (Object.keys(entry).length) poolDaysPayload[isoDay] = entry;
@@ -696,6 +1024,46 @@ export async function buildShortlineLocalContext(
       dt: await tableColumns("dt_pool", opts),
     };
   }
+  if (supplementEndpoints) {
+    payload.pool_source_meta = {
+      primary: {
+        key: "tdx",
+        label: "本地历史库（通达信）三池",
+        tables: ["zt_pool", "zb_pool", "dt_pool"],
+        note: "主口径;原样展示,补齐值不回写这些表",
+      },
+      supplement: {
+        eastmoney_ref: {
+          label: "东财参考池",
+          table: "ref_eastmoney_pool",
+          fields: ["float_mv", "turnover_rate", "amount", "industry"],
+          note: "独立来源表;带 source_id / endpoint / fetched_at / batch_id / raw_ref / raw_json 溯源",
+        },
+        daily_derived: {
+          label: "日线推导",
+          table: "daily",
+          fields: [
+            "float_cap=收盘×成交量÷换手率",
+            "turnover_rate",
+            "amount",
+            "plate_type=OHLC形态(开=高=低=收→一字;开=高=收且最低<收盘→T字;其余→换手)",
+          ],
+          note: "东财参考池缺失时兜底;板型优先按日线 OHLC 推导;daily 行带 source_id / batch_id / fetched_at",
+        },
+        stock_industry: {
+          label: "本地行业映射",
+          table: "stock_industry",
+          fields: ["sector"],
+        },
+        tdx_derived: {
+          label: "通达信时间推导",
+          table: "zt_pool",
+          fields: ["plate_type=缺日线 OHLC 时按首封时间:集合竞价内→一字/T字,09:30 后→换手板"],
+          note: "仅当通达信板型为空且日线缺 OHLC 时在展示层推导,不回写",
+        },
+      },
+    };
+  }
 
   const json = JSON.stringify(payload);
   const hash = crypto.createHash("sha256").update(json).digest("hex").slice(0, 16);
@@ -716,6 +1084,7 @@ export function clearShortlineHistoryCaches(): void {
   poolDayCache = { gen: "", map: new Map() };
   columnsCache = { gen: "", map: new Map() };
   quotesCache = { gen: "", map: new Map() };
+  refPoolCache = { gen: "", map: new Map() };
   stCodesCache = { gen: "", map: new Map() };
 }
 

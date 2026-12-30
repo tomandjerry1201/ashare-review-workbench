@@ -395,9 +395,136 @@ def render_themes(r: dict) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------- 首板名单
+# ---------------------------------------------------------------- 首板名单 / 涨停池
+POOL_SOURCE_LABELS = {
+    "tdx": "本地历史库（通达信）三池",
+    "eastmoney_ref": "东财参考池 ref_eastmoney_pool",
+    "daily_derived": "日线推导 daily（流通市值公式 / 板型 OHLC 形态）",
+    "daily": "日线 daily",
+    "stock_industry": "本地行业映射 stock_industry",
+    "eastmoney": "东财实时池",
+    "tdx_derived": "通达信时间推导",
+}
+
+
+def _market_label(raw: Any, code: str) -> str:
+    s = str(raw or "").strip().upper()
+    if s in ("1", "SH", "沪"):
+        return "沪"
+    if s in ("0", "SZ", "深"):
+        return "深"
+    if s in ("2", "BJ", "北"):
+        return "北"
+    c = str(code or "")
+    if c.startswith(("60", "68", "90")):
+        return "沪"
+    if c.startswith(("00", "30", "20")):
+        return "深"
+    if c.startswith(("92", "43", "83", "87", "88")):
+        return "北"
+    return ""
+
+
+def _truthy_st(v: Any, name: str) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v != 0
+    if isinstance(v, str) and v.strip():
+        return v.strip().lower() in ("1", "true", "yes", "st")
+    return "ST" in str(name or "").upper()
+
+
+def _pool_stock(kind: str, r: dict, reason: str = "", prev_boards: Optional[int] = None) -> dict:
+    """统一三池一行的展示字段(并集):主值来自通达信/东财池,补齐值附在字段来源里。"""
+    code = str(r.get("code") or "")
+    name = str(r.get("name") or "")
+    raw_reason = str(r.get("reason_raw") or "").strip()
+    if kind == "zt":
+        boards = int(r.get("boards") or 1)
+        stat = r.get("zt_stat")
+        label = S.board_label(boards, stat)
+        # 「N天M板」且 M 与连板数不一致(通常 M > boards 或断过)才是反包;普通 3天3板/2板不算
+        rebound = label != f"{boards}板"
+        shown_reason = reason or raw_reason
+    elif kind == "dt":
+        boards = int(r.get("consec_dt") or 1)
+        stat = None
+        label = f"{boards}连跌"
+        rebound = False
+        shown_reason = raw_reason
+    else:
+        boards = None
+        stat = r.get("zt_stat")
+        label = "炸板"
+        rebound = False
+        shown_reason = reason or raw_reason
+    total_amount = r.get("total_amount")
+    if total_amount is None and kind == "dt":
+        total_amount = r.get("amount")
+    source_keys = {str(k): str(v) for k, v in (r.get("field_sources") or {}).items() if v}
+    data_source = str(r.get("data_source") or "").strip()
+    if not data_source:
+        data_source = "通达信" if S.local_mode() else "东财"
+    raw_open = r.get("broken_times") if kind != "dt" else r.get("open_times")
+    return {
+        "code": code, "name": name, "board": r.get("board") or S.board_of(code, name),
+        "market": _market_label(r.get("market"), code),
+        "boards": boards, "label": label, "rebound": rebound,
+        "zt_stat": (str(stat).strip() or None) if stat not in (None, "") else None,
+        "plate_type": str(r.get("plate_type") or "").strip(),
+        "first_seal": r.get("first_seal") or None, "last_seal": r.get("last_seal") or None,
+        "open_times": int(raw_open or 0),
+        "close": r.get("close"), "ret": r.get("ret"),
+        "last_price": r.get("last_price"), "close_raw": r.get("close_raw"),
+        "amount": total_amount,
+        "amount_source": str(r.get("total_amount_source") or source_keys.get("total_amount") or ""),
+        "limit_amount": r.get("limit_amount"),
+        "turnover": r.get("turnover"),
+        "turnover_source": str(r.get("turnover_source") or source_keys.get("turnover") or ""),
+        "float_cap": r.get("float_cap"),
+        "float_cap_source": str(r.get("float_cap_source") or source_keys.get("float_cap") or ""),
+        "seal_fund": r.get("seal_fund"), "max_seal_fund": r.get("max_seal_fund"),
+        "seal_ratio": r.get("seal_ratio"), "seal_volume": r.get("seal_volume"),
+        "reason": shown_reason, "reason_raw": raw_reason, "reason_detail": str(r.get("reason_detail") or "").strip(),
+        "theme_name": str(r.get("reason_raw") or "").strip() if kind == "dt" else "",
+        "sector": str(r.get("sector") or "").strip(),
+        "is_st": _truthy_st(r.get("is_st"), name),
+        "pending_flag": str(r.get("pending_flag") or "").strip() or None,
+        "data_source": data_source,
+        "fetched_at": str(r.get("fetched_at") or "").strip() or None,
+        "updated_at": str(r.get("updated_at") or "").strip() or None,
+        "close_check": str(r.get("close_check") or "").strip() or None,
+        "field_sources": source_keys,
+        "prev_boards": prev_boards,
+    }
+
+
+def _pool_block(kind: str, rows: Optional[list[dict]], reasons: dict[str, str], error: Optional[str] = None,
+                prev_map: Optional[dict[str, int]] = None) -> dict:
+    if rows is None:
+        return {"available": False, "count": 0, "reason": error or "池子没取到", "stocks": []}
+    prev_map = prev_map or {}
+    stocks = [_pool_stock(kind, r, reasons.get(str(r.get("code") or ""), ""), prev_map.get(str(r.get("code") or "")))
+              for r in rows]
+    if kind == "zt":
+        stocks.sort(key=lambda s: (-(s.get("boards") or 0), s.get("first_seal") or "999999", s["code"]))
+    elif kind == "dt":
+        stocks.sort(key=lambda s: (-(s.get("boards") or 0), -(s.get("seal_fund") or 0), s["code"]))
+    else:
+        stocks.sort(key=lambda s: (s.get("first_seal") or "999999", s["code"]))
+    return {"available": True, "count": len(stocks), "stocks": stocks}
+
+
+def _try_pool(kind: str, d: str) -> tuple[Optional[list[dict]], Optional[str]]:
+    try:
+        return S.pool(kind, d), None
+    except Exception as exc:  # noqa: BLE001  单个池没取到不拖累另外两个池
+        return None, str(exc)[:200]
+
+
 def build_firstboard(date: Optional[str] = None) -> dict:
-    """某个交易日的首板(东财连板数 = 1)名单 + 涨停原因,按首封时间排。原因取不到时其余字段照出。"""
+    """某个交易日的涨停池 / 炸板池 / 跌停池(统一并集字段)+ 兼容旧首板名单(连板数 = 1,按首封时间排)。"""
     d = S.review_day(date)
     zt = S.zt_pool(d)
     out: dict = {"date": d, "settled": S.is_settled(d)}
@@ -416,10 +543,42 @@ def build_firstboard(date: Optional[str] = None) -> dict:
             "first_seal": r.get("first_seal") or None, "broken_times": int(r.get("broken_times") or 0),
             "label": S.board_label(1, stat), "rebound": S.stat_boards(stat) > 1, "reason": reasons.get(r["code"], ""),
         })
+    zb_rows, zb_err = _try_pool("zb", d)
+    dt_rows, dt_err = _try_pool("dt", d)
+    # 炸板池「昨日板数」:取前一交易日涨停池的连续涨停天数;昨日不在涨停池的一律 None(展示为 —)。
+    prev_date: Optional[str] = None
+    prev_map: dict[str, int] = {}
+    try:
+        prev_date = S.prev_trade_date(d)
+        if prev_date:
+            prev_zt = S.zt_pool(prev_date)
+            if prev_zt:
+                prev_map = {str(r["code"]): int(r.get("boards") or 1) for r in prev_zt if r.get("code")}
+    except Exception:  # noqa: BLE001  昨日池没取到只影响「昨日板数」,不拖累三池展示
+        prev_map = {}
+    pools = {
+        "limit_up": _pool_block("zt", zt, reasons, prev_map=prev_map),
+        "broken": _pool_block("zb", zb_rows, {}, zb_err, prev_map=prev_map),
+        "limit_down": _pool_block("dt", dt_rows, {}, dt_err, prev_map=prev_map),
+    }
+    local = S.local_mode()
+    source_note = (
+        "主字段取本地历史库（通达信）zt_pool / zb_pool / dt_pool；展示层补齐缺失字段：优先取东财参考池 "
+        "ref_eastmoney_pool（独立源表，带 source_id / fetched_at / raw_ref 溯源），缺失时用 daily 量价/换手率推导"
+        "（流通市值 = 收盘 × 成交量 ÷ 换手率）；通达信板型为空时优先按日线 OHLC 形态推导（开=高=低=收→一字，"
+        "开=高=收且最低<收盘→T字，其余→换手），缺 OHLC 时退回首封时间推导；"
+        "不把补齐值写回通达信池表。逐字段来源见 field_sources。"
+        if local else
+        "实时字段取东财涨停 / 炸板 / 跌停池；东财未提供的字段显示 —；逐字段来源见 field_sources。"
+    )
     out.update(available=True, total_limit_up=len(zt), first_count=len(stocks),
                rebound_count=sum(1 for s in stocks if s["rebound"]),
                reason_available=bool(reasons), reason_covered=sum(1 for s in stocks if s["reason"]),
-               reason_note=note, stocks=stocks)
+               reason_note=note, stocks=stocks, pools=pools, prev_date=prev_date,
+               pool_source_note=source_note, source_labels=POOL_SOURCE_LABELS)
+    ctx = S.local_context()
+    if isinstance(ctx, dict) and isinstance(ctx.get("pool_source_meta"), dict):
+        out["pool_source_meta"] = ctx["pool_source_meta"]
     return out
 
 

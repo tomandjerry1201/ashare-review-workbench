@@ -155,7 +155,7 @@ const ENDPOINT_TABLES: Record<string, HistoryTableName[]> = {
   cn_shortline_settled: ["daily", "zt_pool"],
   cn_shortline_facts: ["daily", "zt_pool", "zb_pool", "dt_pool"],
   cn_shortline_themes: ["daily", "zt_pool", "zb_pool", "dt_pool"],
-  cn_shortline_firstboard: ["daily", "zt_pool"],
+  cn_shortline_firstboard: ["daily", "zt_pool", "zb_pool", "dt_pool"],
   cn_shortline_board_ladder: ["daily", "zt_pool", "zb_pool", "dt_pool"],
   cn_shortline_theme_rotation: ["daily", "zt_pool"],
   cn_shortline_structure: ["daily", "zt_pool", "zb_pool", "dt_pool"],

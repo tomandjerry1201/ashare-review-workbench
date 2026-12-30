@@ -36,11 +36,11 @@ export const SHORTLINE_PAGE_QUERIES: Record<string, PageQueryDef> = {
     ],
   },
   shortline_themes: {
-    title: "情绪复盘 · 题材与首板",
-    intent: "钱在哪些题材:按涨停原因归组的题材树,和当天的首板名单",
+    title: "情绪复盘 · 题材与三池",
+    intent: "钱在哪些题材:按涨停原因归组的题材树,和当天的涨停池 / 炸板池 / 跌停池",
     blocks: [
       { id: "themes", title: "题材事件树", note: "涨停原因:历史日取本地历史库 zt_pool.涨停原因,实时取同花顺涨停揭秘或问财;源站编辑归因,不是公司确认", endpoint: "cn_shortline_themes", userArgs: DATE_ONLY },
-      { id: "firstboard", title: "首板名单", note: "连板数 = 1 的涨停股(历史为本地通达信口径,实时为东财),按首封时间排;反包单独标出", endpoint: "cn_shortline_firstboard", userArgs: DATE_ONLY },
+      { id: "firstboard", title: "涨停池", note: "全部涨停股(按连板数从高到低),下方炸板池 / 跌停池;三池字段对齐并以通达信三池为主,缺失的流通市值 / 换手率 / 成交额 / 行业等在展示层由东财参考池或日线推导补齐(不改写存储表)", endpoint: "cn_shortline_firstboard", userArgs: DATE_ONLY },
     ],
   },
   shortline_cycle: {

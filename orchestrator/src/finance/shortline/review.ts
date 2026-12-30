@@ -58,7 +58,7 @@ export const SOURCES: Record<string, SourceDef> = {
   cycle: { key: "cycle", endpoint: "cn_shortline_cycle", title: "情绪周期(近 10 个交易日)", args: (d) => ({ date: d }) },
   facts: { key: "facts", endpoint: "cn_shortline_facts", title: "盘面事实", args: (d) => ({ date: d }), cap: { fields: ["event", "event_ret"], head: 10 } },
   themes: { key: "themes", endpoint: "cn_shortline_themes", title: "题材事件树", args: (d) => ({ date: d }), cap: { head: 10 } },
-  firstboard: { key: "firstboard", endpoint: "cn_shortline_firstboard", title: "首板名单(按首封时间)", args: (d) => ({ date: d }), cap: { head: 15 } },
+  firstboard: { key: "firstboard", endpoint: "cn_shortline_firstboard", title: "涨停池(含首板,按连板数排序)", args: (d) => ({ date: d }), cap: { head: 15 } },
   ladder: { key: "ladder", endpoint: "cn_shortline_ladder", title: "昨日梯队", args: (d) => ({ date: d }) },
   turnover: { key: "turnover", endpoint: "cn_shortline_turnover_top", title: "成交额前十", args: (d) => ({ date: d, top: 10 }) },
   trend: { key: "trend", endpoint: "em_market_trend", title: "主要指数与两市成交额", args: (d) => ({ days: 60, end: d }), cap: { fields: ["market_amount_total"], head: 0, tail: 10 } },
@@ -101,7 +101,7 @@ const SECTIONS: SectionDef[] = [
     prompt: "你写「资金」这一段:两市成交额和近几天比、两融余额与融资净买入(最新一条可能是前一交易日的)、成交额前十集中在哪些方向、行业资金流(如果资料包里有)。不要用「主力」「游资」去解释。",
   },
   {
-    id: "theme", sources: ["themes", "firstboard"], desc: "题材事件树、首板名单",
+    id: "theme", sources: ["themes", "firstboard"], desc: "题材事件树、涨停池(含首板)",
     prompt: "你写「题材」这一段:哪些题材涨停多、首板和连板怎么构成、最高板和炸板、头部集中度、跟前一天比的延续情况;首板按首封时间看哪些先封。",
   },
   {

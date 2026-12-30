@@ -13,7 +13,6 @@ export function SortTh({ label, k, sort, onSort, firstDir = "desc", right, class
   title?: string;
 }) {
   const active = sort?.key === k;
-  const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
   return (
     <th aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"} className={cn(right && "text-right", className)}>
       <button type="button" onClick={() => onSort(k, firstDir)} disabled={disabled}
@@ -21,7 +20,9 @@ export function SortTh({ label, k, sort, onSort, firstDir = "desc", right, class
         className={cn("inline-flex items-center gap-0.5 whitespace-nowrap hover:text-foreground disabled:cursor-default disabled:hover:text-inherit",
           right && "flex-row-reverse", active && "text-primary")}>
         {label}
-        <Icon aria-hidden className={cn("h-3 w-3 shrink-0", !active && "opacity-30")} />
+        {active && (sort.dir === "asc"
+          ? <ArrowUp aria-hidden className="h-3 w-3 shrink-0" />
+          : <ArrowDown aria-hidden className="h-3 w-3 shrink-0" />)}
       </button>
     </th>
   );

@@ -313,8 +313,14 @@ class TestThemesMapper:
 
 
 # ================================================================ 首板名单
-def _fb(monkeypatch, pool, reasons, settled: bool = True) -> dict:
-    monkeypatch.setattr(S, "zt_pool", lambda d: pool)
+def _fb(monkeypatch, pool, reasons, settled: bool = True, prev_pool=None) -> dict:
+    def rows_for(day):
+        if day == "2026-10-08":
+            return prev_pool if prev_pool is not None else []
+        return pool
+    monkeypatch.setattr(S, "zt_pool", lambda d: rows_for(d))
+    monkeypatch.setattr(S, "pool", lambda kind, d: [] if kind != "zt" else (rows_for(d) or []))
+    monkeypatch.setattr(S, "prev_trade_date", lambda d: "2026-10-08")
     monkeypatch.setattr(T, "limit_reasons", lambda d: (reasons, "来源：测试" if reasons else "同花顺涨停揭秘：HTTP 502"))
     monkeypatch.setattr(S, "review_day", lambda d: "2026-10-09")
     monkeypatch.setattr(S, "is_settled", lambda d: settled)
@@ -354,3 +360,41 @@ class TestFirstBoard:
     def test_pool_missing_fails(self, monkeypatch):
         d = M.shortline_firstboard_map(_fb(monkeypatch, None, {}), _mctx("cn_shortline_firstboard"))
         assert d["status"] == "failed" and "涨停池没取到" in d["reason"]
+
+    def test_unified_pools_sorted_and_fields_aligned(self, monkeypatch):
+        def z(code, name, boards, first, **kw):
+            return {"code": code, "name": name, "board": "10cm", "ret": 10.0, "close": 10.0,
+                    "amount": 1e8, "total_amount": 2e8, "limit_amount": 1e8, "float_cap": 5e9,
+                    "turnover": 3.5, "sector": "机器人", "boards": boards, "zt_stat": f"{boards}天{boards}板",
+                    "first_seal": first, "last_seal": first, "broken_times": 0, "reason_raw": "机器人.减速器",
+                    "reason_detail": "原因揭秘", "plate_type": "换手板(涨停)", "seal_fund": 1e7,
+                    "max_seal_fund": 2e7, "seal_ratio": 1.5, "seal_volume": 1e6, "market": "SH",
+                    "fetched_at": "2026-10-09T15:30:00+08:00", "close_check": "ok",
+                    "field_sources": {"float_cap": "eastmoney_ref", "turnover": "eastmoney_ref"},
+                    **kw}
+
+        zt = [z("600001", "甲", 1, "093000"), z("600002", "乙", 3, "092500")]
+        zb = [z("600003", "丙", None, "094000", zt_stat=None, plate_type="")]
+        dt = [z("600004", "丁", None, "092500", consec_dt=2, open_times=1, theme_name="短线主题")]
+        prev_zt = [z("600003", "丙", 4, "093000")]
+        monkeypatch.setattr(S, "zt_pool", lambda d: prev_zt if d == "2026-10-08" else zt)
+        monkeypatch.setattr(S, "pool", lambda kind, d: {"zt": zt, "zb": zb, "dt": dt}[kind])
+        monkeypatch.setattr(S, "prev_trade_date", lambda d: "2026-10-08")
+        monkeypatch.setattr(T, "limit_reasons", lambda d: ({"600001": "机器人"}, "来源：测试"))
+        monkeypatch.setattr(S, "review_day", lambda d: "2026-10-09")
+        monkeypatch.setattr(S, "is_settled", lambda d: True)
+        r = T.build_firstboard()
+        pools = r["pools"]
+        lu, br, ld = pools["limit_up"]["stocks"], pools["broken"]["stocks"], pools["limit_down"]["stocks"]
+        assert [s["boards"] for s in lu] == [3, 1], "涨停池按连板数从高到低"
+        assert lu[0]["rebound"] is False, "普通 3天3板 不算反包"
+        assert (pools["limit_up"]["count"], pools["broken"]["count"], pools["limit_down"]["count"]) == (2, 1, 1)
+        assert br[0]["label"] == "炸板" and ld[0]["label"] == "2连跌"
+        assert set(lu[0]) == set(br[0]) == set(ld[0]), "三池字段对齐(同一套并集字段)"
+        assert r["prev_date"] == "2026-10-08"
+        assert br[0]["prev_boards"] == 4, "炸板股昨日在涨停池则记昨日板数"
+        assert lu[0]["prev_boards"] is None, "昨日未涨停时昨日板数为 None(展示 —)"
+        assert lu[0]["float_cap"] == 5e9 and lu[0]["field_sources"]["float_cap"] == "eastmoney_ref"
+        assert lu[0]["reason_detail"] == "原因揭秘" and lu[0]["plate_type"] == "换手板(涨停)"
+        assert r["pool_source_note"] and "field_sources" in r["pool_source_note"]
+        assert r["total_limit_up"] == 2 and r["first_count"] == 1, "旧首板字段保持兼容"

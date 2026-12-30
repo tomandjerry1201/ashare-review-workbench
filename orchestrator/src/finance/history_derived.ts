@@ -769,6 +769,23 @@ export interface DuckPoolRow {
   lastSeal: string;
   turnover: number | null;
   floatCap: number | null;
+  /** 以下为三池展示需要的通达信原始字段;旧测试/旧调用只选部分列时缺列一律 null/空串 */
+  market: string;
+  plateType: string;
+  maxSealFundWan: number | null;
+  sealRatio: number | null;
+  sealVolume: number | null;
+  reasonDetail: string;
+  fetchedAt: string;
+  closeCheck: string;
+  pendingFlag: string;
+  dataSource: string;
+  updatedAt: string;
+  themeName: string;
+  isStFlag: number | null;
+  amountYuan: number | null;
+  lastPrice: number | null;
+  closeRaw: number | null;
 }
 
 export interface DuckPoolData {
@@ -808,6 +825,22 @@ export function mapDuckPoolRow(table: DuckPoolTable, r: DuckRow): DuckPoolRow {
     ztStat: String(r["几天几板"] ?? "").trim(),
     turnover: finiteNumber(r["换手率"]),
     floatCap: finiteNumber(r["流通市值"]),
+    market: String(r["市场"] ?? "").trim(),
+    plateType: textOrNull(r["板型"]) ?? "",
+    maxSealFundWan: finiteNumber(r["涨停最大封单额_万"]),
+    sealRatio: finiteNumber(r["封成比"]),
+    sealVolume: finiteNumber(r["封单量"]),
+    reasonDetail: textOrNull(r["原因揭秘"]) ?? "",
+    fetchedAt: textOrNull(r["抓取时间"]) ?? "",
+    closeCheck: textOrNull(r["收盘校验"]) ?? "",
+    pendingFlag: textOrNull(r["待补标记"]) ?? "",
+    dataSource: textOrNull(r["数据源"]) ?? "",
+    updatedAt: textOrNull(r["更新时间"]) ?? "",
+    themeName: textOrNull(r["短线主题名称"]) ?? "",
+    isStFlag: intOrNull(r["是否ST"]),
+    amountYuan: finiteNumber(r["成交额"]),
+    lastPrice: finiteNumber(r["最新价"]),
+    closeRaw: finiteNumber(r["收盘价"] ?? r["当日收盘"]),
   };
   if (table === "zt_pool") {
     return {

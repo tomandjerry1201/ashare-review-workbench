@@ -443,3 +443,111 @@ test("DuckDB 未配置保持旧实时行为;缺失/维护锁错误分类保持",
     live.cleanup();
   }
 });
+
+test("三池展示补齐:通达信为主,缺字段用东财参考池或 daily 推导并记来源,三池分别读取", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vra-sl-supp-"));
+  const file = path.join(dir, "astock.db");
+  const stmts: string[] = [
+    `CREATE TABLE trading_calendar(trade_date DATE, seq INTEGER, source_id VARCHAR)`,
+    `INSERT INTO trading_calendar VALUES (DATE '2026-12-24',1,'t'),(DATE '2026-12-25',2,'t'),(DATE '2026-12-28',3,'t')`,
+    `CREATE TABLE build_info(key VARCHAR, value VARCHAR)`,
+    `INSERT INTO build_info VALUES ('built_at','2026-12-28T15:04:36+08:00')`,
+    `CREATE TABLE daily(code VARCHAR, trade_date DATE, name VARCHAR, is_st SMALLINT,
+       open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE, adj_factor DOUBLE,
+       volume DOUBLE, amount DOUBLE, turnover_rate DOUBLE)`,
+    `INSERT INTO daily VALUES
+      ('600001',DATE '2026-12-28','甲',0,11,11,11,11,1,1000000,11000000,2.5),
+      ('600002',DATE '2026-12-28','乙',0,9.8,10,9.7,10,1,500000,5000000,1.0),
+      ('600003',DATE '2026-12-28','丙',0,4.8,5,4.8,5,1,200000,1000000,4.0),
+      ('600004',DATE '2026-12-28','丁',0,10,10,9.5,10,1,100000,1000000,2.0),
+      ('600005',DATE '2026-12-28','戊',0,10,10,10,10,1,100000,1000000,2.0),
+      ('600006',DATE '2026-12-28','己',0,NULL,NULL,NULL,10,1,100000,1000000,2.0)`,
+    `CREATE TABLE stock_industry(code VARCHAR, system VARCHAR, industry_full VARCHAR, valid_from DATE, valid_to DATE)`,
+    `INSERT INTO stock_industry VALUES ('600001','同花顺行业','半导体',DATE '2020-01-01',NULL),('600002','同花顺行业','软件',DATE '2020-01-01',NULL),('600003','同花顺行业','银行',DATE '2020-01-01',NULL)`,
+    `CREATE TABLE zt_pool(date VARCHAR, 代码 VARCHAR, 名称 VARCHAR, 市场 VARCHAR, 最新价 DOUBLE, 封单金额 DOUBLE,
+       首次涨停时间 VARCHAR, 最近涨停时间 VARCHAR, 涨停打开次数 BIGINT, 涨停原因 VARCHAR, 连续涨停天数 BIGINT,
+       几天几板 VARCHAR, 板型 VARCHAR, 涨停成交额_万 DOUBLE, 涨停最大封单额_万 DOUBLE, 封成比 DOUBLE, 封单量 DOUBLE,
+       原因揭秘 VARCHAR, 抓取时间 VARCHAR, 当日收盘 DOUBLE, 当日涨跌幅 DOUBLE, 收盘校验 VARCHAR)`,
+    `INSERT INTO zt_pool VALUES ('20261228','600001','甲','1',11,1000000,'09:25:00','09:25:00',0,'芯片.算力',2,'2天2板',
+       '一字板(涨停)',1000,2000,10.5,100000,'原因详解','2026-12-28T18:00:00+08:00',11,10,'ok')`,
+    `INSERT INTO zt_pool VALUES ('20261228','600002','乙','1',10,5000000,'09:30:00','09:31:00',1,'软件',1,'1天1板',
+       '',900,1200,8.5,80000,'原因二','2026-12-28T18:00:00+08:00',10,10,'ok')`,
+    `INSERT INTO zt_pool VALUES ('20261228','600004','丁','1',10,1000000,'09:25:00','09:31:00',1,'芯片',1,'1天1板',
+       '',700,900,7.5,60000,'原因四','2026-12-28T18:00:00+08:00',10,10,'ok')`,
+    `INSERT INTO zt_pool VALUES ('20261228','600005','戊','1',10,1000000,'09:30:00','09:30:00',0,'芯片',1,'1天1板',
+       '',700,900,7.5,60000,'原因五','2026-12-28T18:00:00+08:00',10,10,'ok')`,
+    `INSERT INTO zt_pool VALUES ('20261228','600006','己','1',10,1000000,'09:25:00','09:25:00',0,'芯片',1,'1天1板',
+       '',700,900,7.5,60000,'原因六','2026-12-28T18:00:00+08:00',10,10,'ok')`,
+    `CREATE TABLE zb_pool(date VARCHAR, 代码 VARCHAR, 名称 VARCHAR, 市场 VARCHAR, 最新价 DOUBLE, 首次涨停时间 VARCHAR,
+       最近涨停时间 VARCHAR, 涨停打开次数 BIGINT, 涨停成交额_万 DOUBLE, 涨停最大封单额_万 DOUBLE, 原因揭秘 VARCHAR,
+       抓取时间 VARCHAR, 数据源 VARCHAR, 更新时间 VARCHAR, 收盘价 DOUBLE, 涨跌幅 DOUBLE, 待补标记 VARCHAR)`,
+    `INSERT INTO zb_pool VALUES ('20261228','600002','乙','1',10,'10:00:00','10:30:00',2,500,800,'炸板详解',
+       '2026-12-28T18:00:00+08:00','通达信问小达','2026-12-28T18:00:00+08:00',10,3,NULL)`,
+    `CREATE TABLE dt_pool(date VARCHAR, 代码 VARCHAR, 名称 VARCHAR, 市场 VARCHAR, 所属行业 VARCHAR, 封单金额 DOUBLE,
+       首次跌停时间 VARCHAR, 最近跌停时间 VARCHAR, 跌停打开次数 BIGINT, 短线主题名称 VARCHAR, 连续跌停天数 BIGINT,
+       板型 VARCHAR, 封单量 DOUBLE, 封成比 DOUBLE, 原因揭秘 VARCHAR, 是否ST BIGINT, 收盘价 DOUBLE, 涨跌幅 DOUBLE,
+       成交额 DOUBLE, 换手率 DOUBLE, 流通市值 DOUBLE, 数据源 VARCHAR, 抓取时间 VARCHAR)`,
+    `INSERT INTO dt_pool VALUES ('20261228','600003','丙','1','银行',9000000,'09:30:00','09:30:00',0,'短线主题',2,
+       '一字板(跌停)',1000000,15,'跌停详解',0,5,-10,50000000,4.0,NULL,'通达信问小达','2026-12-28T18:00:05+08:00')`,
+    `CREATE TABLE ref_eastmoney_pool(trade_date DATE, pool_type VARCHAR, code VARCHAR, name VARCHAR, market VARCHAR,
+       close DOUBLE, pct_chg DOUBLE, turnover_rate DOUBLE, amount DOUBLE, total_mv DOUBLE, float_mv DOUBLE, industry VARCHAR,
+       first_limit_time VARCHAR, last_limit_time VARCHAR, open_times BIGINT, board_count BIGINT, reason VARCHAR, is_st BOOLEAN,
+       source_id VARCHAR, endpoint VARCHAR, fetched_at VARCHAR, batch_id VARCHAR, raw_ref VARCHAR, raw_json VARCHAR, missing_reason VARCHAR)`,
+    `INSERT INTO ref_eastmoney_pool VALUES (DATE '2026-12-28','zt','600001','甲','SH',11,10,2.5,987654321,NULL,123456789.12,
+       '半导体','09:25:00','09:25:00',0,2,'2天2板',false,'eastmoney','em_zt_pool','2026-12-28T18:10:00+08:00','b1','raw/em.json','{}',NULL)`,
+  ];
+  await createDuckDb(file, stmts);
+  await setDuckEnv(file);
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vra-sl-supp-data-"));
+  try {
+    const p = await buildShortlineLocalContext(dataRoot, "cn_shortline_firstboard", { date: "2026-12-28" }, NOW);
+    assert.ok(p);
+    const ctx = JSON.parse(fs.readFileSync(p!, "utf8")) as {
+      pool_days: Record<string, { zt: Record<string, unknown>[]; zb: Record<string, unknown>[]; dt: Record<string, unknown>[] }>;
+      pool_source_meta?: Record<string, unknown>;
+    };
+    const day = ctx.pool_days["2026-12-28"]!;
+    const zt = day.zt[0]!;
+    assert.equal(zt.float_cap, 123456789.12, "东财参考池优先补齐 zt 流通市值");
+    assert.equal(zt.total_amount, 987654321, "总成交额取东财参考池,原涨停成交额仍保留");
+    assert.equal(zt.limit_amount, 10000000, "通达信涨停成交额_万→元原样保留");
+    assert.deepEqual((zt.field_sources as Record<string, string>).float_cap, "eastmoney_ref");
+    assert.equal(zt.plate_type, "一字板(涨停)");
+    assert.equal((zt.field_sources as Record<string, string>).plate_type, undefined, "原始板型有值时不算补齐");
+    assert.equal(zt.reason_detail, "原因详解");
+    assert.equal(zt.reason_raw, "芯片.算力");
+    const ztLate = day.zt.find((r) => r.code === "600002")!;
+    assert.equal(ztLate.plate_type, "换手板(涨停)", "通达信板型为空、OHLC 为换手形态 → 换手板");
+    assert.equal((ztLate.field_sources as Record<string, string>).plate_type, "daily_derived");
+    const ztT = day.zt.find((r) => r.code === "600004")!;
+    assert.equal(ztT.plate_type, "Ｔ字板(涨停)", "开=高=收且最低<收盘 → T 字板");
+    assert.equal((ztT.field_sources as Record<string, string>).plate_type, "daily_derived");
+    const ztOne = day.zt.find((r) => r.code === "600005")!;
+    assert.equal(ztOne.plate_type, "一字板(涨停)", "OHLC 全等时优先按价格判一字,即使首封时间显示 09:30");
+    assert.equal((ztOne.field_sources as Record<string, string>).plate_type, "daily_derived");
+    const ztFallback = day.zt.find((r) => r.code === "600006")!;
+    assert.equal(ztFallback.plate_type, "一字板(涨停)", "缺 OHLC 时按首封时间兜底推导");
+    assert.equal((ztFallback.field_sources as Record<string, string>).plate_type, "tdx_derived");
+    const zb = day.zb[0]!;
+    assert.equal(zb.float_cap, 500000000, "无东财参考时用 daily 量价/换手率推导流通市值");
+    assert.equal((zb.field_sources as Record<string, string>).float_cap, "daily_derived");
+    assert.equal(zb.total_amount, 5000000);
+    assert.equal(zb.last_seal, "103000");
+    assert.equal(zb.reason_detail, "炸板详解");
+    const dt = day.dt[0]!;
+    assert.equal(dt.float_cap, 25000000);
+    assert.equal((dt.field_sources as Record<string, string>).float_cap, "daily_derived");
+    assert.equal(dt.total_amount, 50000000, "跌停池成交额取通达信原值");
+    assert.equal((dt.field_sources as Record<string, string>).total_amount, "tdx");
+    assert.equal(dt.reason_detail, "跌停详解");
+    assert.equal(dt.theme_name, "短线主题");
+    assert.ok(ctx.pool_source_meta, "上下文带来源元数据/溯源说明");
+  } finally {
+    fs.rmSync(dataRoot, { recursive: true, force: true });
+    await closeHistoryDuckDb();
+    if (ORIGINAL_ENV === undefined) delete process.env[HISTORY_DB_ENV];
+    else process.env[HISTORY_DB_ENV] = ORIGINAL_ENV;
+    await resetHistoryDuckDb();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

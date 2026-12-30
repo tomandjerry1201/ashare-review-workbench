@@ -21,6 +21,12 @@ async function renderToday(panels: Record<string, unknown>, day: string | null =
   });
 }
 
+/** 表头文字:排序列表头是 button 包裹的,不能再用 `>列名</th>` 直接匹配 */
+function headerLabels(html: string): string[] {
+  const thead = html.match(/<thead[^>]*>([\s\S]*?)<\/thead>/)?.[1] ?? "";
+  return [...thead.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => textOf(m[1] ?? ""));
+}
+
 test("今日情绪：四项读数、反馈矩阵、梯队断层、题材、首板都画出来，数字和真实数据一致", async () => {
   const t = await renderToday(ALL);
   assert.match(t, /复盘日 2026-10-09 ,对比前一交易日 2026-10-08/);
@@ -53,7 +59,7 @@ test("今日情绪：还在取的块写「加载中」，没取到的块写原�
   assert.match(loading, /赚钱效应/);
   assert.match(loading, /盘面事实加载中…/);
   assert.match(loading, /题材事件树加载中…/);
-  assert.match(loading, /首板名单加载中…/);
+  assert.match(loading, /涨停池加载中…/);
 
   const failed = await renderToday({ ...ALL, facts: done(null, { status: "failed", why: "东财接口 502" }) });
   assert.match(failed, /盘面事实这次没取到.*东财接口 502/);
@@ -73,8 +79,8 @@ test("今日情绪：慢块还在加载时，已返回的块照常显示，不�
   assert.match(slowCycle, /昨日强势股反馈/, "盘面事实已返回的内容照常显示");
   assert.match(slowCycle, /封板质量/);
   assert.match(slowCycle, /连板天梯/);
-  assert.match(slowCycle, /首板名单/);
-  assert.match(slowCycle, /远程股份/, "首板名单已返回的股票照常显示");
+  assert.match(slowCycle, /涨停池/);
+  assert.match(slowCycle, /远程股份/, "涨停池已返回的股票照常显示");
 });
 
 test("今日情绪：没收盘的一天要提示数字还会变；单项没算出来写原因", async () => {
@@ -104,7 +110,155 @@ test("连板天梯:排在情绪四项之后;每层写晋级 x/y(和晋级率卡�
   assert.match(t, /没接上 8 只\(跌停 1 · 炸板 2 · 没涨停 5\)/);
   assert.match(t, /展开其余 2 只/);
   assert.doesNotMatch(t, /彩蝶实业 跌停/, "折起来的不画");
-  assert.match(t, /首板 4 只,名单见下方「首板名单」。/);
+  // 首板层也逐只列出名单(不再只写一句话)
+  assert.match(t, /1板 4 只 远程股份/);
+  assert.match(t, /跳到下方：/);
+  assert.match(t, /涨停池 ↓/);
+  assert.doesNotMatch(t, /名单见下方「首板名单」/);
+});
+
+test("涨停池:全部涨停股按连板数从高到低,下方炸板池 / 跌停池字段对齐,流通市值等补齐字段与来源都展示", async () => {
+  const row = (over: Record<string, unknown>) => ({
+    code: "000001", name: "测试一只", board: "10cm", market: "深", boards: 1, label: "1板", rebound: false,
+    zt_stat: "1天1板", plate_type: "换手板(涨停)", first_seal: "093000", last_seal: "094500", open_times: 1,
+    close: 10, ret: 10, last_price: 10, close_raw: 10, amount: 500000000, amount_source: "eastmoney_ref",
+    limit_amount: 100000000, turnover: 3.5, turnover_source: "eastmoney_ref",
+    float_cap: 5000000000, float_cap_source: "eastmoney_ref",
+    seal_fund: 200000000, max_seal_fund: 300000000, seal_ratio: 12.3, seal_volume: 20000000,
+    reason: "机器人", reason_raw: "机器人.减速器", reason_detail: "测试原因揭秘", theme_name: "",
+    sector: "半导体", is_st: false, pending_flag: null, data_source: "通达信",
+    fetched_at: "2026-12-30T18:32:33+08:00", updated_at: null, close_check: "ok",
+    prev_boards: null,
+    field_sources: { float_cap: "eastmoney_ref", turnover: "eastmoney_ref", total_amount: "daily", sector: "stock_industry" },
+    ...over,
+  });
+  const custom = {
+    ...FX.firstboard,
+    pools: {
+      limit_up: {
+        available: true, count: 3, stocks: [
+          row({ code: "000003", name: "低板股", boards: 1, label: "1板", zt_stat: "1天1板", field_sources: { float_cap: "eastmoney_ref", plate_type: "tdx_derived" } }),
+          row({ code: "000001", name: "高板股", boards: 3, label: "3板", zt_stat: "3天3板" }),
+          row({ code: "000002", name: "中板股", boards: 2, label: "2板", zt_stat: "2天2板" }),
+        ],
+      },
+      broken: {
+        available: true, count: 1, stocks: [
+          row({ code: "000010", name: "炸板股", boards: null, label: "炸板", zt_stat: null, plate_type: "", reason: "", reason_raw: "", reason_detail: "炸板原因揭秘", float_cap: 8000000000, float_cap_source: "daily_derived", prev_boards: 2, field_sources: { float_cap: "daily_derived" } }),
+        ],
+      },
+      limit_down: {
+        available: true, count: 1, stocks: [
+          row({ code: "000020", name: "跌停股", boards: 2, label: "2连跌", zt_stat: null, plate_type: "一字板(跌停)", reason: "短线主题", reason_raw: "短线主题", ret: -10, float_cap: 3000000000, float_cap_source: "daily_derived", field_sources: { float_cap: "daily_derived" } }),
+        ],
+      },
+    },
+    pool_source_note: "主字段取本地历史库（通达信）zt_pool / zb_pool / dt_pool；展示层补齐缺失字段：优先取东财参考池 ref_eastmoney_pool",
+  };
+  const t = await renderToday({ ...ALL, firstboard: done(custom) });
+  // 连板天梯的锚点跳转(HTML 属性)单独校验;三池扩展列默认隐藏、勾选后可选项才显示
+  await withRenderer(async (r) => {
+    const { BoardLadderPanel } = await r.load("/src/verticals/finance/shortline/BoardLadderPanel.tsx");
+    const html = r.html(BoardLadderPanel, { r: FX.ladder });
+    assert.match(html, /href="#shortline-pool-zt"/);
+    assert.match(html, /href="#shortline-pool-zb"/);
+    assert.match(html, /href="#shortline-pool-dt"/);
+    assert.doesNotMatch(html, /名单见下方「首板名单」/);
+
+    const { FirstBoardPanel } = await r.load("/src/verticals/finance/shortline/FirstBoardPanel.tsx");
+    const hiddenHtml = r.html(FirstBoardPanel, { fb: custom });
+    const EXPANDED = ["封单量", "是否ST", "更新时间", "待补标记", "抓取时间", "收盘校验", "字段来源"];
+    const hiddenHeaders = headerLabels(hiddenHtml);
+    assert.match(hiddenHtml, /显示扩展字段/);
+    assert.match(hiddenHtml, /type="checkbox"/);
+    // 未选择正序/倒序的列不显示排序图标,激活的列才显示箭头
+    const { SortTh } = await r.load("/src/verticals/finance/components/ui/SortTh.tsx");
+    const idleSort = r.html(SortTh, { label: "几天几板", k: "zt_stat", sort: null, onSort: () => {} });
+    assert.doesNotMatch(idleSort, /<svg/, "未排序表头不显示图标");
+    const activeSort = r.html(SortTh, { label: "连板", k: "boards", sort: { key: "boards", dir: "desc" }, onSort: () => {} });
+    assert.match(activeSort, /<svg/, "已排序表头显示升降序箭头");
+    assert.match(hiddenHtml, /aria-sort="descending"/, "涨停池默认按连板降序并在表头标出");
+    assert.match(hiddenHtml, /placeholder="搜索名称 \/ 代码 \/ 题材 \/ 行业…"/, "表格带搜索框");
+    assert.match(hiddenHtml, /data-scrollbar-near="false"/, "滚动条默认隐藏,指针靠近时才显示");
+    assert.match(hiddenHtml, />换手板<\/td>/, "涨停池板型去掉重复的（涨停）后缀");
+    assert.doesNotMatch(hiddenHtml, />换手板\(涨停\)<\/td>/);
+    assert.match(hiddenHtml, />一字板<\/td>/, "跌停池板型去掉重复的（跌停）后缀");
+    assert.doesNotMatch(hiddenHtml, />一字板\(跌停\)<\/td>/);
+    for (const h of EXPANDED) assert.ok(!hiddenHeaders.includes(h), `默认可选项列应隐藏:${h}`);
+    for (const h of ["连板", "几天几板", "板型", "首封", "末封", "开板", "成交额", "换手率", "流通市值", "涨停成交额", "封单金额", "封成比", "涨停最大封单额", "涨停原因", "原因揭秘"]) {
+      assert.ok(hiddenHeaders.includes(h), `缺少基础字段列 ${h}`);
+    }
+    assert.match(hiddenHtml, /title="按连板排序（再点一下反过来，第三下恢复）"/, "列头可点击排序");
+    const expandedHtml = r.html(FirstBoardPanel, { fb: custom, defaultShowExtra: true });
+    const expandedHeaders = headerLabels(expandedHtml);
+    for (const h of EXPANDED) assert.ok(expandedHeaders.includes(h), `勾选后应显示扩展列:${h}`);
+    assert.match(expandedHtml, /东财参考池:流通市值、换手率/);
+    assert.match(expandedHtml, /日线:成交额/);
+    assert.match(expandedHtml, /通达信时间推导:板型/, "板型推导来源在字段来源中展示");
+
+    const atZb = expandedHtml.indexOf('id="shortline-pool-zb"');
+    const atDt = expandedHtml.indexOf('id="shortline-pool-dt"');
+    assert.ok(atZb > 0 && atDt > atZb);
+    const ztPart = expandedHtml.slice(expandedHtml.indexOf('id="shortline-pool-zt"'), atZb);
+    const zbPart = expandedHtml.slice(atZb, atDt);
+    const dtPart = expandedHtml.slice(atDt);
+    const ztHeaders = headerLabels(ztPart);
+    const zbHeaders = headerLabels(zbPart);
+    const dtHeaders = headerLabels(dtPart);
+    assert.ok(!ztHeaders.includes("昨日板数"), "昨日板数只给炸板池");
+    assert.ok(!dtHeaders.includes("昨日板数"), "昨日板数只给炸板池");
+    assert.ok(zbHeaders.includes("昨日板数"), "炸板池应显示昨日板数");
+    assert.match(zbPart, />2板<\/td>/, "昨日涨停的炸板股显示昨日板数");
+    assert.match(zbPart, />—<\/td>/, "昨日未涨停的炸板股显示 —");
+    // 涨停池保留涨停专属字段
+    for (const h of ["连板", "几天几板", "板型", "涨停成交额", "涨停最大封单额", "涨停原因", "封单金额", "封单量", "封成比"]) {
+      assert.ok(ztHeaders.includes(h), `涨停池应显示 ${h}`);
+    }
+    // 炸板池不显示几天几板 / 板型等涨停专属字段,保留炸板相关字段
+    for (const h of ["几天几板", "板型", "连板", "封单金额", "封单量", "封成比", "涨停原因", "收盘校验"]) {
+      assert.ok(!zbHeaders.includes(h), `炸板池不应显示 ${h}`);
+    }
+    for (const h of ["首封", "末封", "开板次数", "涨停成交额", "涨停最大封单额", "原因揭秘", "更新时间", "待补标记"]) {
+      assert.ok(zbHeaders.includes(h), `炸板池应显示 ${h}`);
+    }
+    // 跌停池不显示涨停成交额 / 涨停最大封单额 / 最新价等,改为跌停专属字段
+    for (const h of ["涨停成交额", "涨停最大封单额", "最新价", "当日收盘", "涨停原因", "几天几板", "更新时间", "待补标记", "收盘校验"]) {
+      assert.ok(!dtHeaders.includes(h), `跌停池不应显示 ${h}`);
+    }
+    for (const h of ["连续跌停天数", "板型", "首次跌停", "最近跌停", "跌停打开次数", "收盘价", "封单金额", "封单量", "封成比", "短线主题名称", "原因揭秘", "是否ST"]) {
+      assert.ok(dtHeaders.includes(h), `跌停池应显示 ${h}`);
+    }
+  });
+  assert.match(t, /涨停池/);
+  assert.match(t, /炸板池/);
+  assert.match(t, /跌停池/);
+  assert.ok(t.indexOf("高板股") < t.indexOf("中板股") && t.indexOf("中板股") < t.indexOf("低板股"), "涨停池按连板次数从高到低");
+  assert.match(t, /高板股/);
+  assert.match(t, /50 亿/, "流通市值渲染出来");
+  assert.match(t, /显示扩展字段/);
+  assert.match(t, /炸板股/);
+  assert.match(t, /跌停股/);
+  assert.match(t, /炸板原因揭秘/);
+});
+
+test("涨停池排序与搜索:数字按数值、缺失值始终排最后、相同值保持稳定;搜索覆盖代码/题材/行业", async () => {
+  await withRenderer(async (r) => {
+    const { sortPoolRows, filterPoolRows } = await r.load("/src/verticals/finance/shortline/FirstBoardPanel.tsx");
+    const rows = [
+      { code: "000001", name: "乙", boards: 2, float_cap: null, first_seal: "093000", ret: 10, reason_raw: "机器人", sector: "机械设备" },
+      { code: "000002", name: "甲", boards: 1, float_cap: 3000000000, first_seal: "092500", ret: 20, reason_raw: "固态电池", sector: "AI" },
+      { code: "000003", name: "丙", boards: 2, float_cap: 8000000000, first_seal: "093000", ret: -10, reason_raw: "机器人 减速器", sector: "汽车" },
+    ];
+    const codes = (list: { code: string }[]) => list.map((x) => x.code);
+    assert.deepEqual(codes(sortPoolRows(rows as never, "zt", { key: "float_cap", dir: "desc" })), ["000003", "000002", "000001"], "数字降序且 null 排最后");
+    assert.deepEqual(codes(sortPoolRows(rows as never, "zt", { key: "float_cap", dir: "asc" })), ["000002", "000003", "000001"], "数字升序时 null 仍排最后");
+    assert.deepEqual(codes(sortPoolRows(rows as never, "zt", { key: "boards", dir: "desc" })), ["000001", "000003", "000002"], "相同板数保持原先后");
+    assert.deepEqual(codes(sortPoolRows(rows as never, "zt", { key: "first_seal", dir: "asc" })), ["000002", "000001", "000003"], "时间按升序且同值稳定");
+    assert.deepEqual(codes(filterPoolRows(rows as never, "减速器", "zt")), ["000003"], "按题材搜索");
+    assert.deepEqual(codes(filterPoolRows(rows as never, "000002", "zt")), ["000002"], "按代码搜索");
+    assert.deepEqual(codes(filterPoolRows(rows as never, "ai", "zt")), ["000002"], "搜索大小写不敏感");
+    assert.deepEqual(codes(filterPoolRows(rows as never, "不存在", "zt")), [], "无匹配时为空");
+  });
 });
 
 test("连板天梯:反包标「N天M板」;前一天池子没取到时不写晋级、写明原因;整块没取到写原因", async () => {

@@ -1,7 +1,7 @@
 /**
  * 情绪复盘 · 今日情绪。排法照 Ashare Review Workbench 的看板:先看昨天涨停的今天赚不赚钱(四项读数),
  * 再看各个高度有谁、昨天那层接上了几只(连板天梯),钱亏在哪个板位、板封得结不结实,
- * 再看钱在哪些题材,最后是事件、分制度、周期和首板名单。
+ * 再看钱在哪些题材,最后是事件、分制度、周期和涨停池(下方炸板池 / 跌停池)。
  * 只负责摆;取数在页面里(各块各自回来各自显示)。
  */
 import type { ReactNode } from "react";
@@ -126,8 +126,8 @@ export function TodayTab({ day, panels, onRetry }: { day: string | null; panels:
         </div>
       )}
 
-      {/* 6. 首板名单 */}
-      <Slot p={firstboard} title="首板名单" onRetry={onRetry}>{(fb) => <FirstBoardPanel fb={fb} />}</Slot>
+      {/* 6. 涨停池(下方炸板池 / 跌停池) */}
+      <Slot p={firstboard} title="涨停池" onRetry={onRetry}>{(fb) => <FirstBoardPanel fb={fb} />}</Slot>
     </div>
   );
 }

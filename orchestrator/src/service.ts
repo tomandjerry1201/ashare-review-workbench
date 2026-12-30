@@ -366,11 +366,19 @@ function callerMaxAgeOf(c: Consistency): number | undefined {
   return c.mode === "prefer_cache" || c.mode === "cache_only" ? c.max_age_ms : undefined;
 }
 
-async function historyDuckDbScope(): Promise<SnapshotScope | null> {
+/** 信封结构有增量的端点:快照作用域版本带后缀,旧快照自动作废重取(不影响其他端点的缓存)。 */
+const SNAPSHOT_SHAPE_VERSION: Record<string, string> = {
+  cn_shortline_firstboard: "pools-v5",
+  cn_shortline_board_ladder: "pools-v2",
+};
+
+async function historyDuckDbScope(endpoint?: string): Promise<SnapshotScope | null> {
   try {
     const m = await import("./finance/history_duckdb.ts");
     if (!m.isDuckDbHistoryEnabled()) return null;
-    return { namespace: HISTORY_DUCKDB_NAMESPACE, source: HISTORY_DUCKDB_SOURCE, version: m.duckDbGeneration() };
+    const base = String(m.duckDbGeneration());
+    const shape = endpoint ? SNAPSHOT_SHAPE_VERSION[endpoint] : undefined;
+    return { namespace: HISTORY_DUCKDB_NAMESPACE, source: HISTORY_DUCKDB_SOURCE, version: shape ? `${base}:${shape}` : base };
   } catch {
     return null;
   }
@@ -440,7 +448,7 @@ async function resolveHistoryRequest(
         mode: "duck-error",
         capable: true,
         isShortlineLocal,
-        scope: await historyDuckDbScope(),
+        scope: await historyDuckDbScope(endpoint),
         error: { code: decision.error_code, message: decision.error_message ?? "历史数据库不可用" },
       };
     }
@@ -449,7 +457,7 @@ async function resolveHistoryRequest(
         mode: "duck-settled",
         capable: true,
         isShortlineLocal,
-        scope: await historyDuckDbScope(),
+        scope: await historyDuckDbScope(endpoint),
       };
     }
     return { mode: "duck-live", capable: true, isShortlineLocal, scope: historyLiveScope() };
@@ -694,7 +702,7 @@ export async function fetchEndpoint(
       if (historical) {
         if (historyScope && settledDb) {
           // 首次查询会打开只读连接并推进代次:写快照前按查询后的代次重算作用域键。
-          const refreshed = await historyDuckDbScope();
+          const refreshed = await historyDuckDbScope(ep.id);
           if (refreshed) {
             historyScope = refreshed;
             snapKey = snapshotKey(ep.id, symbol, args, historyScope);
@@ -728,7 +736,7 @@ export async function fetchEndpoint(
           return { ...(liveHit as NonNullable<typeof liveHit>).payload, cached: true, fetched_at: (liveHit as NonNullable<typeof liveHit>).fetched_at };
         }
       } else if (historyScope) {
-        const refreshed = await historyDuckDbScope();
+        const refreshed = await historyDuckDbScope(ep.id);
         if (refreshed) {
           historyScope = refreshed;
           snapKey = snapshotKey(ep.id, symbol, args, historyScope);
@@ -787,7 +795,7 @@ export async function fetchEndpoint(
           usedDuckPath = true;
           if (historyScope) {
             // 首次查询会打开只读连接并推进代次:写快照前按查询后的代次重算作用域键。
-            const refreshed = await historyDuckDbScope();
+            const refreshed = await historyDuckDbScope(ep.id);
             if (refreshed) {
               historyScope = refreshed;
               snapKey = snapshotKey(ep.id, symbol, args, historyScope);

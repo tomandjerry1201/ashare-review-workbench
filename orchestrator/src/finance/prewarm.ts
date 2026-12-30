@@ -66,7 +66,7 @@ export const CLOSE_PREWARM_ENDPOINTS: readonly { endpoint: string; label: string
   { endpoint: "cn_shortline_emotion", label: "情绪四项" },
   { endpoint: "cn_shortline_cycle", label: "情绪周期" },
   { endpoint: "cn_shortline_themes", label: "题材事件树" },
-  { endpoint: "cn_shortline_firstboard", label: "首板名单" },
+  { endpoint: "cn_shortline_firstboard", label: "涨停池" },
   { endpoint: "cn_shortline_theme_rotation", label: "题材轮动" },
 ];
 

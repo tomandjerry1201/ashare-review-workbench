@@ -4500,7 +4500,7 @@
       "libs": [],
       "mapper_module": "mappers_shortline",
       "id": "cn_shortline_firstboard",
-      "title": "短线首板名单(东财连板数 = 1 的涨停股,按首封时间排,含涨停原因、开板次数、成交额、流通市值;反包票单独标出)",
+      "title": "短线涨停池 / 炸板池 / 跌停池(涨停池显示全部涨停股并按连板数从高到低;三池字段对齐,缺失字段展示层由东财参考池或 daily 推导补齐并标来源;旧首板名单字段保留兼容)",
       "layer": "8 打板",
       "module": "shortline_themes",
       "function": "build_firstboard",
@@ -4509,7 +4509,7 @@
       "args": {
         "date": null
       },
-      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Ashare Review Workbench v2.0.0;信封 extra.result 是完整结构化结果、extra.text 是给模型读的文字版、extra.computation 记参数供复算。涨停原因来源同 cn_shortline_themes;原因取不到时名单照出、标 partial(短窗口缓存,过后重取)。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。",
+      "notes": "计算型端点:取数层确定性计算(非 calc DAG),移植自 Ashare Review Workbench v2.0.0;信封 extra.result 是完整结构化结果(含 pools.limit_up / broken / limit_down,字段对齐、逐字段 field_sources 标明来源)、extra.text 是给模型读的文字版、extra.computation 记参数供复算。主字段取本地历史库通达信三池;缺失的流通市值/换手率/成交额等仅展示层由东财参考池 ref_eastmoney_pool 或 daily 推导补齐,不回写主表。涨停原因来源同 cn_shortline_themes;原因取不到时名单照出、标 partial(短窗口缓存,过后重取)。注册表声明 cache_max_age_sec=86400;已收盘历史日期按不可变快照策略复用;未收盘当天 extra.settled=false 时取数服务不写快照(不靠缺省 TTL);已收盘但局部缺数的 partial 快照只按短窗口缓存。",
       "cache_max_age_sec": 86400
     },
     {

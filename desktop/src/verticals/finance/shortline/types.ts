@@ -149,12 +149,37 @@ export interface ThemeTree extends Base {
 }
 export interface ThemesResult { date: string; prev_date?: string | null; settled?: boolean; top?: number; tree?: ThemeTree }
 
-// ---------- 首板名单(cn_shortline_firstboard)----------
+// ---------- 首板名单 / 涨停池(cn_shortline_firstboard)----------
 export interface FirstBoardStock {
   code: string; name: string; board: string;
   close: number | null; ret: number | null; amount: number | null; float_cap: number | null;
   sector: string; first_seal: string; broken_times: number;
   label: string; rebound: boolean; reason: string;
+}
+/** 三池对齐后的统一一行(通达信字段为主,缺失字段由东财参考池 / 日线推导在展示层补齐) */
+export interface PoolStock {
+  code: string; name: string; board: string; market: string;
+  boards: number | null; label: string; rebound: boolean; zt_stat: string | null;
+  plate_type: string;
+  first_seal: string | null; last_seal: string | null; open_times: number;
+  close: number | null; ret: number | null; last_price: number | null; close_raw: number | null;
+  amount: number | null; amount_source: string;
+  limit_amount: number | null;
+  turnover: number | null; turnover_source: string;
+  float_cap: number | null; float_cap_source: string;
+  seal_fund: number | null; max_seal_fund: number | null; seal_ratio: number | null; seal_volume: number | null;
+  reason: string; reason_raw: string; reason_detail: string; theme_name: string;
+  sector: string; is_st: boolean; pending_flag: string | null;
+  data_source: string; fetched_at: string | null; updated_at: string | null; close_check: string | null;
+  /** 前一交易日涨停池里的连续涨停天数;昨日未涨停为 null(展示 —);仅炸板池列展示 */
+  prev_boards: number | null;
+  field_sources?: Record<string, string>;
+}
+export interface PoolBlock {
+  available: boolean; count?: number; reason?: string; stocks?: PoolStock[];
+}
+export interface PoolsResult {
+  limit_up?: PoolBlock; broken?: PoolBlock; limit_down?: PoolBlock;
 }
 export interface FirstBoardResult {
   date: string; settled?: boolean;
@@ -162,6 +187,11 @@ export interface FirstBoardResult {
   total_limit_up?: number; first_count?: number; rebound_count?: number;
   reason_available?: boolean; reason_covered?: number; reason_note?: string;
   stocks?: FirstBoardStock[];
+  pools?: PoolsResult;
+  prev_date?: string | null;
+  pool_source_note?: string;
+  source_labels?: Record<string, string>;
+  pool_source_meta?: Record<string, unknown>;
 }
 
 // ---------- 连板天梯(cn_shortline_board_ladder)----------

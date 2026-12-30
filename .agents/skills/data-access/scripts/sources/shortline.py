@@ -318,6 +318,17 @@ def _int(v: Any) -> Optional[int]:
     return None if f is None else int(f)
 
 
+def _text(v: Any) -> str:
+    if v is None:
+        return ""
+    s = str(v).strip()
+    return "" if s.lower() in ("none", "nan", "null") else s
+
+
+def _str_dict(v: Any) -> dict:
+    return dict(v) if isinstance(v, dict) else {}
+
+
 def _stat(p: dict) -> Optional[str]:
     z = p.get("zttj") or {}
     days, ct = _int(z.get("days")), _int(z.get("ct"))
@@ -337,9 +348,12 @@ def _zt_row(p: dict) -> Optional[dict]:
     r = _base(p)
     if r is None:
         return None
-    r.update({"amount": _num(p.get("amount")), "float_cap": _num(p.get("ltsz")), "seal_fund": _num(p.get("fund")),
+    amount = _num(p.get("amount"))
+    r.update({"amount": amount, "total_amount": amount, "float_cap": _num(p.get("ltsz")), "seal_fund": _num(p.get("fund")),
               "first_seal": hhmmss(p.get("fbt")), "last_seal": hhmmss(p.get("lbt")), "broken_times": _int(p.get("zbc")) or 0,
-              "boards": _int(p.get("lbc")) or 1, "zt_stat": _stat(p)})
+              "boards": _int(p.get("lbc")) or 1, "zt_stat": _stat(p),
+              "total_amount_source": "eastmoney", "turnover_source": "eastmoney", "float_cap_source": "eastmoney",
+              "sector_source": "eastmoney", "reason_raw": _text(p.get("reason")), "field_sources": {}})
     return r
 
 
@@ -347,8 +361,10 @@ def _zb_row(p: dict) -> Optional[dict]:
     r = _base(p)
     if r is None:
         return None
-    r.update({"limit_price": _price(p.get("ztp")), "first_seal": hhmmss(p.get("fbt")), "broken_times": _int(p.get("zbc")) or 0,
-              "amplitude": _num(p.get("zf")), "zt_stat": _stat(p)})
+    r.update({"limit_price": _price(p.get("ztp")), "first_seal": hhmmss(p.get("fbt")), "last_seal": hhmmss(p.get("lbt")),
+              "broken_times": _int(p.get("zbc")) or 0, "amplitude": _num(p.get("zf")), "zt_stat": _stat(p),
+              "total_amount": _num(p.get("amount")), "float_cap": _num(p.get("ltsz")),
+              "turnover_source": "eastmoney", "sector_source": "eastmoney", "field_sources": {}})
     return r
 
 
@@ -356,8 +372,10 @@ def _dt_row(p: dict) -> Optional[dict]:
     r = _base(p)
     if r is None:
         return None
-    r.update({"seal_fund": _num(p.get("fund")), "last_seal": hhmmss(p.get("lbt")), "consec_dt": _int(p.get("days")) or 1,
-              "open_times": _int(p.get("oc")) or 0})
+    r.update({"seal_fund": _num(p.get("fund")), "first_seal": hhmmss(p.get("fbt")), "last_seal": hhmmss(p.get("lbt")),
+              "consec_dt": _int(p.get("days")) or 1, "open_times": _int(p.get("oc")) or 0,
+              "total_amount": _num(p.get("amount")), "float_cap": _num(p.get("ltsz")),
+              "turnover_source": "eastmoney", "sector_source": "eastmoney", "field_sources": {}})
     return r
 
 
@@ -382,7 +400,20 @@ def _local_zt_row(raw: dict) -> Optional[dict]:
     r.update({"amount": _num(raw.get("amount")), "float_cap": _num(raw.get("float_cap")), "seal_fund": _num(raw.get("seal_fund")),
               "first_seal": hhmmss(raw.get("first_seal")), "last_seal": hhmmss(raw.get("last_seal")),
               "broken_times": _int(raw.get("broken_times")) or 0, "boards": _int(raw.get("boards")) or 1,
-              "zt_stat": _local_stat(raw)})
+              "zt_stat": _local_stat(raw),
+              "limit_amount": _num(raw.get("limit_amount")), "total_amount": _num(raw.get("total_amount")),
+              "max_seal_fund": _num(raw.get("max_seal_fund")), "seal_ratio": _num(raw.get("seal_ratio")),
+              "seal_volume": _num(raw.get("seal_volume")),
+              "reason_raw": _text(raw.get("reason_raw")), "reason_detail": _text(raw.get("reason_detail")),
+              "plate_type": _text(raw.get("plate_type")), "market": _text(raw.get("market")),
+              "last_price": _num(raw.get("last_price")), "close_raw": _num(raw.get("close_raw")),
+              "fetched_at": _text(raw.get("fetched_at")), "close_check": _text(raw.get("close_check")),
+              "data_source": _text(raw.get("data_source")), "updated_at": _text(raw.get("updated_at")),
+              "pending_flag": _text(raw.get("pending_flag")),
+              "total_amount_source": _text(raw.get("total_amount_source")),
+              "turnover_source": _text(raw.get("turnover_source")),
+              "float_cap_source": _text(raw.get("float_cap_source")),
+              "field_sources": _str_dict(raw.get("field_sources"))})
     return r
 
 
@@ -391,8 +422,23 @@ def _local_zb_row(raw: dict) -> Optional[dict]:
     if r is None:
         return None
     r.update({"limit_price": _num(raw.get("limit_price")), "first_seal": hhmmss(raw.get("first_seal")),
+              "last_seal": hhmmss(raw.get("last_seal")),
               "broken_times": _int(raw.get("broken_times")) or 0, "amplitude": _num(raw.get("amplitude")),
-              "zt_stat": _local_stat(raw)})
+              "zt_stat": _local_stat(raw),
+              "limit_amount": _num(raw.get("limit_amount")), "total_amount": _num(raw.get("total_amount")),
+              "float_cap": _num(raw.get("float_cap")),
+              "max_seal_fund": _num(raw.get("max_seal_fund")), "seal_ratio": _num(raw.get("seal_ratio")),
+              "seal_volume": _num(raw.get("seal_volume")),
+              "reason_raw": _text(raw.get("reason_raw")), "reason_detail": _text(raw.get("reason_detail")),
+              "plate_type": _text(raw.get("plate_type")), "market": _text(raw.get("market")),
+              "last_price": _num(raw.get("last_price")), "close_raw": _num(raw.get("close_raw")),
+              "fetched_at": _text(raw.get("fetched_at")), "close_check": _text(raw.get("close_check")),
+              "data_source": _text(raw.get("data_source")), "updated_at": _text(raw.get("updated_at")),
+              "pending_flag": _text(raw.get("pending_flag")),
+              "total_amount_source": _text(raw.get("total_amount_source")),
+              "turnover_source": _text(raw.get("turnover_source")),
+              "float_cap_source": _text(raw.get("float_cap_source")),
+              "field_sources": _str_dict(raw.get("field_sources"))})
     return r
 
 
@@ -400,8 +446,23 @@ def _local_dt_row(raw: dict) -> Optional[dict]:
     r = _local_base(raw)
     if r is None:
         return None
-    r.update({"seal_fund": _num(raw.get("seal_fund")), "last_seal": hhmmss(raw.get("last_seal")),
-              "consec_dt": _int(raw.get("consec_dt")) or 1, "open_times": _int(raw.get("open_times")) or 0})
+    r.update({"seal_fund": _num(raw.get("seal_fund")), "first_seal": hhmmss(raw.get("first_seal")),
+              "last_seal": hhmmss(raw.get("last_seal")),
+              "consec_dt": _int(raw.get("consec_dt")) or 1, "open_times": _int(raw.get("open_times")) or 0,
+              "total_amount": _num(raw.get("total_amount")), "float_cap": _num(raw.get("float_cap")),
+              "max_seal_fund": _num(raw.get("max_seal_fund")), "seal_ratio": _num(raw.get("seal_ratio")),
+              "seal_volume": _num(raw.get("seal_volume")),
+              "reason_raw": _text(raw.get("theme_name")), "reason_detail": _text(raw.get("reason_detail")),
+              "plate_type": _text(raw.get("plate_type")), "market": _text(raw.get("market")),
+              "last_price": _num(raw.get("last_price")), "close_raw": _num(raw.get("close_raw")),
+              "is_st": raw.get("is_st"),
+              "fetched_at": _text(raw.get("fetched_at")), "close_check": _text(raw.get("close_check")),
+              "data_source": _text(raw.get("data_source")), "updated_at": _text(raw.get("updated_at")),
+              "pending_flag": _text(raw.get("pending_flag")),
+              "total_amount_source": _text(raw.get("total_amount_source")),
+              "turnover_source": _text(raw.get("turnover_source")),
+              "float_cap_source": _text(raw.get("float_cap_source")),
+              "field_sources": _str_dict(raw.get("field_sources"))})
     return r
 
 

@@ -83,12 +83,19 @@ export function todaySummary(day: string | null, p: {
     out.push(off("情绪周期", cy) ?? `情绪周期(启发式,不是精确划分):近 ${cy?.window ?? "—"} 日低点 ${cy?.trough_date ?? "—"},这一天是第 ${cy?.day_n ?? "—"} 天,情绪分 ${finite(cy?.current_score)?.toFixed(2) ?? "—"},走向 ${cy?.trend ?? "—"},区间分位 ${rate(cy?.pctile)}`);
   }
 
-  const m5 = missing("首板名单", p.firstboard);
+  const m5 = missing("涨停池", p.firstboard);
   if (m5) out.push(m5);
   else if (p.firstboard.state === "done" && p.firstboard.result) {
     const fb = p.firstboard.result;
     const first = safeArray<FirstBoardStock>(fb.stocks).slice(0, 12).map((s) => `${s.name}${s.rebound ? "(反包)" : ""} ${hhmm(s.first_seal)} ${s.reason || s.sector}`);
-    out.push(fb.available ? `首板 ${fb.first_count ?? "—"} 家(反包 ${fb.rebound_count ?? 0}),按首封时间前 12 只:${first.join(";") || "无"}` : `首板名单:没取到(${fb.reason ?? "原因不明"})`);
+    const extra = [
+      fb.pools?.limit_up?.count != null ? `涨停池 ${fb.pools.limit_up.count} 只` : "",
+      fb.pools?.broken?.count != null ? `炸板池 ${fb.pools.broken.count} 只` : "",
+      fb.pools?.limit_down?.count != null ? `跌停池 ${fb.pools.limit_down.count} 只` : "",
+    ].filter(Boolean).join(",");
+    out.push(fb.available
+      ? `涨停池:${extra ? `${extra};` : ""}首板 ${fb.first_count ?? "—"} 家(反包 ${fb.rebound_count ?? 0}),按首封时间前 12 只:${first.join(";") || "无"}`
+      : `涨停池:没取到(${fb.reason ?? "原因不明"})`);
   }
   return out.join("\n");
 }
