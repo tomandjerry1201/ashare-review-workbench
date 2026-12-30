@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Outlet, useLocation, useNavigation } from "react-router-dom";
 import {
-  Activity, Bell, BookOpenCheck, Flame, Gavel, Zap, CalendarDays, CandlestickChart, ChevronsLeft, ChevronsRight, Eye, EyeOff, FileText, FlaskConical, Github, Globe, Home, LayoutGrid, Library, ListFilter, Menu, X, Moon, NotebookPen, Newspaper, Radar, Settings, Star, Sun, Swords, Thermometer, UserRound, Wallet,
+  Activity, Bell, BookOpenCheck, ChevronDown, Flame, Gavel, Zap, CalendarDays, CandlestickChart, ChevronsLeft, ChevronsRight, Eye, EyeOff, FileText, FlaskConical, Github, Globe, Home, LayoutGrid, Library, ListFilter, Menu, X, Moon, NotebookPen, Newspaper, Radar, Settings, Star, Sun, Swords, Thermometer, UserRound, Wallet,
   Atom, BatteryCharging, BatteryFull, Bot, BrainCircuit, Cable, Car, CircuitBoard, Cpu, Database, Dna, Glasses, MemoryStick, Microchip, Pickaxe, Pill, Plane, Rocket, Shield, UtilityPole,
   type LucideIcon,
 } from "lucide-react";
@@ -17,7 +17,7 @@ import { storageGet, storageSet } from "@/lib/storage";
 import { useAiRuntime } from "@/hooks/useAiRuntime";
 import { aiConnectionLabel } from "@/lib/aiConnection";
 import { useNotifyUnread } from "@/hooks/useNotifyUnread";
-import { NAV_SECTIONS, isGroup, navPageOf, navTitle, sectionHome, sectionPages, withSectors, type NavIcon, type NavSection } from "@/lib/nav";
+import { NAV_SECTIONS, isGroup, navPageOf, navTitle, sectionPages, withSectors, type NavIcon, type NavSection } from "@/lib/nav";
 import sectorsData from "@/data/sectors.json";
 import { BRAND_MARK, PRODUCT_NAME, REPO_URL } from "@/lib/brand";
 import { WatchPollProvider } from "@/shortline/WatchPollContext";
@@ -30,13 +30,6 @@ const ICONS: Record<NavIcon, LucideIcon> = {
   Bot, Cpu, MemoryStick, Cable, CircuitBoard, Microchip, BatteryFull, Plane, Car, Pill,
   UtilityPole, Shield, Atom, Rocket, Dna, Pickaxe, BrainCircuit, Glasses, BatteryCharging, Database,
 };
-
-/** 一级栏目的展开按钮：实心三角，收起时朝下（点开往下展开），展开后朝上（点它收回）。Simon 10-09：不要往右的箭头。 */
-const Caret = ({ open }: { open: boolean }) => (
-  <svg viewBox="0 0 10 10" aria-hidden="true" className={cn("h-2.5 w-2.5 transition-transform", open && "rotate-180")}>
-    <path d="M1.5 3.25h7L5 7.5z" fill="currentColor" />
-  </svg>
-);
 
 // 栏目的展开状态，按路径（一级/二级）各存一个键。
 // 🔴 键名带版本号（v4 = 2026-12 三级导航：产业研究下再分板块研究 / 产业资讯 / 研究工具 / 资料库）。
@@ -218,22 +211,27 @@ export function Layout() {
       </button>;
     }
     const open = isOpen(s, path);
+    const OverviewIcon = s.overview ? ICONS[s.overview.icon] : null;
+    const overviewLabel = s.overview ? (s.overview.label === s.label ? `${s.label}总览` : s.overview.label) : "";
     return <div key={path}>
-      <div className="flex items-center">
-        {/* 栏目文字进这组的总览页或第一个页面；旁边的三角只展开 / 收起，不跳页 */}
-        <Link to={sectionHome(s)} aria-label={s.label} aria-describedby={describedBy} onClick={picked}
-          aria-current={s.overview && here?.page.to === s.overview.to ? "page" : undefined}
-          data-section-active={inSection ? (open ? "open" : "closed") : undefined}
-          className={cn(linkBase, "flex-1", depth === 0 ? "gap-2.5 px-2.5 py-1.5" : "gap-1.5 py-1 text-xs", inSection ? "font-medium" : idle)}>
-          <span className="relative shrink-0"><Icon className={depth === 0 ? "h-4 w-4" : "h-3.5 w-3.5"} /></span><span>{s.label}</span>
-          {inbox && unreadPill("nav-section-unread")}
-        </Link>
-        <button type="button" aria-label={`${open ? "收起" : "展开"}${s.label}的下级栏目`} aria-expanded={open} onClick={() => toggleGroup(s, path)}
-          className={cn("rounded text-muted-foreground hover:bg-muted/60 hover:text-foreground", depth === 0 ? "p-1.5" : "p-1")}>
-          <Caret open={open} />
-        </button>
-      </div>
-      {open && <div className={cn("mb-1 mt-0.5 space-y-0.5 border-l border-border", depth === 0 ? "ml-[18px] pl-2" : "ml-[10px] border-border/60 pl-2")}>
+      {/* 整行都是展开 / 收起按钮：点栏目名就能切换，不再另设一个小按钮 */}
+      <button type="button" aria-expanded={open} aria-describedby={describedBy}
+        data-section-active={inSection ? (open ? "open" : "closed") : undefined}
+        onClick={() => toggleGroup(s, path)}
+        className={cn(linkBase, "w-full text-left", depth === 0 ? "gap-2.5 px-2.5 py-1.5" : "gap-1.5 px-2 py-1 text-xs", inSection ? "font-medium" : idle)}>
+        <span className="relative shrink-0"><Icon className={depth === 0 ? "h-4 w-4" : "h-3.5 w-3.5"} /></span>
+        <span className="min-w-0 flex-1 truncate">{s.label}</span>
+        {inbox && unreadPill("nav-section-unread")}
+        <ChevronDown aria-hidden="true" className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground/60 transition-transform duration-150", open && "rotate-180")} />
+      </button>
+      {open && <div className={cn("mb-1 mt-0.5 space-y-0.5 border-l border-border/70", depth === 0 ? "ml-[18px] pl-2" : "ml-2 pl-1.5")}>
+        {s.overview && OverviewIcon && (
+          <Link to={s.overview.to} aria-label={overviewLabel} aria-current={here?.page.to === s.overview.to ? "page" : undefined}
+            onClick={picked}
+            className={cn("workspace-nav-link flex items-center gap-2 px-2 py-1 text-xs", here?.page.to === s.overview.to ? "font-medium" : "text-muted-foreground hover:bg-muted/40 hover:text-foreground")}>
+            <OverviewIcon className="h-3.5 w-3.5 shrink-0" /><span>{overviewLabel}</span>
+          </Link>
+        )}
         {s.pages.length > 0 && pageLinks(s, false)}
         {(s.children ?? []).map((c) => renderSection(c, `${path}/${c.label}`, depth + 1))}
       </div>}

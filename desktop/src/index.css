@@ -136,7 +136,7 @@
   .workspace-nav-link[aria-current="page"] svg { color: hsl(var(--primary)); }
   /* 当前页所在的一级栏目：组展开时子项已经高亮，一级只把图标点亮；组收起（或侧栏收成图标）时看不到子项，一级本身要像当前页一样亮 */
   .workspace-nav-link[data-section-active] { color: hsl(var(--foreground)); }
-  .workspace-nav-link[data-section-active] svg { color: hsl(var(--primary)); }
+  .workspace-nav-link[data-section-active] > span:first-child svg { color: hsl(var(--primary)); }
   .workspace-nav-link[data-section-active="closed"] {
     background: hsl(var(--muted)); box-shadow: inset 2px 0 0 hsl(var(--primary));
   }

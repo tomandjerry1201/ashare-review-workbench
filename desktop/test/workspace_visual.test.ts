@@ -28,13 +28,16 @@ test("侧栏两级：一级栏目固定顺序、二级收进组里、设置固�
   assert.match(layout, /navPageOf\(pathname, SECTIONS\)/, "当前页按接上板块后的栏目认，板块页高亮它自己");
   assert.match(layout, /navTitle\(pathname, SECTIONS\)/, "顶栏显示板块名");
   assert.match(layout, /max-h-\[calc\(100dvh-16px\)\][^"]*overflow-y-auto/, "收起侧栏时弹出的下级栏目（产业研究 20+ 项）超高自己滚动");
-  assert.match(layout, /<Link to=\{sectionHome\(s\)\}/, "点「产业研究」进总览页，不在二级里重复列一项");
+  assert.match(layout, /s\.overview && OverviewIcon && \(/, "分组展开后把总览入口列在子项里");
+  assert.match(layout, /to=\{s\.overview\.to\}/, "板块研究总览仍在侧栏里能点到");
   assert.match(layout, /flyoutSection\.overview\s*\?\s*<Link to=\{flyoutSection\.overview\.to\}/, "收起侧栏时，弹出层的标题能点回总览");
   for (const icon of ["Bot", "Cpu", "MemoryStick", "CircuitBoard", "Rocket", "Database"]) assert.match(layout, new RegExp(`\\b${icon}\\b`), `板块图标 ${icon} 要接进图标表`);
-  // 一级栏目的展开按钮是实心三角：收起朝下、展开朝上，不再是往右的箭头
-  assert.match(layout, /<path d="M1\.5 3\.25h7L5 7\.5z" fill="currentColor" \/>/);
-  assert.match(layout, /open && "rotate-180"/);
-  assert.doesNotMatch(layout, /ChevronDown|ChevronRight|-rotate-90/);
+  // 分组整行是按钮：点栏目名直接展开 / 收起；指示图标是轻量下箭头，展开时旋转
+  assert.match(layout, /aria-expanded=\{open\} aria-describedby=\{describedBy\}/);
+  assert.match(layout, /onClick=\{\(\) => toggleGroup\(s, path\)\}/);
+  assert.match(layout, /<ChevronDown[^>]*open && "rotate-180"/);
+  assert.doesNotMatch(layout, /ChevronRight|-rotate-90/);
+  assert.doesNotMatch(layout, /的下级栏目`\}\s+aria-expanded/);
   assert.match(read("verticals/finance/pages/Intel.tsx"), /navigate\(`\/intel\/\$\{key\}`\)/);
   assert.match(read("verticals/finance/pages/Signals.tsx"), /navigate\(`\/signals\/\$\{key\}`\)/);
   assert.match(read("verticals/finance/pages/Sectors.tsx"), /to=\{`\/sectors\/\$\{s\.key\}`\}/);
@@ -63,7 +66,7 @@ test("侧栏两级：一级栏目固定顺序、二级收进组里、设置固�
   assert.match(dock, /root\.style\.removeProperty\("--ai-trigger-space"\)/, "按钮卸载（回首页）就撤掉让位");
   assert.match(layout, /<FinanceAiDock/);
   assert.match(layout, /workspace-sidebar/);
-  assert.match(layout, /aria-expanded=\{open\} onClick=\{\(\) => toggleGroup\(s, path\)\}/);
+  assert.match(layout, /onClick=\{\(\) => toggleGroup\(s, path\)\}/);
   assert.match(layout, /aria-label=\{label\}/);
   assert.match(layout, /const closeMobileNav = \(\) => \{\s*setMobileOpen\(false\);[\s\S]*?requestAnimationFrame\(\(\) => menuRef\.current\?\.focus\(\)\)/);
   assert.equal((layout.match(/onClick=\{closeMobileNav\}/g) ?? []).length, 2);
