@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, Outlet, useLocation, useNavigation } from "react-router-dom";
+import { Link, Outlet, useLocation, useNavigate, useNavigation } from "react-router-dom";
 import {
   Activity, Bell, BookOpenCheck, ChevronDown, Flame, Gavel, Zap, CalendarDays, CandlestickChart, ChevronsLeft, ChevronsRight, Eye, EyeOff, FileText, FlaskConical, Github, Globe, Home, LayoutGrid, Library, ListFilter, Menu, X, Moon, NotebookPen, Newspaper, Radar, Settings, Star, Sun, Swords, Thermometer, UserRound, Wallet,
   Atom, BatteryCharging, BatteryFull, Bot, BrainCircuit, Cable, Car, CircuitBoard, Cpu, Database, Dna, Glasses, MemoryStick, Microchip, Pickaxe, Pill, Plane, Rocket, Shield, UtilityPole,
@@ -17,7 +17,7 @@ import { storageGet, storageSet } from "@/lib/storage";
 import { useAiRuntime } from "@/hooks/useAiRuntime";
 import { aiConnectionLabel } from "@/lib/aiConnection";
 import { useNotifyUnread } from "@/hooks/useNotifyUnread";
-import { NAV_SECTIONS, isGroup, navPageOf, navTitle, sectionPages, withSectors, type NavIcon, type NavSection } from "@/lib/nav";
+import { NAV_SECTIONS, isGroup, navPageOf, navTitle, sectionHome, sectionPages, withSectors, type NavIcon, type NavSection } from "@/lib/nav";
 import sectorsData from "@/data/sectors.json";
 import { BRAND_MARK, PRODUCT_NAME, REPO_URL } from "@/lib/brand";
 import { WatchPollProvider } from "@/shortline/WatchPollContext";
@@ -54,6 +54,7 @@ const ALL_GROUPS = collectGroups(SECTIONS);
 
 export function Layout() {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const navigation = useNavigation();
   const aiRuntime = useAiRuntime();
   const { dark, toggle } = useDarkMode();
@@ -83,6 +84,16 @@ export function Layout() {
     const next = !isOpen(s, path);
     setOpenGroups((prev) => ({ ...prev, [path]: next }));
     storageSet(groupKey(path), next ? "open" : "closed");
+  };
+  /** 点分组整行：已在这组里就只展开 / 收起；不在就展开并进入这组的首页，别让高亮停在别的栏目上 */
+  const openGroup = (s: NavSection, path: string, inSection: boolean) => {
+    if (!inSection) {
+      setOpenGroups((prev) => ({ ...prev, [path]: true }));
+      storageSet(groupKey(path), "open");
+      navigate(sectionHome(s));
+      return;
+    }
+    toggleGroup(s, path);
   };
   /** 侧栏收成图标时，点一级图标在旁边弹出它的二级栏目 */
   const [flyout, setFlyout] = useState<{ label: string; top: number } | null>(null);
@@ -217,7 +228,7 @@ export function Layout() {
       {/* 整行都是展开 / 收起按钮：点栏目名就能切换，不再另设一个小按钮 */}
       <button type="button" aria-expanded={open} aria-describedby={describedBy}
         data-section-active={inSection ? (open ? "open" : "closed") : undefined}
-        onClick={() => toggleGroup(s, path)}
+        onClick={() => openGroup(s, path, inSection)}
         className={cn(linkBase, "w-full text-left", depth === 0 ? "gap-2.5 px-2.5 py-1.5" : "gap-1.5 px-2 py-1 text-xs", inSection ? "font-medium" : idle)}>
         <span className="relative shrink-0"><Icon className={depth === 0 ? "h-4 w-4" : "h-3.5 w-3.5"} /></span>
         <span className="min-w-0 flex-1 truncate">{s.label}</span>

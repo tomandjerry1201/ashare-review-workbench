@@ -34,7 +34,7 @@ test("侧栏两级：一级栏目固定顺序、二级收进组里、设置固�
   for (const icon of ["Bot", "Cpu", "MemoryStick", "CircuitBoard", "Rocket", "Database"]) assert.match(layout, new RegExp(`\\b${icon}\\b`), `板块图标 ${icon} 要接进图标表`);
   // 分组整行是按钮：点栏目名直接展开 / 收起；指示图标是轻量下箭头，展开时旋转
   assert.match(layout, /aria-expanded=\{open\} aria-describedby=\{describedBy\}/);
-  assert.match(layout, /onClick=\{\(\) => toggleGroup\(s, path\)\}/);
+  assert.match(layout, /onClick=\{\(\) => openGroup\(s, path, inSection\)\}/);
   assert.match(layout, /<ChevronDown[^>]*open && "rotate-180"/);
   assert.doesNotMatch(layout, /ChevronRight|-rotate-90/);
   assert.doesNotMatch(layout, /的下级栏目`\}\s+aria-expanded/);
@@ -43,6 +43,8 @@ test("侧栏两级：一级栏目固定顺序、二级收进组里、设置固�
   assert.match(read("verticals/finance/pages/Sectors.tsx"), /to=\{`\/sectors\/\$\{s\.key\}`\}/);
   // 一级文字进第一个页面，箭头只展开 / 收起；展开状态按栏目记住，没点过就跟着当前页走
   assert.match(layout, /const isOpen = \(s: NavSection, path: string\) => openGroups\[path\] \?\? isCurrent\(s\);/);
+  // 点分组整行：不在这一组就先展开并进入这组首页（否则高亮还停在别的栏目）；已在组内只切换展开 / 收起
+  assert.match(layout, /const openGroup = \(s: NavSection, path: string, inSection: boolean\) => \{[\s\S]*?if \(!inSection\)[\s\S]*?navigate\(sectionHome\(s\)\);/);
   assert.match(layout, /const groupKey = \(path: string\) => `vr-nav4-\$\{path\}`;/);
   const toggle = layout.slice(layout.indexOf("const toggleGroup ="), layout.indexOf("};", layout.indexOf("const toggleGroup =")));
   assert.doesNotMatch(toggle, /setMobileOpen/, "手机抽屉里展开 / 收起组不关抽屉");
@@ -66,7 +68,7 @@ test("侧栏两级：一级栏目固定顺序、二级收进组里、设置固�
   assert.match(dock, /root\.style\.removeProperty\("--ai-trigger-space"\)/, "按钮卸载（回首页）就撤掉让位");
   assert.match(layout, /<FinanceAiDock/);
   assert.match(layout, /workspace-sidebar/);
-  assert.match(layout, /onClick=\{\(\) => toggleGroup\(s, path\)\}/);
+  assert.match(layout, /onClick=\{\(\) => openGroup\(s, path, inSection\)\}/);
   assert.match(layout, /aria-label=\{label\}/);
   assert.match(layout, /const closeMobileNav = \(\) => \{\s*setMobileOpen\(false\);[\s\S]*?requestAnimationFrame\(\(\) => menuRef\.current\?\.focus\(\)\)/);
   assert.equal((layout.match(/onClick=\{closeMobileNav\}/g) ?? []).length, 2);
