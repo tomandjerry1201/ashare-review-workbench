@@ -1,13 +1,15 @@
-import { useState, useEffect, useRef, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback, type ReactNode } from "react";
 import { backend, type PageBlock, type PageResult } from "@/lib/backend";
-import { Link } from "react-router-dom";
-import { Sparkles, Loader2, AlertCircle, RefreshCw, Gauge, TrendingUp, TrendingDown, Flame, Globe, Activity, Coins } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { Sparkles, Loader2, AlertCircle, RefreshCw, RotateCcw, Gauge, TrendingUp, TrendingDown, Flame, Globe, Activity, Coins } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { noRemoteImages } from "../../../core/ai/noRemoteImages";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { CalendarPicker } from "@/components/ui/CalendarPicker";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { EChart } from "@/components/ui/EChart";
 import { usePalette } from "@/components/ui/chartPalette";
@@ -19,6 +21,7 @@ import { StaleBadge } from "@/components/ui/StaleBadge";
 import { TIER_PROMPT_RULES, tiersSummary, type ReviewTiersResult } from "@/lib/reviewTiers";
 import { BREADTH_RULE, SPECULATION_RULE, aboveMa, blockOf, parseReview, reviewLines, staleNote, yiText, type ReviewBlockId } from "@/lib/marketReview";
 import { cn } from "@/lib/utils";
+import { storageGet, storageSet } from "@/lib/storage";
 
 // A股红涨绿跌。全球市场（美股/港股指数）**也沿用红涨**——与整个看板及东财等中国平台一致，
 // 对中国用户最不易看错（Simon 2026-07-05 确认；非国际绿涨惯例，是有意选择，勿改）。
@@ -34,6 +37,37 @@ const bucketShort = (key: number, label: string) =>
   key === 11 ? "涨停" : key === -11 ? "跌停" : key === 0 ? "平" : key === 10 ? ">9%" : key === -10 ? "<-9%"
     : label.replace(/^涨\s*/, "+").replace(/^跌\s*/, "-");
 
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** 只提供最新 / 当日数据的块:历史日期模式不展示,也不进 AI 摘要 */
+const HISTORICAL_OMIT = new Set<ReviewBlockId>(["breadth", "board_flow", "turnover", "valuation", "bond"]);
+
+/**
+ * 按所选复盘日覆盖各块的日期参数(白名单见 page_queries.ts 的 userArgs)。
+ * 端点参数写法不同:涨停三池要 YYYYMMDD,题材归因要 YYYY-MM-DD,龙虎榜叫 trade_date,趋势截断叫 end。
+ */
+export function reviewBlockArgs(date: string): Record<string, Record<string, unknown>> {
+  const compact = date.replace(/-/g, "");
+  return {
+    sentiment: { date: compact },
+    zt_pool: { date: compact },
+    yzt: { date: compact },
+    reason: { date },
+    dragon: { trade_date: date },
+    trend: { end: date },
+    margin: { days: 250 },
+  };
+}
+
+/** 选的日子不能复盘(不是交易日 / 还没到):整页一句话说清,不显示成「0 家涨停」 */
+function BadDay({ why, onReset }: { why: string; onReset: (() => void) | null }) {
+  return (
+    <div className="glass p-6 text-sm">
+      <p role="status" className="font-medium">{why},这一天没有可复盘的盘面。</p>
+      <p className="mt-1 text-muted-foreground">换一个交易日再看{onReset && <>,或 <button type="button" onClick={onReset} className="text-primary underline-offset-2 hover:underline">回到默认的复盘日</button></>}。</p>
+    </div>
+  );
+}
+
 /** 块没取到的原因:主源抛错 / 信封写的原因 / 备源也失败 */
 function blockWhy(b: PageBlock | undefined): string {
   if (!b) return "这一块没有返回";
@@ -42,6 +76,40 @@ function blockWhy(b: PageBlock | undefined): string {
   const miss = Array.isArray(env?.missing) ? String(env!.missing[0]?.reason ?? "") : "";
   return [why || miss || "上游没回数据", b.fallback_error ? `备用来源也没取到:${b.fallback_error}` : ""].filter(Boolean).join(";").slice(0, 200);
 }
+
+const REVIEW_ARCHIVE_KEY = "vr-daily-review-archive-v1";
+interface ReviewArchive { key: string; at: number; page: PageResult; globalIdx?: GlobalIndex[] }
+const archiveKeyOf = (viewDate: string | null) => viewDate ?? "default";
+/** 上次成功拿到的一屏数据(切栏目/重进页面先显示它,不因为一次失败就把已加载内容弄丢) */
+function readReviewArchive(viewDate: string | null): ReviewArchive | null {
+  try {
+    const raw = storageGet(REVIEW_ARCHIVE_KEY);
+    if (!raw) return null;
+    const a = JSON.parse(raw) as ReviewArchive;
+    return a && a.key === archiveKeyOf(viewDate) && a.page && Array.isArray(a.page.blocks) ? a : null;
+  } catch { return null; }
+}
+function writeReviewArchive(viewDate: string | null, page: PageResult, globalIdx: GlobalIndex[]): void {
+  try { storageSet(REVIEW_ARCHIVE_KEY, JSON.stringify({ key: archiveKeyOf(viewDate), at: Date.now(), page, globalIdx } satisfies ReviewArchive)); }
+  catch { /* 存档写不下就算了,不影响页面 */ }
+}
+/** 新结果里某个块失败/缺失时,保留上一次成功的同一块,并标成旧快照 */
+function mergePageResult(prev: PageResult | null, next: PageResult): PageResult {
+  if (!prev) return next;
+  const prevDay = prev.context?.review_date ?? null;
+  const nextDay = next.context?.review_date ?? null;
+  if (prevDay && nextDay && prevDay !== nextDay) return next;
+  const old = new Map(prev.blocks.map((b) => [b.id, b]));
+  const blocks = next.blocks.map((b) => {
+    if (b.status !== "failed" && b.status !== "missing") return b;
+    const kept = old.get(b.id);
+    if (!kept || (kept.status !== "ok" && kept.status !== "partial")) return b;
+    return { ...kept, stale: true, stale_reason: `这次没取到(${blockWhy(b)}),显示上次数据` };
+  });
+  return { ...next, blocks };
+}
+
+const BlockRetryCtx = createContext<{ retry: (id: ReviewBlockId) => void; busy: Record<string, boolean> } | null>(null);
 
 function Section({ icon: Icon, title, children }: { icon: typeof Gauge; title: string; children: ReactNode }) {
   return <section className="mb-8">
@@ -70,8 +138,10 @@ function BlockHead({ title, page, id, date, extra }: { title: string; page: Page
 
 /** 块没取到 / 还在取 */
 function Pending({ page, id, done }: { page: PageResult | null; id: ReviewBlockId; done: boolean }) {
-  if (!done) return <p className="py-4 text-center text-sm text-muted-foreground">加载中…</p>;
-  return <p role="status" className="py-4 text-center text-sm text-muted-foreground">这次没取到:{blockWhy(blockOf(page, id))}。不代表没有,可点右上角刷新重试。</p>;
+  const retryCtx = useContext(BlockRetryCtx);
+  if (!done) return <LoadingState framed={false} message="加载中…" minH="min-h-[7rem]" rows={2} />;
+  return <EmptyState compact tone="warning" title="这次没取到" detail={blockWhy(blockOf(page, id))}
+    action={retryCtx ? <RetryButton onClick={() => retryCtx.retry(id)} busy={!!retryCtx.busy[id]} /> : undefined} />;
 }
 
 function Stat({ k, v, sub, tone, title }: { k: string; v: ReactNode; sub?: ReactNode; tone?: string; title?: string }) {
@@ -97,7 +167,16 @@ export function DailyReview() {
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewErr, setReviewErr] = useState<string | null>(null);
   const [needConfig, setNeedConfig] = useState(false);
-  const [globalIdx, setGlobalIdx] = useState<GlobalIndex[]>([]);
+  const [params, setParams] = useSearchParams();
+  const picked = params.get("date");
+  const selectedDate = picked && ISO_DAY.test(picked) ? picked : null;
+  const setDate = (d: string | null) => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    if (d) next.set("date", d); else next.delete("date");
+    return next;
+  });
+  const [archive] = useState(() => readReviewArchive(selectedDate));
+  const [globalIdx, setGlobalIdx] = useState<GlobalIndex[]>(() => archive?.globalIdx ?? []);
   const [globalErr, setGlobalErr] = useState<string | null>(null);
   const [globalDone, setGlobalDone] = useState(false);
 
@@ -108,11 +187,42 @@ export function DailyReview() {
    * 🔴 这一屏要的全部数据(指数中长线、涨跌分布、短线、资金、两融、估值)都在这一次请求里;
    *    页面不再另拉实时行情补价格 —— 看上一个交易日时那是今天的价,和那一天对不上。
    */
-  const [pageMeta, setPageMeta] = useState<PageResult | null>(null);
+  const [pageMeta, setPageMeta] = useState<PageResult | null>(() => archive?.page ?? null);
   const [pageErr, setPageErr] = useState<string | null>(null);
   const [ovDone, setOvDone] = useState(false);
+  const [badDay, setBadDay] = useState<string | null>(null);
+  /** 当前 pageMeta 是按哪一天请求回来的;切日期时旧数据不挂到新日期下面 */
+  const [loadedDate, setLoadedDate] = useState<string | null>(() => (archive ? selectedDate : null));
+  const [blockBusy, setBlockBusy] = useState<Record<string, boolean>>({});
 
-  const loadPage = async (refresh = false) => {
+  // 数据存档:切到别的栏目再回来先拿上次成功的这一屏,不留白、不因一次超时把已有内容抹掉
+  useEffect(() => {
+    if (!pageMeta || pageMeta.blocks.length === 0) return;
+    if (loadedDate !== selectedDate) return;
+    writeReviewArchive(selectedDate, pageMeta, globalIdx);
+  }, [pageMeta, globalIdx, loadedDate, selectedDate]);
+
+  const retryBlock = useCallback(async (id: ReviewBlockId) => {
+    if (blockBusy[id]) return;
+    setBlockBusy((b) => ({ ...b, [id]: true }));
+    setPageErr(null);
+    try {
+      const p = await backend.page("review", {
+        refresh: true,
+        blockIds: [id],
+        ...(selectedDate ? { blockArgs: reviewBlockArgs(selectedDate) } : {}),
+      });
+      const fresh = p.blocks.find((b) => b.id === id);
+      if (fresh) setPageMeta((prev) => (prev ? { ...prev, blocks: prev.blocks.map((b) => (b.id === id ? fresh : b)) } : prev));
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      setPageMeta((prev) => (prev ? { ...prev, blocks: prev.blocks.map((b) => (b.id === id ? { ...b, status: "missing", error: why } : b)) } : prev));
+    } finally {
+      setBlockBusy((b) => ({ ...b, [id]: false }));
+    }
+  }, [blockBusy, selectedDate]);
+
+  const loadPage = async (refresh = false, viewDate: string | null = selectedDate) => {
     if (fetchingRef.current || reviewLoading) return;
     fetchingRef.current = true;
     const my = ++pageSeq.current;
@@ -121,17 +231,45 @@ export function DailyReview() {
     pageCtlRef.current = ctl;
     const isCurrent = () => !ctl.signal.aborted && my === pageSeq.current && mountedRef.current;
     // 刷新时保留旧内容（不清空 pageMeta / globalIdx），只进入「加载中」状态；失败再如实显示错误
-    setOvDone(false); setPageErr(null);
+    setOvDone(false); setPageErr(null); setBadDay(null);
     setGlobalDone(false); setGlobalErr(null);
     try {
+      // 用户选了日期:先校验是不是可复盘的交易日(未来 / 非交易日直接拒绝,不让空池显示成 0 家涨停)
+      if (viewDate) {
+        try {
+          await backend.reviewDay(viewDate, ctl.signal);
+        } catch (e) {
+          if (isCurrent()) {
+            setBadDay(e instanceof Error ? e.message : String(e));
+            setLoadedDate(viewDate);
+            setGlobalDone(true);
+            setOvDone(true);
+          }
+          return;
+        }
+        if (!isCurrent()) return;
+      }
       // 不带 mode:交易日收盘前固定看上一个交易日(完整的一天),收盘后才看今天;不让没收盘的半天数据进复盘
       const pageTask = backend.page("review", {
         ...(refresh ? { refresh: true } : {}),
+        ...(viewDate ? { blockArgs: reviewBlockArgs(viewDate) } : {}),
         signal: ctl.signal,
       })
-        .then((p) => { if (isCurrent()) setPageMeta(p); })
+        .then((p) => {
+          if (!isCurrent()) return;
+          setPageMeta((prev) => (viewDate === null || viewDate === loadedDate ? mergePageResult(prev, p) : p));
+          setLoadedDate(viewDate);
+        })
         // 🔴 不吞:取不到这一屏 = 业务日与缺口保护都没了,必须让用户看见
-        .catch((e) => { if (isCurrent()) setPageErr(e instanceof Error ? e.message : String(e)); })
+        .catch((e) => {
+          if (!isCurrent()) return;
+          setPageErr(e instanceof Error ? e.message : String(e));
+          // 换日期失败时不能把旧日子的数据挂在新日期下面;同一日期刷新失败仍保留旧内容
+          if (viewDate !== loadedDate) {
+            setPageMeta((prev) => (prev ? { ...prev, blocks: [] } : null));
+            setLoadedDate(viewDate);
+          }
+        })
         .finally(() => { if (isCurrent()) setOvDone(true); });
       await pageTask;
       if (!isCurrent()) return;
@@ -164,12 +302,33 @@ export function DailyReview() {
       tiersReqRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [selectedDate]);
 
-  /** 这一屏在看哪一天 —— **只认 Core 给的业务日**（拿不到就是 null，不拿本地日期顶上） */
-  const bizDay = pageMeta ? (pageMeta.context.review_date ?? pageMeta.context.last_trading_day ?? null) : null;
-  const ctx = pageMeta?.context;
-  const R = useMemo(() => parseReview(pageMeta), [pageMeta]);
+  /**
+   * 默认复盘日(后端按盘中/盘后算的,拿不到就是 null,不拿本地日期顶上)。
+   * 用户选了 `?date=` 时,页面看的是所选那天;所提供的块里没有历史来源的会被隐藏。
+   */
+  const defaultDay = pageMeta ? (pageMeta.context.review_date ?? pageMeta.context.last_trading_day ?? null) : null;
+  const metaReady = loadedDate === selectedDate;
+  const bizDay = selectedDate ?? defaultDay;
+  const historicalView = selectedDate !== null && selectedDate !== defaultDay;
+  const viewMeta = useMemo<PageResult | null>(() => {
+    if (!pageMeta || !metaReady) return null;
+    if (!historicalView || !selectedDate) return pageMeta;
+    return {
+      ...pageMeta,
+      context: {
+        ...pageMeta.context,
+        review_date: selectedDate,
+        review_reason: "按你选的日期复盘",
+        live: false,
+        realtime_matches_review_day: false,
+      },
+      blocks: pageMeta.blocks.filter((b) => !HISTORICAL_OMIT.has(b.id as ReviewBlockId)),
+    };
+  }, [pageMeta, metaReady, historicalView, selectedDate]);
+  const ctx = viewMeta?.context;
+  const R = useMemo(() => parseReview(viewMeta), [viewMeta]);
   const palette = usePalette();
 
   /**
@@ -210,12 +369,13 @@ export function DailyReview() {
     }
   };
   useEffect(() => {
+    if (badDay) { tiersSeq.current++; setTiersLoading(false); setTiersFor(null); return; }
     if (bizDay) void loadTiers(bizDay, false);
     else { tiersSeq.current++; setTiersLoading(false); }
-  }, [bizDay]);
+  }, [bizDay, badDay]);
   // 业务日没拿到(这一屏失败)就没有分档可等;页面那块结束即可
   const tiersReady = bizDay ? tiersFor === bizDay : ovDone;
-  const dataReady = globalDone && ovDone && tiersReady;
+  const dataReady = !badDay && globalDone && ovDone && tiersReady;
 
   const runReview = async () => {
     // Ref also covers a refresh click before React commits the pending flags.
@@ -259,31 +419,34 @@ export function DailyReview() {
     } else if (ovDone && !pageMeta) {
       lines.push("【缺口】这一屏没取到，业务日和各块数据都不可用，不要下结论。");
     }
-    const ctxErr = pageMeta?.context_error ?? ctx?.context_error;
+    const ctxErr = viewMeta?.context_error ?? ctx?.context_error;
     if (ctxErr) lines.push(`【上下文降级】${ctxErr}${ctx?.context_partial ? "（业务日按本地数据与北京时间保守推算）" : ""}`);
     if (!ctx?.review_date && (ctxErr || ctx?.error)) lines.push(`【缺口】业务日未能确定（${ctx?.error ?? ctxErr}），不要按默认日期猜`);
     if (ctx?.review_date) lines.push(`【业务日】${ctx.review_date}（${ctx.review_reason ?? ctx.session_phase}）`);
-    if (pageMeta?.mixed_ages) {
+    if (viewMeta?.mixed_ages) {
       // 🔴 只说"跨了业务日"是**不可操作**的 —— 把各块的取数时刻一并给出，模型才能限定"这条是几点的"。
-      const stamps = pageMeta.blocks
+      const stamps = viewMeta.blocks
         .filter((b) => b.fetched_at)
         .map((b) => `${b.title} ${b.fetched_at!.slice(0, 16).replace("T", " ")}`)
         .join("；");
       lines.push(`⚠️ 这一屏的数据来自不同业务日，跨日比较要当心。各块取数时刻：${stamps || "未记录"}`);
     }
-    if (pageMeta) lines.push(...reviewLines(pageMeta, R));
+    if (historicalView) lines.push(`【历史复盘】按所选日期 ${selectedDate} 查看；涨跌分布、板块资金流、成交额榜、沪深300估值、国债收益率、全球指数只提供最新或当日快照，未纳入本次复盘。`);
+    if (viewMeta) lines.push(...reviewLines(viewMeta, R));
     // 拿不到价的那条**不写进去** —— 让模型看到 null 比不给还糟
-    const gi = globalIdx.filter((i) => i.price !== null && i.change_pct !== null);
-    lines.push(gi.length
-      ? `【海外指数·腾讯快照，非逐笔实时】${gi.map((i) => `${i.name} ${i.price}（${i.change_pct! > 0 ? "+" : ""}${i.change_pct}%）；取数时间 ${i.fetched_at ?? "未知"}；价格证据 ${i.evidence_id ?? "未提供"}${i.note ? `；读法 ${i.note}` : ""}`).join("；")}`
-      : `【海外指数】${globalErr ?? (globalDone ? "未取得可用数据" : "仍在加载")}；没有可引用的数据，不就此下结论。`);
-    const missingGlobal = globalIdx.filter((i) => i.price === null || i.change_pct === null);
-    if (missingGlobal.length) lines.push(`【海外指数缺口】${missingGlobal.map((i) => i.name).join("、")}报价不完整，不据此下结论。`);
+    if (!historicalView) {
+      const gi = globalIdx.filter((i) => i.price !== null && i.change_pct !== null);
+      lines.push(gi.length
+        ? `【海外指数·腾讯快照，非逐笔实时】${gi.map((i) => `${i.name} ${i.price}（${i.change_pct! > 0 ? "+" : ""}${i.change_pct}%）；取数时间 ${i.fetched_at ?? "未知"}；价格证据 ${i.evidence_id ?? "未提供"}${i.note ? `；读法 ${i.note}` : ""}`).join("；")}`
+        : `【海外指数】${globalErr ?? (globalDone ? "未取得可用数据" : "仍在加载")}；没有可引用的数据，不就此下结论。`);
+      const missingGlobal = globalIdx.filter((i) => i.price === null || i.change_pct === null);
+      if (missingGlobal.length) lines.push(`【海外指数缺口】${missingGlobal.map((i) => i.name).join("、")}报价不完整，不据此下结论。`);
+    }
     // 分档只认业务日那天的;没取到写缺口,别让模型以为「今天没有集中的行业」
     if (bizDay && tiersErr) lines.push(`【缺口·涨停分档】没取到(${tiersErr}),不分档、不据此下结论`);
     lines.push(...tiersSummary(bizDay && tiers?.date === bizDay ? tiers : null));
     // 取数层写的读法护栏 + 哪些块没取到 / 换了备源 —— 都要让模型知道
-    for (const b of pageMeta?.blocks ?? []) {
+    for (const b of viewMeta?.blocks ?? []) {
       if (b.note) lines.push(`【读法·${b.title}】${b.note}`);
       if (b.via_fallback) lines.push(`【备用来源·${b.title}】${b.via_fallback.note}`);
       if (b.stale) lines.push(`【旧快照·${b.title}】本次上游没取到，数据来自 ${b.fetched_at ?? "未知时间"}${b.stale_reason ? `（${b.stale_reason}）` : ""}，不要当最新数据`);
@@ -352,24 +515,45 @@ export function DailyReview() {
   const hasMcap = !!TV?.rows.some((r) => r.mcap !== null);
 
   return (
+    <BlockRetryCtx.Provider value={{ retry: (id) => void retryBlock(id), busy: blockBusy }}>
     <div>
-      {/* 🔴 标题里的日期用 **Core 算出的业务日**,不用浏览器本地"今天"。业务日还没拿到就先不写日期,别先写一个再改。 */}
+      {/* 🔴 标题里的日期用 **Core 算出的业务日 / 所选日期**,不用浏览器本地"今天"。业务日还没拿到就先不写日期,别先写一个再改。 */}
       <PageHeader
         title="每日复盘"
-        subtitle={bizDay ? `${bizDay}${ctx?.live ? "（盘中）" : ""}` : undefined}
+        subtitle={badDay ? selectedDate ?? undefined : bizDay ? `${bizDay}${ctx?.live ? "（盘中）" : ""}` : undefined}
+        actions={<>
+          <CalendarPicker
+            ariaLabel="复盘日"
+            title="选择复盘日(回到默认会按盘中/盘后自动看最近完整交易日)"
+            value={selectedDate}
+            marked={defaultDay}
+            max={defaultDay}
+            onChange={(d) => setDate(d)}
+            placeholder={defaultDay ?? "选择复盘日"}
+          />
+          {selectedDate && (
+            <button type="button" onClick={() => setDate(null)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground"
+              title="回到默认的复盘日(盘中看上一个交易日,收盘后看当天)">
+              <RotateCcw className="h-3.5 w-3.5" /> 回到默认
+            </button>
+          )}
+          <button onClick={() => loadPage(true)} disabled={reviewLoading || Boolean(badDay) || !dataReady}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" title="不用缓存,重新取这一屏">
+            <RefreshCw className={cn("h-3.5 w-3.5", !badDay && (selectedDate ? loadedDate !== selectedDate : !dataReady) && "animate-spin")} /> 刷新
+          </button>
+        </>}
       />
+      {!dataReady && !badDay && <p role="status" className="mb-3 text-xs text-muted-foreground">{metaReady ? "数据分批返回中…" : "正在切换复盘日…"}</p>}
 
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <button onClick={() => loadPage(true)} disabled={reviewLoading || !dataReady}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" title="不用缓存,重新取这一屏">
-          <RefreshCw className={cn("h-3.5 w-3.5", !dataReady && "animate-spin")} /> 刷新
-        </button>
-        {!dataReady && <span role="status" className="text-xs text-muted-foreground">数据分批返回中…</span>}
-      </div>
-
+      {badDay ? (
+        <BadDay why={badDay} onReset={selectedDate ? () => setDate(null) : null} />
+      ) : !metaReady ? (
+        <LoadingState label="每日复盘" message={`正在取 ${selectedDate} 的复盘数据…`} minH="min-h-[12rem]" />
+      ) : (<>
       {pageErr && (
         <div className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {pageMeta ? "刷新没取到" : "这一屏没取到"}：{pageErr}{pageMeta ? "（下面仍是上一次取到的内容）" : ""}
+          {pageMeta ? "刷新没取到" : "这一屏没取到"}：{pageErr}{pageMeta && viewMeta?.blocks.length ? "（下面仍是上一次取到的内容）" : ""}
         </div>
       )}
 
@@ -377,27 +561,28 @@ export function DailyReview() {
         🔴 **这一屏在看哪一天，要写在屏上**;缺了哪块也要说：没取到就说没取到，别让空白被读成"今天没有"。
            换了备用来源的块写出口径 —— 新浪的板块分类和净额算法都和东财不一样。
       */}
-      {pageMeta && (
+      {viewMeta && (
         <div className="mb-5 space-y-1 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <span className="text-muted-foreground">
               业务日 <span className="font-medium text-foreground">{bizDay}</span>
               {ctx?.review_reason && <span className="ml-1 text-muted-foreground">（{ctx.review_reason}）</span>}
             </span>
-            {pageMeta.mixed_ages && <span className="text-warning">⚠️ 这一屏的数据来自不同业务日，跨日比较要当心</span>}
-            {ctx?.realtime_matches_review_day === false && <span className="text-warning">涨跌分布、板块资金、成交额榜三个源只给当天：现在显示的是今天此刻的快照，和业务日不是同一天</span>}
+            {viewMeta.mixed_ages && <span className="text-warning">⚠️ 这一屏的数据来自不同业务日，跨日比较要当心</span>}
+            {!historicalView && ctx?.realtime_matches_review_day === false && <span className="text-warning">涨跌分布、板块资金、成交额榜三个源只给当天：现在显示的是今天此刻的快照，和业务日不是同一天</span>}
           </div>
-          {(pageMeta.context_error ?? ctx?.context_error) && (
-            <div className="text-warning">上下文降级：{pageMeta.context_error ?? ctx?.context_error}{(pageMeta.context_partial ?? ctx?.context_partial) ? "（业务日按本地数据与北京时间保守推算）" : ""}</div>
+          {historicalView && <div className="text-muted-foreground">历史日期：只显示有历史来源的块；涨跌分布、板块资金流、成交额榜、沪深300估值/国债收益率、全球指数只提供最新或当日快照，已隐藏。两融余额按所选日期截断。</div>}
+          {(viewMeta.context_error ?? ctx?.context_error) && (
+            <div className="text-warning">上下文降级：{viewMeta.context_error ?? ctx?.context_error}{(viewMeta.context_partial ?? ctx?.context_partial) ? "（业务日按本地数据与北京时间保守推算）" : ""}</div>
           )}
-          {pageMeta.blocks.some((b) => b.status !== "ok" || b.via_fallback || b.stale) && (
+          {viewMeta.blocks.some((b) => b.status !== "ok" || b.via_fallback || b.stale) && (
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
-              {pageMeta.blocks.filter((b) => b.status === "failed" || b.status === "missing").map((b) => (
+              {viewMeta.blocks.filter((b) => b.status === "failed" || b.status === "missing").map((b) => (
                 <span key={b.id}><span className="text-warning">缺</span> {b.title}（{blockWhy(b).slice(0, 40)}）</span>
               ))}
-              {pageMeta.blocks.filter((b) => b.status === "partial").map((b) => <span key={b.id}>{b.title} 只取到一部分</span>)}
-              {pageMeta.blocks.filter((b) => b.via_fallback).map((b) => <span key={b.id}>{b.title} 换了备用来源</span>)}
-              {pageMeta.blocks.filter((b) => b.stale).map((b) => <span key={b.id} className="text-warning">旧快照 {b.title}{b.fetched_at ? `（${b.fetched_at.slice(0, 16).replace("T", " ")}）` : ""}</span>)}
+              {viewMeta.blocks.filter((b) => b.status === "partial").map((b) => <span key={b.id}>{b.title} 只取到一部分</span>)}
+              {viewMeta.blocks.filter((b) => b.via_fallback).map((b) => <span key={b.id}>{b.title} 换了备用来源</span>)}
+              {viewMeta.blocks.filter((b) => b.stale).map((b) => <span key={b.id} className="text-warning">旧快照 {b.title}{b.fetched_at ? `（${b.fetched_at.slice(0, 16).replace("T", " ")}）` : ""}</span>)}
             </div>
           )}
         </div>
@@ -407,7 +592,7 @@ export function DailyReview() {
       <Section icon={Gauge} title="市场状态">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Stat k="涨跌面" title={BREADTH_RULE} v={B ? <><span className="text-danger">{B.up ?? "—"}</span> / <span className="text-success">{B.down ?? "—"}</span></> : "—"}
-            sub={B ? <>上涨占比 {shareText(B.upShare)}{B.label && <> · <span className="text-primary">{B.label}</span></>}{staleNote(pageMeta, "breadth", B.date) && " · 此刻快照"}</> : ovDone ? "没取到" : "加载中"} />
+            sub={B ? <>上涨占比 {shareText(B.upShare)}{B.label && <> · <span className="text-primary">{B.label}</span></>}{staleNote(viewMeta, "breadth", B.date) && " · 此刻快照"}</> : historicalView ? "历史日期不提供" : ovDone ? "没取到" : "加载中"} />
           <Stat k={`两市成交额${T?.amountDate ? ` · ${T.amountDate.slice(5)}` : ""}${T?.partial ? " · 盘中累计" : ""}`} v={T?.lastAmount != null ? yiText(T.lastAmount) : "—"}
             title={T?.partial ? "今天还没收盘:这是截至取数时刻的累计,不和整天的均值比" : undefined}
             sub={T?.lastAmount == null ? (ovDone ? "没取到" : "加载中")
@@ -425,7 +610,7 @@ export function DailyReview() {
             sub={M ? <>比 5 个交易日前 <span className={pctColor(M.chg5)}>{signedYi(M.chg5)}</span></> : ovDone ? "没取到" : "加载中"} />
           <Stat k={`沪深300${V?.date ? ` · ${V.date.slice(5)}` : ""}`} title="市盈率、股息率来自中证官网(总股本口径);10 年国债来自中债。只是收益率的差,不是估值判断"
             v={V?.pe != null ? `${V.pe} 倍` : "—"}
-            sub={V ? <>股息率 {V.dy ?? "—"}% · 10 年国债 {V.y10 ?? "—"}%</> : ovDone ? "没取到" : "加载中"} />
+            sub={V ? <>股息率 {V.dy ?? "—"}% · 10 年国债 {V.y10 ?? "—"}%</> : historicalView ? "历史日期不提供" : ovDone ? "没取到" : "加载中"} />
         </div>
       </Section>
 
@@ -435,8 +620,19 @@ export function DailyReview() {
           {idx.length === 0
             ? [1, 2, 3, 4].map((i) => (
                 <GlassCard key={i} className="p-3">
-                  <p className="text-xs text-muted-foreground">{ovDone ? "指数没取到" : "加载中…"}</p>
-                  <p className="mt-1 font-mono text-lg font-bold text-muted-foreground">—</p>
+                  {ovDone ? (
+                    <>
+                      <p className="text-xs text-muted-foreground">指数没取到</p>
+                      <p className="mt-1 font-mono text-lg font-bold text-muted-foreground">—</p>
+                    </>
+                  ) : (
+                    <>
+                      <span className="sr-only">加载中…</span>
+                      <span className="ws-skeleton block h-2.5 w-14" aria-hidden="true" />
+                      <span className="ws-skeleton mt-2 block h-5 w-20" aria-hidden="true" />
+                      <span className="ws-skeleton mt-1.5 block h-2.5 w-16" aria-hidden="true" />
+                    </>
+                  )}
                 </GlassCard>
               ))
             : idx.map((i) => (
@@ -448,12 +644,15 @@ export function DailyReview() {
                 </GlassCard>
               ))}
         </div>
+        {historicalView ? (
+          <p className="text-[11px] text-muted-foreground">全球市场指数只提供实时快照，历史日期不显示。</p>
+        ) : <>
         <div className="mb-2 flex items-center gap-2">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold" title="腾讯行情快照，非逐笔实时行情"><Globe className="h-4 w-4 text-muted-foreground" /> 全球市场</h3>
         </div>
-        {globalIdx.length === 0 && <p role="status" className="mb-2 text-sm text-muted-foreground">
-          {globalErr ?? (globalDone ? "全球指数未取得可用数据，不代表市场没有变化。" : "全球指数加载中…")}
-        </p>}
+        {globalIdx.length === 0 && (globalDone
+          ? <div className="mb-2"><EmptyState compact tone={globalErr ? "warning" : "neutral"} title="全球指数没取到" detail={globalErr ?? undefined} /></div>
+          : <LoadingState framed={false} message="全球指数加载中…" minH="min-h-[5rem]" rows={1} className="mb-2" />)}
         {globalIdx.length > 0 && globalErr && <p role="status" className="mb-2 text-xs text-warning">海外指数刷新失败：{globalErr}（显示上次取到的数据）</p>}
         {globalIdx.some((g) => g.stale) && <p role="status" className="mb-2"><StaleBadge at={globalIdx.find((g) => g.stale)?.fetched_at} reason={globalIdx.find((g) => g.stale)?.stale_reason} /></p>}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
@@ -469,6 +668,7 @@ export function DailyReview() {
             </GlassCard>
           ))}
         </div>
+        </>}
       </Section>
 
       {/* 2. Agent 复盘 */}
@@ -505,10 +705,13 @@ export function DailyReview() {
 
       {/* 3. 短线 */}
       <Section icon={Flame} title="短线情绪">
+        {historicalView ? (
+          <p className="mb-4 text-[11px] text-muted-foreground">涨跌分布源只给当天，历史日期不显示。</p>
+        ) : (
         <GlassCard className="mb-4">
-          <BlockHead title="涨跌分布" page={pageMeta} id="breadth" date={B?.date ?? null}
+          <BlockHead title="涨跌分布" page={viewMeta} id="breadth" date={B?.date ?? null}
             extra={B && <span className="text-[11px] text-muted-foreground">上涨 {B.up ?? "—"} · 平盘 {B.flat ?? "—"} · 下跌 {B.down ?? "—"} · 涨 5% 以上 {B.up5 ?? "—"} · 跌 5% 以上 {B.down5 ?? "—"}</span>} />
-          {!distOption ? <Pending page={pageMeta} id="breadth" done={ovDone} /> : <>
+          {!distOption ? <Pending page={viewMeta} id="breadth" done={ovDone} /> : <>
             <EChart option={distOption} height={220} ariaLabel="全市场涨跌分布图" />
             <div className="mt-2 overflow-x-auto">
               <table className="w-full text-xs">
@@ -529,11 +732,12 @@ export function DailyReview() {
             </div>
           </>}
         </GlassCard>
+        )}
 
-        {!S ? <GlassCard className="mb-4"><Pending page={pageMeta} id="sentiment" done={ovDone} /></GlassCard> : <>
+        {!S ? <GlassCard className="mb-4"><Pending page={viewMeta} id="sentiment" done={ovDone} /></GlassCard> : <>
           <div className="mb-4 grid gap-3 md:grid-cols-2">
             <GlassCard className="min-w-0">
-              <BlockHead title="赚钱效应" page={pageMeta} id="yzt" date={S.dates.yzt} />
+              <BlockHead title="赚钱效应" page={viewMeta} id="yzt" date={S.dates.yzt} />
               <div className="grid grid-cols-3 gap-2">
                 <Stat k="昨日涨停今日平均" v={<span className={pctColor(S.yesterday?.avg)}>{pctText(S.yesterday?.avg)}</span>} sub={`中位数 ${pctText(S.yesterday?.median)}`} />
                 <Stat k="其中上涨的" v={shareText(S.yesterday?.upShare)} sub={S.yesterday ? `${S.yesterday.up} 涨 / ${S.yesterday.down} 跌` : "没取到"} />
@@ -542,7 +746,7 @@ export function DailyReview() {
               <p className="mt-2 text-[11px] text-muted-foreground">封板率 {shareText(S.sealRate)}</p>
             </GlassCard>
             <GlassCard className="min-w-0">
-              <BlockHead title="亏钱效应" page={pageMeta} id="sentiment" date={S.dates.sentiment} />
+              <BlockHead title="亏钱效应" page={viewMeta} id="sentiment" date={S.dates.sentiment} />
               <div className="grid grid-cols-3 gap-2">
                 <Stat k="跌停" v={<span className="text-success">{S.dt ?? "—"}</span>} />
                 <Stat k="炸板" v={S.zb ?? "—"} sub={`炸板率 ${shareText(S.sealRate === null ? null : 1 - S.sealRate)}`} />
@@ -552,7 +756,7 @@ export function DailyReview() {
           </div>
 
           <GlassCard className="mb-4">
-            <BlockHead title="晋级与连板" page={pageMeta} id="zt_pool" date={S.dates.zt}
+            <BlockHead title="晋级与连板" page={viewMeta} id="zt_pool" date={S.dates.zt}
               extra={<span className="text-[11px] text-muted-foreground">今天分层:{S.ladder.map((x) => `${x.boards === 1 ? "首板" : `${x.boards} 板${x.plus ? "及以上" : ""}`} ${x.count}`).join(" · ") || "—"}</span>} />
             {S.promotion ? (
               <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -598,8 +802,8 @@ export function DailyReview() {
       {/* 4. 中长线 */}
       <Section icon={Activity} title="中长线">
         <GlassCard className="mb-4">
-          <BlockHead title="主要指数的中长期位置" page={pageMeta} id="trend" date={T?.date ?? null} />
-          {!T || idx.length === 0 ? <Pending page={pageMeta} id="trend" done={ovDone} /> : (
+          <BlockHead title="主要指数的中长期位置" page={viewMeta} id="trend" date={T?.date ?? null} />
+          {!T || idx.length === 0 ? <Pending page={viewMeta} id="trend" done={ovDone} /> : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
@@ -631,14 +835,14 @@ export function DailyReview() {
 
         <div className="mb-4 grid gap-3 lg:grid-cols-2">
           <GlassCard className="min-w-0">
-            <BlockHead title="两市成交额(亿元)" page={pageMeta} id="trend" date={T?.amountDate ?? null}
+            <BlockHead title="两市成交额(亿元)" page={viewMeta} id="trend" date={T?.amountDate ?? null}
               extra={T?.lastAmount != null && <span className="text-[11px] text-muted-foreground">{T.partial ? `今天盘中累计 ${yiText(T.lastAmount)}(灰色那根,还没收完)` : `最新 ${yiText(T.lastAmount)}`} · 20 日均 {yiText(T.ma20)} · 60 日均 {yiText(T.ma60)}</span>} />
-            {!amountOption ? <Pending page={pageMeta} id="trend" done={ovDone} /> : <EChart option={amountOption} height={220} ariaLabel="两市成交额趋势图" />}
+            {!amountOption ? <Pending page={viewMeta} id="trend" done={ovDone} /> : <EChart option={amountOption} height={220} ariaLabel="两市成交额趋势图" />}
           </GlassCard>
           <GlassCard className="min-w-0">
-            <BlockHead title="两融余额(亿元)" page={pageMeta} id="margin" date={M?.date ?? null}
+            <BlockHead title="两融余额(亿元)" page={viewMeta} id="margin" date={M?.date ?? null}
               extra={<span className="text-[11px] text-muted-foreground">T 日数据 T+1 发布</span>} />
-            {!marginOption || !M ? <Pending page={pageMeta} id="margin" done={ovDone} /> : <>
+            {!marginOption || !M ? <Pending page={viewMeta} id="margin" done={ovDone} /> : <>
               <EChart option={marginOption} height={160} ariaLabel="两融余额趋势图" />
               <div className="mt-2 grid grid-cols-3 gap-2">
                 <Stat k="比 5 个交易日前" v={<span className={pctColor(M.chg5)}>{signedYi(M.chg5)}</span>} />
@@ -649,9 +853,12 @@ export function DailyReview() {
           </GlassCard>
         </div>
 
+        {historicalView ? (
+          <p className="text-[11px] text-muted-foreground">沪深300 估值与国债收益率源只提供最新一期，历史日期不显示。</p>
+        ) : (
         <GlassCard>
-          <BlockHead title="沪深300 估值与国债收益率" page={pageMeta} id="valuation" date={V?.date ?? null} />
-          {!V ? <Pending page={pageMeta} id="valuation" done={ovDone} /> : <>
+          <BlockHead title="沪深300 估值与国债收益率" page={viewMeta} id="valuation" date={V?.date ?? null} />
+          {!V ? <Pending page={viewMeta} id="valuation" done={ovDone} /> : <>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <Stat k="市盈率" v={V.pe != null ? `${V.pe} 倍` : "—"} sub={`计算用股本口径 ${V.peCalc ?? "—"} 倍`} />
               <Stat k="股息率" v={V.dy != null ? `${V.dy}%` : "—"} sub={`计算用股本口径 ${V.dyCalc ?? "—"}%`} />
@@ -661,13 +868,17 @@ export function DailyReview() {
             <p className="mt-2 text-[11px] text-muted-foreground">盈利收益率 {V.ey ?? "—"}%</p>
           </>}
         </GlassCard>
+        )}
       </Section>
 
       {/* 5. 资金 */}
       <Section icon={Coins} title="资金去了哪">
+        {historicalView ? (
+          <p className="mb-4 text-[11px] text-muted-foreground">板块资金流与成交额榜源只给当天，历史日期不显示。</p>
+        ) : <>
         <GlassCard className="mb-4">
-          <BlockHead title={`行业资金${F ? `(${F.source}口径)` : ""}`} page={pageMeta} id="board_flow" date={F?.date ?? null} />
-          {!F || F.rows.length === 0 ? <Pending page={pageMeta} id="board_flow" done={ovDone} /> : (
+          <BlockHead title={`行业资金${F ? `(${F.source}口径)` : ""}`} page={viewMeta} id="board_flow" date={F?.date ?? null} />
+          {!F || F.rows.length === 0 ? <Pending page={viewMeta} id="board_flow" done={ovDone} /> : (
             <div className="grid gap-4 md:grid-cols-2">
               {[
                 { title: "净流入居前", icon: TrendingUp, color: "text-danger", rows: flowIn },
@@ -694,8 +905,8 @@ export function DailyReview() {
         </GlassCard>
 
         <GlassCard className="mb-4">
-          <BlockHead title="全市场成交额居前 20" page={pageMeta} id="turnover" date={TV?.date ?? null} />
-          {!TV || TV.rows.length === 0 ? <Pending page={pageMeta} id="turnover" done={ovDone} /> : (
+          <BlockHead title="全市场成交额居前 20" page={viewMeta} id="turnover" date={TV?.date ?? null} />
+          {!TV || TV.rows.length === 0 ? <Pending page={viewMeta} id="turnover" done={ovDone} /> : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
@@ -720,11 +931,12 @@ export function DailyReview() {
             </div>
           )}
         </GlassCard>
+        </>}
 
         <GlassCard>
-          <BlockHead title="龙虎榜" page={pageMeta} id="dragon" date={D?.date ?? null}
+          <BlockHead title="龙虎榜" page={viewMeta} id="dragon" date={D?.date ?? null}
             extra={D && <span className="text-[11px] text-muted-foreground">{D.stocks} 只上榜</span>} />
-          {!D ? <Pending page={pageMeta} id="dragon" done={ovDone} /> : (D.buy.length + D.sell.length === 0) ? <p className="py-3 text-sm text-muted-foreground">这一天的榜单还没出(龙虎榜收盘后才发布)或为空。</p> : (
+          {!D ? <Pending page={viewMeta} id="dragon" done={ovDone} /> : (D.buy.length + D.sell.length === 0) ? <EmptyState compact title="这一天的榜单还没出(龙虎榜收盘后才发布)或为空。" /> : (
             <div className="grid gap-4 md:grid-cols-2">
               {[
                 { title: "净买入居前", rows: D.buy, color: "text-danger" },
@@ -750,8 +962,9 @@ export function DailyReview() {
           )}
         </GlassCard>
       </Section>
-
+      </>)}
       <Disclaimer />
     </div>
+    </BlockRetryCtx.Provider>
   );
 }

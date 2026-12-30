@@ -382,14 +382,19 @@ export interface Margin {
   /** 最近 5 个交易日融资净买入合计;有一天没取到就不合计 */
   netBuy5: number | null;
 }
-export function parseMargin(env: Envelope | undefined): Margin | null {
+export function parseMargin(env: Envelope | undefined, asOf: string | null = null): Margin | null {
   if (!env) return null;
   const all = rows(env);
-  const series = all
+  const allSeries = all
     .filter((r) => DAY.test(r.key.slice(7)) && r.key.startsWith("margin|"))
     .map((r) => ({ date: r.key.slice(7, 17), balance: num(r.fields.market_margin_balance), netBuy: num(r.fields.market_financing_net_buy) }))
     .sort((a, b) => a.date.localeCompare(b.date));
+  const series = asOf ? allSeries.filter((x) => x.date <= asOf) : allSeries;
+  // 看的是过去的某一天时,取到的那天以后的数据不能用(两融窗口是「最近 N 天」,源不认结束日)
+  if (asOf && allSeries.length && !series.length) return null;
   const lt = all.find((r) => r.key === "margin|latest")?.fields ?? {};
+  const ltDate = lt.market_financing_balance?.period?.slice(0, 10) ?? null;
+  const useLt = !asOf || !ltDate || ltDate <= asOf;
   const last = series.at(-1);
   const back = (n: number) => {
     const a = series.at(-1)?.balance ?? null;
@@ -397,10 +402,12 @@ export function parseMargin(env: Envelope | undefined): Margin | null {
     return a === null || b === null ? null : a - b;
   };
   return {
-    date: last?.date ?? lt.market_financing_balance?.period?.slice(0, 10) ?? null,
+    date: last?.date ?? (useLt ? ltDate : null),
     balance: last?.balance ?? null,
-    financing: num(lt.market_financing_balance), short: num(lt.market_short_balance),
-    floatPct: num(lt.market_financing_float_pct), financingBuy: num(lt.market_financing_buy),
+    financing: useLt ? num(lt.market_financing_balance) : null,
+    short: useLt ? num(lt.market_short_balance) : null,
+    floatPct: useLt ? num(lt.market_financing_float_pct) : null,
+    financingBuy: useLt ? num(lt.market_financing_buy) : null,
     netBuy: last?.netBuy ?? null,
     series,
     chg5: back(5), chg20: back(20),
@@ -530,7 +537,7 @@ export function parseReview(page: PageResult | null): MarketReview {
     breadth: parseBreadth(blockEnv(page, "breadth")),
     short: parseShortTerm(page, reasons),
     trend: parseTrend(blockEnv(page, "trend"), page?.context.live ? page.context.review_date ?? null : null),
-    margin: parseMargin(blockEnv(page, "margin")),
+    margin: parseMargin(blockEnv(page, "margin"), page?.context.review_date ?? null),
     valuation: parseValuation(blockEnv(page, "valuation"), blockEnv(page, "bond")),
     flow: parseBoardFlow(blockEnv(page, "board_flow")),
     turnover: parseTurnover(blockEnv(page, "turnover")),

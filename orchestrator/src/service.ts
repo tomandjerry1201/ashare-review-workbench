@@ -1575,7 +1575,7 @@ export interface PageQueryLog {
 
 export async function pageQuery(
   ctx: ServiceContext,
-  req: { query: string; symbol?: string; refresh?: boolean; blockArgs?: Record<string, Record<string, unknown>>; mode?: string; slim?: boolean; signal?: AbortSignal; request_id?: string },
+  req: { query: string; symbol?: string; refresh?: boolean; blockArgs?: Record<string, Record<string, unknown>>; blockIds?: string[]; mode?: string; slim?: boolean; signal?: AbortSignal; request_id?: string },
   /** 只给测试换掉真实取数/超时/日志;生产路径一律是 fetchEndpoint + 默认配置 */
   deps: {
     fetch?: typeof fetchEndpoint;
@@ -1602,6 +1602,16 @@ export async function pageQuery(
     if (typeof mode !== "string" || !allowed.includes(mode)) {
       throw new ServiceError("bad_mode", `这一页不支持看法 ${show(mode)}(可选:${allowed.join(", ") || "无"})`);
     }
+  }
+  /** 只刷新指定的块(界面单块「重新刷新」用):只跑这些块并只返回它们;不传 = 整页 */
+  const onlyBlockIds = Array.isArray(req.blockIds)
+    ? new Set(req.blockIds.filter((x): x is string => typeof x === "string" && x.length > 0))
+    : null;
+  const blocksToRun = onlyBlockIds && onlyBlockIds.size > 0
+    ? def.blocks.filter((b) => onlyBlockIds.has(b.id))
+    : def.blocks;
+  if (onlyBlockIds && onlyBlockIds.size > 0 && blocksToRun.length === 0) {
+    throw new ServiceError("bad_request", `没有这些块:${[...onlyBlockIds].join(",")}`);
   }
   const cfg0 = pageTimeoutConfig();
   const cfg: PageTimeoutConfig = {
@@ -1875,11 +1885,11 @@ export async function pageQuery(
       return finish({ ...primary, fallback_error: msg }, { endpoint: b.fallback.endpoint, fallback: true });
     }
   };
-  const settled = await Promise.allSettled(def.blocks.map(runBlock));
+  const settled = await Promise.allSettled(blocksToRun.map(runBlock));
   if (parentSignal?.aborted) throw new ServiceError("cancelled", "取数已取消");
   const blocks: PageBlockResult[] = settled.map((s, i) => {
     if (s.status === "fulfilled") return s.value;
-    const b = def.blocks[i]!;
+    const b = blocksToRun[i]!;
     return {
       id: b.id, title: b.title, ...(b.note ? { note: b.note } : {}), ...(b.collapsed ? { collapsed: true } : {}),
       status: "missing", error: s.reason instanceof Error ? s.reason.message : String(s.reason),

@@ -192,6 +192,18 @@ test("两融:逐日余额与 5 / 20 日变化;近 5 日净买入有一天缺就�
   assert.equal(m.floatPct, 2.65);
   const gap = parseMargin(env([...day(1, 100, 1), ...day(2, 101, null), ...day(3, 102, 1), ...day(4, 103, 1), ...day(5, 104, 1)]))!;
   assert.equal(gap.netBuy5, null);
+  // 看的是过去的某天:以后的数据不能用,最新一天的字段也只在同一天或更早时使用
+  const withLt = env([...day(1, 100, 1), ...day(2, 101, 1), ...day(3, 102, 1), ...day(4, 103, 1), ...day(5, 104, 1), ...day(8, 110, 2),
+    { field: "market_financing_float_pct", value: 2.65, record_key: "margin|latest", period: "2026-09-08" },
+    { field: "market_financing_balance", value: 111, record_key: "margin|latest", period: "2026-09-08" }]);
+  const early = parseMargin(withLt, "2026-09-04")!;
+  assert.equal(early.date, "2026-09-04");
+  assert.equal(early.balance, 103);
+  assert.equal(early.series.length, 4);
+  assert.equal(early.floatPct, null, "最新那天的字段晚于所选日期,不用");
+  assert.equal(early.financing, null);
+  assert.equal(parseMargin(withLt, "2026-09-08")!.floatPct, 2.65);
+  assert.equal(parseMargin(env([...day(8, 110, 2)]), "2026-09-04"), null, "所选日期之前没有两融数据时返回 null");
 });
 
 test("估值与国债:取最新一行;盈利收益率 = 1 ÷ 市盈率;两个差值只在两边都有时算", () => {

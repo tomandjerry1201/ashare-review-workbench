@@ -158,17 +158,17 @@ export const FINANCE_PAGE_QUERIES: Record<string, PageQueryDef> = {
     needsContext: true,
     blocks: [
       // ── 短线:当天的涨停 / 跌停 / 接力 ──
-      { id: "sentiment", title: "情绪", note: "涨停 / 炸板 / 跌停三个计数", endpoint: "em_limit_up_sentiment", injectContext: true, injectAs: { date_compact: "date" } },
-      { id: "zt_pool", title: "涨停梯队", note: "按连板数排;说明栏是取数层原文(含首封时间)", endpoint: "em_zt_pool", injectContext: true, injectAs: { date_compact: "date" } },
+      { id: "sentiment", title: "情绪", note: "涨停 / 炸板 / 跌停三个计数", endpoint: "em_limit_up_sentiment", injectContext: true, injectAs: { date_compact: "date" }, userArgs: ["date"] },
+      { id: "zt_pool", title: "涨停梯队", note: "按连板数排;说明栏是取数层原文(含首封时间)", endpoint: "em_zt_pool", injectContext: true, injectAs: { date_compact: "date" }, userArgs: ["date"] },
       // 昨天涨停的那批今天怎么走 = 打板接力赚不赚钱;晋级(连板)也从这里和今天的涨停池对出来
-      { id: "yzt", title: "昨日涨停今日表现", note: "上一个交易日涨停的股票在这一天的涨跌;平均值、红盘比例是按这份名单逐只算的", endpoint: "em_yzt_pool", injectContext: true, injectAs: { date_compact: "date" } },
-      { id: "reason", title: "强势股原因", note: "同花顺的题材归因:是市场叙事,不是核验过的因果", endpoint: "ths_hot_reason", injectContext: true, injectAs: { date: "date" } },
+      { id: "yzt", title: "昨日涨停今日表现", note: "上一个交易日涨停的股票在这一天的涨跌;平均值、红盘比例是按这份名单逐只算的", endpoint: "em_yzt_pool", injectContext: true, injectAs: { date_compact: "date" }, userArgs: ["date"] },
+      { id: "reason", title: "强势股原因", note: "同花顺的题材归因:是市场叙事,不是核验过的因果", endpoint: "ths_hot_reason", injectContext: true, injectAs: { date: "date" }, userArgs: ["date"] },
       // ⚠️ 要的是**市场级日榜** `em_daily_dragon_tiger`(symbol_kind=none);
       //    `em_dragon_tiger` 是**单只主体**的上榜记录,需要 symbol,放在这一页会永远缺 symbol 报错。
       //    (我先前正是拿错了那个,把它当成"这一页不该有龙虎榜"给删了 —— 删错了。)
       // ⚠️ 这个端点的参数叫 `trade_date`,不是 `date` —— 整包注入过去会 TypeError,
       //    信封 failed、证据 0 条。(它就这么静默失败过一段时间。)
-      { id: "dragon", title: "龙虎榜", note: "按净买额排;同一只标的可能因多条上榜理由重复出现", endpoint: "em_daily_dragon_tiger", injectContext: true, injectAs: { date: "trade_date" } },
+      { id: "dragon", title: "龙虎榜", note: "按净买额排;同一只标的可能因多条上榜理由重复出现", endpoint: "em_daily_dragon_tiger", injectContext: true, injectAs: { date: "trade_date" }, userArgs: ["trade_date"] },
       // ── 当天快照:下面三个源**只给当天**(不认日期)——
       //    盘中看上一个交易日时,它们是今天的此刻,与本页业务日不是同一天。页面按 realtime_matches_review_day 标出来。
       { id: "breadth", title: "涨跌分布", note: "全市场按涨跌幅分档的家数 + 沪深京三所的涨跌家数与成交额。⚠️ 只给当天:盘中是此刻的快照", endpoint: "em_market_breadth" },
@@ -177,8 +177,8 @@ export const FINANCE_PAGE_QUERIES: Record<string, PageQueryDef> = {
       // ── 中长线:趋势、量能、杠杆、估值(都是按固定公式算的事实,不下判断) ──
       { id: "trend", title: "主要指数中长线", note: "8 条主要指数的 5 / 20 / 60 / 250 日涨跌、年初至今、均线、离一年高点多远 + 沪深两市成交额;按收盘价的固定算法,不是趋势判断", endpoint: "em_market_trend", args: { days: 300 },
         // 截到本页业务日:盘中看上一个交易日时,不把今天没收完的那根算进「当日 / 5 日涨跌」
-        injectContext: true, injectAs: { date: "end" } },
-      { id: "margin", title: "两融余额", note: "全市场融资融券余额与融资净买入;T 日数据 T+1 才发布", endpoint: "em_market_margin", args: { days: 60 } },
+        injectContext: true, injectAs: { date: "end" }, userArgs: ["end"] },
+      { id: "margin", title: "两融余额", note: "全市场融资融券余额与融资净买入;T 日数据 T+1 才发布", endpoint: "em_market_margin", args: { days: 60 }, userArgs: ["days"] },
       { id: "valuation", title: "沪深300 估值", note: "中证指数官网指标文件:市盈率与股息率(总股本口径);不含市净率", endpoint: "index_valuation", symbol: "000300" },
       { id: "bond", title: "国债收益率", note: "中债国债收益率曲线(%);和指数股息率放在一起看股债的相对回报", endpoint: "chinabond_yield_curve", args: { curve: "treasury" } },
     ],

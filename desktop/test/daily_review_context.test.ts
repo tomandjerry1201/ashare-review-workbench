@@ -35,11 +35,14 @@ test("全球指数失败进入可见状态与 AI 摘要，不静默消失", asyn
   const load = vm.runInNewContext(compile("loadPage"), {
     Error, String, Promise, AbortController,
     fetchingRef, pageSeq, pageCtlRef, mountedRef, reviewLoading: false,
+    selectedDate: null, loadedDate: null,
     api: { globalIndices: async () => { throw new Error("全球指数未接入"); } },
-    backend: { page: (_q: string, opts: unknown) => { requests++; pageOpts.push(opts); return pagePromise; } },
+    mergePageResult: (prev: unknown, next: unknown) => (prev && typeof prev === "object" ? { ...(next as object), merged: true } : next),
+    backend: { page: (_q: string, opts: unknown) => { requests++; pageOpts.push(opts); return pagePromise; }, reviewDay: async () => ({ date: "2026-10-08", trading_day: true, checked: "history" }) },
     setGlobalIdx: noop,
     setGlobalDone: (v: boolean) => { globalDone = v; }, setGlobalErr: (v: string | null) => { globalErr = v; },
-    setPageErr: noop, setPageMeta: (v: unknown) => { pageMeta = v; }, setOvDone: noop,
+    setPageErr: noop, setPageMeta: (v: unknown) => { pageMeta = typeof v === "function" ? (v as (p: unknown) => unknown)(pageMeta) : v; }, setOvDone: noop,
+    setBadDay: noop, setLoadedDate: noop,
   }) as (refresh?: boolean, view?: string) => Promise<void>;
   const first = load();
   assert.deepEqual(pageMeta, { business_date: "2026-09-03" }, "刷新开始保留旧内容，等新结果回来再换（不清空旧业务日）");
@@ -57,7 +60,8 @@ test("全球指数失败进入可见状态与 AI 摘要，不静默消失", asyn
   assert.equal(globalDone, true);
   assert.match(globalErr!, /全球指数未接入/);
   const summaryCtx = {
-    pageMeta: null, globalIdx: [], globalErr, globalDone, dataReady: true, ovDone: true, pageErr: null,
+    pageMeta: null, viewMeta: null, historicalView: false, selectedDate: null,
+    globalIdx: [], globalErr, globalDone, dataReady: true, ovDone: true, pageErr: null,
     ctx: undefined, R: parseReview(null), reviewLines, bizDay: null, tiers: null, tiersErr: "", tiersSummary,
   };
   const summary = vm.runInNewContext(compile("dataSummary"), summaryCtx);
@@ -74,7 +78,7 @@ test("全球指数失败进入可见状态与 AI 摘要，不静默消失", asyn
         envelope: { status: "ok", evidence: [] } },
     ],
   };
-  const s2 = vm.runInNewContext(compile("dataSummary"), { ...summaryCtx, pageMeta: meta, ctx: meta.context, R: parseReview(meta as never), bizDay: "2026-10-08" });
+  const s2 = vm.runInNewContext(compile("dataSummary"), { ...summaryCtx, pageMeta: meta, viewMeta: meta, ctx: meta.context, R: parseReview(meta as never), bizDay: "2026-10-08" });
   assert.match(s2, /【业务日】2026-10-08/);
   assert.match(s2, /【缺口】两融余额 这次没取到/);
   assert.match(s2, /【备用来源·板块资金】东财没取到,换新浪/);
@@ -149,9 +153,9 @@ test("加载中或刷新当帧不能发起复盘；全部结束后可分析带�
     await run();
     assert.equal(sent, dataReady && !fetching && !reviewing ? 1 : 0);
   }
-  const flags = { globalDone: true, ovDone: true, tiersReady: true };
+  const flags = { badDay: null, globalDone: true, ovDone: true, tiersReady: true };
   for (const key of Object.keys(flags)) {
-    assert.equal(vm.runInNewContext(compile("dataReady"), { ...flags, [key]: false }), false, key);
+    assert.equal(vm.runInNewContext(compile("dataReady"), { ...flags, [key]: key === "badDay" ? "2026-10-04 不是交易日" : false }), false, key);
   }
   assert.equal(vm.runInNewContext(compile("dataReady"), flags), true);
   // 分档:有业务日时等那一天的取完;业务日没拿到时跟着页面那块走

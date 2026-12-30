@@ -530,6 +530,9 @@ export const backend = {
   reviewTiers: (opts: { date: string; refresh?: boolean; signal?: AbortSignal; timeoutMs?: number }) =>
     call<ReviewTiersResult>(`/view/review_tiers?date=${encodeURIComponent(opts.date)}${opts.refresh ? "&refresh=1" : ""}`,
       { signal: opts.signal }, { dedupe: !opts.refresh, timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS.fetch }),
+  /** 每日复盘选日期前校验:未来 / 非交易日直接拒绝,不让空池显示成 0 家涨停 */
+  reviewDay: (date: string, signal?: AbortSignal) =>
+    call<{ date: string; trading_day: true; checked: "history" | "weekday" }>(`/view/review_day?date=${encodeURIComponent(date)}`, { signal }),
   /** 财报前瞻与复盘:A 股 6 位代码 / 港股 / 美股代码;refresh=true 全部重取 */
   earningsBrief: (opts: { symbol: string; refresh?: boolean }) =>
     call<EarningsBriefResult>(`/view/earnings_brief?symbol=${encodeURIComponent(opts.symbol)}${opts.refresh ? "&refresh=1" : ""}`),
@@ -683,6 +686,8 @@ export const backend = {
    */
   page: (query: string, opts: {
     symbol?: string; refresh?: boolean; mode?: "live"; blockArgs?: Record<string, Record<string, unknown>>;
+    /** 只刷新指定的块(单块重试),返回里只带这些块 */
+    blockIds?: string[];
     /** 只对后端声明 slim 的查询生效:裁掉信封里前端不消费的重字段(evidence 等) */
     slim?: boolean;
     signal?: AbortSignal; timeoutMs?: number;
@@ -695,6 +700,7 @@ export const backend = {
         ...(opts.refresh ? { refresh: true } : {}),
         ...(opts.mode ? { mode: opts.mode } : {}),
         ...(opts.blockArgs ? { blockArgs: opts.blockArgs } : {}),
+        ...(opts.blockIds?.length ? { blockIds: opts.blockIds } : {}),
         ...(opts.slim ? { slim: true } : {}),
       }),
     }, { dedupe: !opts.refresh, timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS.page }),
