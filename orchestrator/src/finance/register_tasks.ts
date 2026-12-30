@@ -20,6 +20,7 @@ import { reviewTiers } from "./review_tiers.ts";
 import { earningsBrief } from "./earnings_brief.ts";
 import { shareCard } from "./share_card.ts";
 import { holdingsAct, holdingsPerf, holdingsView } from "./holdings_view.ts";
+import { newsFlashAct, newsFlashView } from "./news_flash.ts";
 import "./shortline/register.ts";
 import "./journal/register.ts";
 
@@ -35,3 +36,4 @@ registerView({ id: "earnings_brief", label: "财报前瞻与复盘", run: earnin
 registerView({ id: "share_card", label: "研究分享卡", run: shareCard });
 registerView({ id: "holdings", label: "持仓", run: holdingsView, act: holdingsAct });
 registerView({ id: "holdings_perf", label: "持仓收益率", run: holdingsPerf });
+registerView({ id: "news_flash", label: "新闻快讯", run: newsFlashView, act: newsFlashAct });

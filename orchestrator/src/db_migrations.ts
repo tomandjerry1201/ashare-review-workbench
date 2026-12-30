@@ -268,6 +268,30 @@ CREATE TABLE leases (
 INSERT INTO meta (key, value) VALUES ('storage_version', '${DB_STORAGE_VERSION}');
 `;
 
+/**
+ * v2：新闻快讯（应用自有消息流，落业务主库，不并入只读历史数据库）。
+ *
+ * - `id` 用上游快讯自己的 code（幂等去重），`published_at` 保存源端北京时间 `YYYY-MM-DD HH:MM:SS`。
+ * - `sort_key` 是源端 realSort（降序排列 + 分页游标）；`stocks` 为源端 stockList 的 JSON 数组（可空）。
+ * - `fetched_at` 为第一次写入时的本机 ISO 时间；重复抓到同一条不覆盖正文。
+ */
+export const SCHEMA_V2_SQL = `
+CREATE TABLE news_flash (
+  id           TEXT PRIMARY KEY,
+  published_at TEXT NOT NULL,
+  sort_key     INTEGER NOT NULL DEFAULT 0,
+  title        TEXT NOT NULL,
+  summary      TEXT NOT NULL,
+  url          TEXT NOT NULL,
+  source       TEXT NOT NULL DEFAULT 'eastmoney',
+  stocks       TEXT CHECK (stocks IS NULL OR json_valid(stocks)),
+  fetched_at   TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX idx_news_flash_published ON news_flash(published_at DESC, sort_key DESC);
+CREATE INDEX idx_news_flash_sort ON news_flash(sort_key DESC);
+`;
+
 export interface Migration {
   /** 从 1 开始连续递增的版本号。 */
   version: number;
@@ -291,6 +315,7 @@ export interface MigrationResult {
 /** 当前代码支持的全部迁移，按版本升序。 */
 export const MIGRATIONS: readonly Migration[] = Object.freeze([
   Object.freeze({ version: 1, name: "initial_schema", sql: SCHEMA_V1_SQL }),
+  Object.freeze({ version: 2, name: "news_flash", sql: SCHEMA_V2_SQL }),
 ]);
 
 /** 当前代码的 schema 版本（`PRAGMA user_version` 的期望值）。 */

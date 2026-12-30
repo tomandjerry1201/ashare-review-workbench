@@ -14,7 +14,7 @@
  */
 export const NAV_ICONS = [
   "Home", "Swords", "Activity", "Flame", "Zap", "Gavel", "Radar", "Thermometer", "LayoutGrid", "CandlestickChart",
-  "FlaskConical", "ListFilter", "Star", "Wallet", "CalendarDays", "Bell", "Library", "FileText", "NotebookPen", "Settings", "BookOpenCheck",
+  "FlaskConical", "ListFilter", "Star", "Wallet", "CalendarDays", "Bell", "Library", "FileText", "NotebookPen", "Settings", "BookOpenCheck", "Newspaper",
   // 各板块（sectors.json 的 icon 字段）
   "Bot", "Cpu", "MemoryStick", "Cable", "CircuitBoard", "Microchip", "BatteryFull", "Plane", "Car", "Pill",
   "UtilityPole", "Shield", "Atom", "Rocket", "Dna", "Pickaxe", "BrainCircuit", "Glasses", "BatteryCharging", "Database",
@@ -32,7 +32,7 @@ export interface NavSection {
   overview?: NavPage;
   /** 二级在 pages 之后接着列各板块（产业研究） */
   listsSectors?: true;
-  /** 固定在侧栏底部（接入 AI） */
+  /** 固定在侧栏底部（设置） */
   pinned?: true;
 }
 
@@ -50,6 +50,7 @@ export const NAV_SECTIONS: NavSection[] = [
   { label: "产业资讯", icon: "Radar", pages: [
     { to: "/intel", label: "资讯雷达", icon: "Radar" },
     { to: "/signals", label: "产业信号", icon: "Thermometer" },
+    { to: "/news-flash", label: "新闻快讯", icon: "Newspaper" },
   ] },
   { label: "产业研究", icon: "LayoutGrid", overview: { to: "/sectors", label: "产业研究", icon: "LayoutGrid" }, listsSectors: true, pages: [] },
   { label: "研究工具", icon: "FlaskConical", pages: [
@@ -67,7 +68,7 @@ export const NAV_SECTIONS: NavSection[] = [
     { to: "/my-reports", label: "我的研报", icon: "FileText" },
     { to: "/notes", label: "研究记录", icon: "NotebookPen" },
   ] },
-  { label: "接入 AI", icon: "Settings", pages: [{ to: "/settings", label: "接入 AI", icon: "Settings" }], pinned: true },
+  { label: "设置", icon: "Settings", pages: [{ to: "/settings", label: "设置", icon: "Settings" }], pinned: true },
 ];
 
 /** 有二级栏目的一级（展开 / 收起、收起侧栏时弹出二级） */

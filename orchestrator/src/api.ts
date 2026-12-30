@@ -943,7 +943,25 @@ async function main(): Promise<void> {
   const tk = resolveToken(ctx);
   const srv = createApiServer(ctx, { token: tk.token, cookieLogin: loopback });
   // 定时提醒只在真正的后台进程里按点跑(测试里 createApiServer 不会启动它);VRA_SCHEDULER=off 可关
-  const stopScheduler = process.env.VRA_SCHEDULER !== "off" ? startScheduler(ctx) : undefined;
+  const stopNotifyScheduler = process.env.VRA_SCHEDULER !== "off" ? startScheduler(ctx) : undefined;
+  // 消息流按北京时间与日历事实自适应轮询(转后台,不阻塞启动);VRA_SCHEDULER=off 或对应的 VRA_*_FLASH=off 可关
+  let stopNewsFlashScheduler: (() => void) | undefined;
+  if (process.env.VRA_SCHEDULER !== "off") {
+    try {
+      const nf = await import("./finance/news_flash.ts");
+      stopNewsFlashScheduler = nf.startNewsFlashScheduler(ctx);
+    } catch (error) {
+      logEvent("warn", "news_flash_scheduler_start_failed", {
+        error: (error instanceof Error ? error.message : String(error)).slice(0, 160),
+      });
+    }
+  }
+  const stopScheduler = stopNotifyScheduler || stopNewsFlashScheduler
+    ? async () => {
+        await stopNotifyScheduler?.();
+        stopNewsFlashScheduler?.();
+      }
+    : undefined;
   const shutdown = createGracefulShutdown({
     server: srv,
     abortRequests: () => abortApiRequests(srv),
@@ -975,7 +993,7 @@ async function main(): Promise<void> {
     void shutdown.trigger({ kind: "signal", signal });
   });
   // 🔴 打印**实际绑上的端口**,不是请求的那个 —— `--port 0` 时请求的是 0,
-  //    调用方（桌面外壳）就是靠这一行知道该连哪儿的
+  //    外部启动器就是靠这一行知道该连哪儿的
   srv.listen(port, host, () => {
     // 🔴 **整行都用实际端口**。只改前半段的话,给用户点的那个登录链接仍然写着 `:0`,
     //    照着点必然打不开 —— 而这一行看起来是「已经修好了」的。

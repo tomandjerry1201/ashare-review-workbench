@@ -1,5 +1,5 @@
 /**
- * 首页目录：分组和侧栏一级栏目一一对应（首页本身、固定在侧栏底部的「接入 AI」不列），顺序也一样。
+ * 首页目录：分组和侧栏一级栏目一一对应（首页本身、固定在侧栏底部的「设置」不列），顺序也一样。
  * 每组列出它的二级栏目；只有一个页面的一级就列这一页。
  */
 export const HOME_FEATURE_GROUPS = [
@@ -17,6 +17,7 @@ export const HOME_FEATURE_GROUPS = [
   { title: "产业资讯", detail: "产业正在发生什么", features: [
     { to: "/intel", title: "资讯雷达", detail: "聚合新闻、公告与事件线索" },
     { to: "/signals", title: "产业信号", detail: "跟踪上下游的变化线索" },
+    { to: "/news-flash", title: "新闻快讯", detail: "东财 7x24 快讯，按交易时段自适应刷新" },
   ] },
   { title: "产业研究", detail: "按板块拆产业链", features: [
     { to: "/sectors", title: "产业研究", detail: "各个板块，配好让 AI 一步步梳理的提示词" },
