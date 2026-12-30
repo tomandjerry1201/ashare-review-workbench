@@ -50,8 +50,8 @@ export const NAV_SECTIONS: NavSection[] = [
   { label: "产业资讯", icon: "Radar", pages: [
     { to: "/intel", label: "资讯雷达", icon: "Radar" },
     { to: "/signals", label: "产业信号", icon: "Thermometer" },
-    { to: "/news-flash", label: "新闻快讯", icon: "Newspaper" },
   ] },
+  { label: "新闻快讯", icon: "Newspaper", pages: [{ to: "/news-flash", label: "新闻快讯", icon: "Newspaper" }] },
   { label: "产业研究", icon: "LayoutGrid", overview: { to: "/sectors", label: "产业研究", icon: "LayoutGrid" }, listsSectors: true, pages: [] },
   { label: "研究工具", icon: "FlaskConical", pages: [
     { to: "/research", label: "个股深挖", icon: "CandlestickChart" },

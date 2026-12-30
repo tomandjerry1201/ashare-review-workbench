@@ -24,6 +24,8 @@ test("当前页归属：本身和子路径都算它，首页只认 /，认不出
   assert.equal(navPageOf("/my-stocks")?.section.label, "我的股票");
   assert.equal(navPageOf("/research")?.section.label, "研究工具");
   assert.equal(navPageOf("/debate")?.section.label, "研究工具");
+  assert.equal(navPageOf("/news-flash")?.section.label, "新闻快讯");
+  assert.equal(navPageOf("/news-flash")?.page.label, "新闻快讯");
   // 前缀相同但不是子路径的不能算进去（/notes 不是 /no 的子页）
   assert.equal(navPageOf("/intelx"), null);
   assert.equal(navPageOf("/stock-data"), null);
