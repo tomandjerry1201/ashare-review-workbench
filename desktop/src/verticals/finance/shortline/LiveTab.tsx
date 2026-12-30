@@ -11,12 +11,21 @@ import { useAiPage } from "../../../core/ai/pageContext";
 import { Section } from "./FactsPanels";
 import { finite, pctColor, signed, yi } from "./format";
 import { GapsAndSource } from "./ViewBits";
-import { useWatchPoll } from "./useWatchPoll";
+import { useWatchPollData } from "./WatchPollContext";
 import type { AlertKind, LadderWatchRow, WatchAlert, WatchRow, WatchView } from "./watchTypes";
 
 export const THRESHOLDS = [1.5, 3, 5];
 export type Scope = "all" | "mine";
-export type LadderFilter = 1 | 2 | 3;
+export type LadderTier = "high" | "mid" | "first";
+/** 昨日梯队三档:高标(昨日 >3 连板,即 4 板及以上)、中位(昨日 2–3 连板)、首板(昨日首板) */
+export const LADDER_TIERS: { key: LadderTier; label: string; hint: string }[] = [
+  { key: "high", label: "高标", hint: "昨日 4 板及以上" },
+  { key: "mid", label: "中位", hint: "昨日 2–3 连板" },
+  { key: "first", label: "首板", hint: "昨日首次涨停" },
+];
+export function ladderTierOf(boards: number): LadderTier {
+  return boards >= 4 ? "high" : boards >= 2 ? "mid" : "first";
+}
 
 /** 急拉急跌按幅度筛;封板开板没有幅度,一直留着。「持仓与自选」只看来源里带这两样的 */
 export function filterAlerts(alerts: WatchAlert[], threshold: number, scope: Scope): WatchAlert[] {
@@ -145,16 +154,17 @@ function AlertFeed({ v, threshold, scope, onThreshold, onScope }: { v: WatchView
   );
 }
 
-export function LiveView({ v, threshold, scope, ladderMin, onThreshold, onScope, onLadderMin, error, paused = false }: {
-  v: WatchView; threshold: number; scope: Scope; ladderMin: LadderFilter;
-  onThreshold: (n: number) => void; onScope: (s: Scope) => void; onLadderMin: (n: LadderFilter) => void;
+export function LiveView({ v, threshold, scope, ladderTier, onThreshold, onScope, onLadderTier, error, paused = false }: {
+  v: WatchView; threshold: number; scope: Scope; ladderTier: LadderTier;
+  onThreshold: (n: number) => void; onScope: (s: Scope) => void; onLadderTier: (t: LadderTier) => void;
   error: string | null;
   /** 页面切到后台:不再取行情,异动也不判断 */
   paused?: boolean;
 }) {
   const detecting = v.detecting && !paused;
-  const ls = v.ladder ? ladderStats(v.ladder.rows) : null;
-  const ladderRows = (v.ladder?.rows ?? []).filter((r) => r.boards >= ladderMin);
+  const tier = LADDER_TIERS.find((x) => x.key === ladderTier) ?? LADDER_TIERS[0]!;
+  const ladderRows = (v.ladder?.rows ?? []).filter((r) => ladderTierOf(r.boards) === ladderTier);
+  const ls = v.ladder ? ladderStats(ladderRows) : null;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 text-[12px]">
@@ -183,22 +193,25 @@ export function LiveView({ v, threshold, scope, ladderMin, onThreshold, onScope,
       <Section icon={Layers} title={v.ladder ? `昨日梯队(${v.ladder.sample_date} 涨停 ${v.ladder.rows.length} 只,最高 ${v.ladder.highest} 板)` : "昨日梯队"}>
         {!v.ladder ? <p className="text-[13px] text-muted-foreground">昨日梯队这次没取到,看下面的说明。</p> : (
           <>
-            {ls && (
+            <div role="group" aria-label="梯队按档位筛" className="mb-2 flex flex-wrap items-center gap-2 text-[12px]">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-border/60 p-0.5">
+                {LADDER_TIERS.map((t) => (
+                  <button key={t.key} type="button" aria-pressed={ladderTier === t.key} onClick={() => onLadderTier(t.key)} title={t.hint}
+                    className={cn("rounded-md px-2 py-0.5", ladderTier === t.key ? "bg-primary/15 font-medium text-primary" : "text-muted-foreground hover:text-foreground")}>
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] text-muted-foreground">{tier.label}({tier.hint}){ladderRows.length ? ` ${ladderRows.length} 只` : ""}</span>
+            </div>
+            {ls && ladderRows.length > 0 && (
               <p className="mb-2 text-[12px] text-muted-foreground">
                 {ls.sample === 0 ? ladderLine(ls, v) : (
                   <>取到今天行情 <b className="text-foreground">{ls.sample}/{ls.total}</b> 只 · 上涨 <b className="text-danger">{ls.up}</b> · 下跌 <b className="text-success">{ls.down}</b> · 封住 <b className={ls.sealed === null ? "" : "text-danger"}>{ls.sealed ?? "—"}</b></>
                 )}
               </p>
             )}
-            <div role="group" aria-label="梯队按板位筛" className="mb-2 inline-flex items-center gap-1 rounded-lg border border-border/60 p-0.5 text-[12px]">
-              {([[1, "全部"], [2, "2板以上"], [3, "3板以上"]] as const).map(([n, label]) => (
-                <button key={n} type="button" aria-pressed={ladderMin === n} onClick={() => onLadderMin(n)}
-                  className={cn("rounded-md px-2 py-0.5", ladderMin === n ? "bg-primary/15 font-medium text-primary" : "text-muted-foreground hover:text-foreground")}>
-                  {label}
-                </button>
-              ))}
-            </div>
-            <StockTable label="昨日梯队" rows={ladderRows} cols={[BOARDS, NAME, SECTOR, PRICE, PCT, SEAL]} empty="这个板位以上没有票。" />
+            <StockTable label="昨日梯队" rows={ladderRows} cols={[BOARDS, NAME, SECTOR, PRICE, PCT, SEAL]} empty={`${tier.label}(${tier.hint})这一档没有涨停股。`} />
           </>
         )}
       </Section>
@@ -257,22 +270,22 @@ export function liveSummary(v: WatchView): string {
   return out.join("\n");
 }
 
-export function LiveTab() {
-  const { data, error, live } = useWatchPoll();
+export function LiveTab({ active = true }: { active?: boolean }) {
+  const { data, error, live } = useWatchPollData();
   const [threshold, setThreshold] = useState(THRESHOLDS[0]!);
   const [scope, setScope] = useState<Scope>("all");
-  const [ladderMin, setLadderMin] = useState<LadderFilter>(1);
+  const [ladderTier, setLadderTier] = useState<LadderTier>("high");
   useAiPage(data ? {
     key: "watch:live",
     title: `盯盘 · 实时动态 ${data.date}`,
     context: liveSummary(data),
     suggestions: ["昨日涨停的票今天整体强不强", "这些异动集中在哪些题材", "自选里有没有跟着梯队走弱的"],
-  } : null);
+  } : null, active);
   if (!data) {
     if (!live) return <div className="glass p-6"><p role="status" className="text-sm text-muted-foreground">页面在后台,先不取行情;切回来就开始取。</p></div>;
     return error
       ? <div className="glass p-6"><p role="status" className="text-sm text-muted-foreground">实时动态这次没取到:{error}。稍后自动重试。</p></div>
       : <div className="glass flex min-h-[10rem] items-center justify-center p-6"><p role="status" className="text-sm text-muted-foreground">实时动态加载中…第一次要取名单和几百只票的行情,稍等几秒</p></div>;
   }
-  return <LiveView v={data} threshold={threshold} scope={scope} ladderMin={ladderMin} onThreshold={setThreshold} onScope={setScope} onLadderMin={setLadderMin} error={error} paused={!live} />;
+  return <LiveView v={data} threshold={threshold} scope={scope} ladderTier={ladderTier} onThreshold={setThreshold} onScope={setScope} onLadderTier={setLadderTier} error={error} paused={!live} />;
 }

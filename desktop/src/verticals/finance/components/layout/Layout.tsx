@@ -227,6 +227,7 @@ export function Layout() {
   const flyoutSection = flyout ? SECTIONS.find((s) => s.label === flyout.label) ?? null : null;
 
   return (
+    <WatchPollProvider>
     <AiPageProvider>
       <a className="workspace-skip" href="#workspace-main" onClick={e => {
         e.preventDefault(); setMobileOpen(false);
@@ -322,5 +323,6 @@ export function Layout() {
         <div inert={mobile && mobileOpen}>{pathname !== "/" && <FinanceAiDock />}</div>
       </div>
     </AiPageProvider>
+    </WatchPollProvider>
   );
 }

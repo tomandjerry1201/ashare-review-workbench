@@ -251,7 +251,7 @@ export function intradaySummary(r: IntradayResult): string {
   return out.join("\n");
 }
 
-export function IntradayTab({ date, refreshNonce, onBusy }: { date: string | null; refreshNonce: number; onBusy?: (b: boolean) => void }) {
+export function IntradayTab({ date, refreshNonce, onBusy, active = true }: { date: string | null; refreshNonce: number; onBusy?: (b: boolean) => void; active?: boolean }) {
   const [st, setSt] = useState<{ state: "loading" } | { state: "done"; r: IntradayResult } | { state: "failed"; why: string }>({ state: "loading" });
   const [reloads, setReloads] = useState(0);
   const [capturing, setCapturing] = useState(false);
@@ -276,7 +276,7 @@ export function IntradayTab({ date, refreshNonce, onBusy }: { date: string | nul
   }, [today]);
   const r = st.state === "done" ? st.r : null;
   useAiPage(r ? { key: `watch:intraday:${r.date}`, title: `竞价与盘中路径 ${r.date}`, context: intradaySummary(r),
-    suggestions: ["今天竞价承接和昨天收盘比是强是弱", "盘中路径是一路走强还是冲高回落", "昨晚的验证条件现在看哪些在兑现"] } : null);
+    suggestions: ["今天竞价承接和昨天收盘比是强是弱", "盘中路径是一路走强还是冲高回落", "昨晚的验证条件现在看哪些在兑现"] } : null, active);
   const capture = async () => {
     setCapturing(true);
     setCaptureMsg(null);

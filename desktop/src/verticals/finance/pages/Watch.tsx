@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { CalendarDays, Gavel, RefreshCw, RotateCcw, Zap } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -29,6 +29,10 @@ export function Watch() {
   const date = picked && ISO_DAY.test(picked) ? picked : null;
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [busy, setBusy] = useState(false);
+  // 两个分页都挂在盯盘路由下(用 hidden 隐藏而不是卸载):切页不丢状态、不重新加载。
+  // 竞价页首次切过去才挂载,之后常驻;实时动态一进盯盘就有。
+  const [intradayMounted, setIntradayMounted] = useState(tab === "intraday");
+  useEffect(() => { if (tab === "intraday") setIntradayMounted(true); }, [tab]);
 
   const setDate = (d: string | null) => setParams((prev) => {
     const next = new URLSearchParams(prev);
@@ -63,7 +67,12 @@ export function Watch() {
         ) : null}
       />
       <PageTabs label="盯盘的分页" value={tab} onChange={pickTab} options={TABS} />
-      {tab === "live" ? <LiveTab /> : <IntradayTab key={date ?? "today"} date={date} refreshNonce={refreshNonce} onBusy={setBusy} />}
+      <div hidden={tab !== "live"}><LiveTab active={tab === "live"} /></div>
+      {intradayMounted && (
+        <div hidden={tab !== "intraday"}>
+          <IntradayTab key={date ?? "today"} date={date} refreshNonce={refreshNonce} onBusy={setBusy} active={tab === "intraday"} />
+        </div>
+      )}
       <Disclaimer />
     </div>
   );
