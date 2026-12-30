@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { CalendarDays, CalendarRange, ClipboardCheck, Flame, History, NotebookPen, RefreshCw, RotateCcw, Shuffle, Sigma, Sparkles } from "lucide-react";
+import { CalendarRange, ClipboardCheck, Flame, History, NotebookPen, RefreshCw, RotateCcw, Shuffle, Sigma, Sparkles } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { CalendarPicker } from "@/components/ui/CalendarPicker";
 import { PageTabs, type PageTab } from "@/components/ui/PageTabs";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { cn } from "@/lib/utils";
@@ -155,13 +156,15 @@ export function Shortline() {
         subtitle={day ?? undefined}
         actions={
           <>
-            <label className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground">
-              <CalendarDays className="h-3.5 w-3.5" />
-              <span className="sr-only">复盘日</span>
-              <input type="date" aria-label="复盘日" value={date ?? day ?? ""} max={defaultDay ?? undefined}
-                onChange={(ev) => setDate(ev.target.value || null)}
-                className="bg-transparent text-foreground outline-none [color-scheme:dark]" />
-            </label>
+            <CalendarPicker
+              ariaLabel="复盘日"
+              title="选择复盘日(回到默认会按盘中/盘后自动看最近完整交易日)"
+              value={date ?? null}
+              marked={defaultDay}
+              max={defaultDay}
+              onChange={(d) => setDate(d)}
+              placeholder={day ?? "选择复盘日"}
+            />
             {date && (
               <button type="button" onClick={() => setDate(null)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground"
@@ -192,7 +195,7 @@ export function Shortline() {
       <div aria-busy={contentBusy}>
         {bad ? <BadDay why={bad} onReset={date ? () => setDate(null) : null} />
           : noDay ? <p role="status" className="glass p-6 text-sm text-muted-foreground">没拿到复盘日({noDay}),先不取数。选一个日期再看,或点右上角刷新重试。</p>
-          : tab === "today" ? <TodayTab day={day} panels={panels} />
+          : tab === "today" ? <TodayTab day={day} panels={panels} onRetry={() => void refresh()} />
           : !viewProps ? <p role="status" className="glass p-6 text-sm text-muted-foreground">正在确定复盘日…</p>
           : tab === "review" ? <ReviewTab key={day} {...viewProps} />
           : tab === "weekreview" ? <WeeklyReviewTab key={day} {...viewProps} />
