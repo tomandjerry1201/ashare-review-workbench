@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { HOME_FEATURE_GROUPS } from "../src/verticals/finance/lib/homeFeatures.ts";
-import { NAV_SECTIONS, navPageOf } from "../src/verticals/finance/lib/nav.ts";
+import { NAV_SECTIONS, navPageOf, sectionHome } from "../src/verticals/finance/lib/nav.ts";
 
 const financeAgent = readFileSync(
   new URL("../src/verticals/finance/components/ui/FinanceAiDock.tsx", import.meta.url),
@@ -25,12 +25,13 @@ test("首页保留工作流入口，聊天已开放实际联网与取数能力",
   const features = HOME_FEATURE_GROUPS.flatMap((group) => [...group.features]);
   assert.equal(new Set(features.map((entry) => entry.to)).size, features.length, "入口不重复");
   const layout = readFileSync(new URL("../src/verticals/finance/components/layout/Layout.tsx", import.meta.url), "utf8");
-  // 首页分组 = 侧栏一级栏目（首页本身和固定在底部的「设置」除外），每组列全它的二级栏目
+  // 首页分组 = 侧栏一级栏目（首页本身和固定在底部的「设置」除外），每组列全直属页面或子组入口
   const sections = NAV_SECTIONS.filter((s) => s.label !== "首页" && !s.pinned);
   assert.deepEqual(HOME_FEATURE_GROUPS.map((g) => g.title), sections.map((s) => s.label), "首页分组和侧栏一级栏目一一对应");
   for (const s of sections) {
     const group = HOME_FEATURE_GROUPS.find((g) => g.title === s.label)!;
-    for (const p of s.pages) assert.ok(group.features.some((f) => f.to === p.to), `首页「${s.label}」缺 ${p.to}`);
+    const entries = [...s.pages.map((p) => p.to), ...(s.children ?? []).map((c) => sectionHome(c))];
+    for (const to of entries) assert.ok(group.features.some((f) => f.to === to), `首页「${s.label}」缺 ${to}`);
   }
   for (const feature of features) {
     const path = feature.to.split("?")[0]!;

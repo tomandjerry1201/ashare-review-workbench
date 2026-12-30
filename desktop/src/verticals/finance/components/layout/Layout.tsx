@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Outlet, useLocation, useNavigation } from "react-router-dom";
 import {
   Activity, Bell, BookOpenCheck, Flame, Gavel, Zap, CalendarDays, CandlestickChart, ChevronsLeft, ChevronsRight, Eye, EyeOff, FileText, FlaskConical, Github, Globe, Home, LayoutGrid, Library, ListFilter, Menu, X, Moon, NotebookPen, Newspaper, Radar, Settings, Star, Sun, Swords, Thermometer, UserRound, Wallet,
@@ -17,7 +17,7 @@ import { storageGet, storageSet } from "@/lib/storage";
 import { useAiRuntime } from "@/hooks/useAiRuntime";
 import { aiConnectionLabel } from "@/lib/aiConnection";
 import { useNotifyUnread } from "@/hooks/useNotifyUnread";
-import { NAV_SECTIONS, isGroup, navPageOf, navTitle, sectionHome, withSectors, type NavIcon, type NavSection } from "@/lib/nav";
+import { NAV_SECTIONS, isGroup, navPageOf, navTitle, sectionHome, sectionPages, withSectors, type NavIcon, type NavSection } from "@/lib/nav";
 import sectorsData from "@/data/sectors.json";
 import { BRAND_MARK, PRODUCT_NAME, REPO_URL } from "@/lib/brand";
 import { WatchPollProvider } from "@/shortline/WatchPollContext";
@@ -38,15 +38,26 @@ const Caret = ({ open }: { open: boolean }) => (
   </svg>
 );
 
-// 一级栏目的展开状态，按栏目名各存一个键。
-// 🔴 键名带版本号（v3 = 2026-10 合并成两级之后）：旧版三个组（资讯雷达 / 产业信号 / 板块中心）的记忆不再适用。
+// 栏目的展开状态，按路径（一级/二级）各存一个键。
+// 🔴 键名带版本号（v4 = 2026-12 三级导航：产业研究下再分板块研究 / 产业资讯 / 研究工具 / 资料库）。
 //    没存过 = 跟着当前页走：当前页在这组里就展开，否则收起 —— 一打开先看到一层干净的总览。
-const groupKey = (label: string) => `vr-nav3-${label}`;
+const groupKey = (path: string) => `vr-nav4-${path}`;
 const hasInbox = (s: NavSection) => s.pages.some((p) => p.to === "/inbox");
-// 产业研究的二级接上各板块（名单和图标就是产业研究页读的那份）
+// 板块研究的二级接上各板块（名单和图标就是板块研究页读的那份）
 const SECTIONS = withSectors(NAV_SECTIONS, sectorsData.sectors);
 const MAIN_SECTIONS = SECTIONS.filter((s) => !s.pinned);
 const PINNED_SECTIONS = SECTIONS.filter((s) => s.pinned);
+/** 所有可展开的分组，key 是从一级栏目到当前组的路径 */
+function collectGroups(sections: NavSection[], parent = ""): { node: NavSection; key: string }[] {
+  const out: { node: NavSection; key: string }[] = [];
+  for (const s of sections) {
+    const key = parent ? `${parent}/${s.label}` : s.label;
+    if (isGroup(s)) out.push({ node: s, key });
+    if (s.children?.length) out.push(...collectGroups(s.children, key));
+  }
+  return out;
+}
+const ALL_GROUPS = collectGroups(SECTIONS);
 
 export function Layout() {
   const { pathname } = useLocation();
@@ -68,16 +79,17 @@ export function Layout() {
   const [collapsed, setCollapsed] = useState(() => storageGet("vr-sidebar") === "collapsed");
   /** 用户点过的展开 / 收起（没点过的组跟着当前页走） */
   const [openGroups, setOpenGroups] = useState<Record<string, boolean | undefined>>(() =>
-    Object.fromEntries(SECTIONS.filter(isGroup).map((s) => {
-      const v = storageGet(groupKey(s.label));
-      return [s.label, v === "open" ? true : v === "closed" ? false : undefined];
+    Object.fromEntries(ALL_GROUPS.map(({ key }) => {
+      const v = storageGet(groupKey(key));
+      return [key, v === "open" ? true : v === "closed" ? false : undefined];
     })));
   const here = navPageOf(pathname, SECTIONS);
-  const isOpen = (s: NavSection) => openGroups[s.label] ?? here?.section === s;
-  const toggleGroup = (s: NavSection) => {
-    const next = !isOpen(s);
-    setOpenGroups((prev) => ({ ...prev, [s.label]: next }));
-    storageSet(groupKey(s.label), next ? "open" : "closed");
+  const isCurrent = (s: NavSection) => here?.trail.includes(s) ?? false;
+  const isOpen = (s: NavSection, path: string) => openGroups[path] ?? isCurrent(s);
+  const toggleGroup = (s: NavSection, path: string) => {
+    const next = !isOpen(s, path);
+    setOpenGroups((prev) => ({ ...prev, [path]: next }));
+    storageSet(groupKey(path), next ? "open" : "closed");
   };
   /** 侧栏收成图标时，点一级图标在旁边弹出它的二级栏目 */
   const [flyout, setFlyout] = useState<{ label: string; top: number } | null>(null);
@@ -178,21 +190,21 @@ export function Layout() {
     </Link>;
   });
 
-  const renderSection = (s: NavSection) => {
+  const renderSection = (s: NavSection, path = s.label, depth = 0): ReactNode => {
     const Icon = ICONS[s.icon];
-    const inSection = here?.section === s;
+    const inSection = isCurrent(s);
     if (!isGroup(s)) {
       const { to } = s.pages[0]!;
-      return <Link key={s.label} to={to} aria-label={s.label} aria-current={inSection ? "page" : undefined} title={compact ? s.label : undefined}
+      return <Link key={path} to={to} aria-label={s.label} aria-current={inSection ? "page" : undefined} title={compact ? s.label : undefined}
         onClick={picked}
-        className={cn(linkBase, compact ? "justify-center p-2" : "gap-2.5 px-2.5 py-1.5", inSection ? "font-medium" : idle)}>
-        <span className="relative shrink-0"><Icon className="h-4 w-4" /></span>{!compact && <span>{s.label}</span>}
+        className={cn(linkBase, compact ? "justify-center p-2" : depth === 0 ? "gap-2.5 px-2.5 py-1.5" : "gap-1.5 py-1 text-xs", inSection ? "font-medium" : idle)}>
+        <span className="relative shrink-0"><Icon className={depth === 0 ? "h-4 w-4" : "h-3.5 w-3.5"} /></span>{!compact && <span>{s.label}</span>}
       </Link>;
     }
     const inbox = hasInbox(s);
     const describedBy = inbox && unread > 0 ? "nav-section-unread" : undefined;
     if (compact) {
-      return <button key={s.label} type="button" aria-label={`${s.label}（打开二级栏目）`} title={s.label}
+      return <button key={path} type="button" aria-label={`${s.label}（打开下级栏目）`} title={s.label}
         aria-haspopup="true" aria-expanded={flyout?.label === s.label} aria-describedby={describedBy}
         data-section-active={inSection ? "closed" : undefined}
         onClick={(e) => {
@@ -205,26 +217,40 @@ export function Layout() {
         {inbox && unreadPill("nav-section-unread")}
       </button>;
     }
-    const open = isOpen(s);
-    return <div key={s.label}>
+    const open = isOpen(s, path);
+    return <div key={path}>
       <div className="flex items-center">
-        {/* 一级文字进这组的总览页或第一个页面；旁边的三角只展开 / 收起，不跳页 */}
+        {/* 栏目文字进这组的总览页或第一个页面；旁边的三角只展开 / 收起，不跳页 */}
         <Link to={sectionHome(s)} aria-label={s.label} aria-describedby={describedBy} onClick={picked}
           aria-current={s.overview && here?.page.to === s.overview.to ? "page" : undefined}
           data-section-active={inSection ? (open ? "open" : "closed") : undefined}
-          className={cn(linkBase, "flex-1 gap-2.5 px-2.5 py-1.5", inSection ? "font-medium" : idle)}>
-          <span className="relative shrink-0"><Icon className="h-4 w-4" /></span><span>{s.label}</span>
+          className={cn(linkBase, "flex-1", depth === 0 ? "gap-2.5 px-2.5 py-1.5" : "gap-1.5 py-1 text-xs", inSection ? "font-medium" : idle)}>
+          <span className="relative shrink-0"><Icon className={depth === 0 ? "h-4 w-4" : "h-3.5 w-3.5"} /></span><span>{s.label}</span>
           {inbox && unreadPill("nav-section-unread")}
         </Link>
-        <button type="button" aria-label={`${open ? "收起" : "展开"}${s.label}的二级栏目`} aria-expanded={open} onClick={() => toggleGroup(s)}
-          className="rounded p-1.5 text-muted-foreground hover:bg-muted/60 hover:text-foreground">
+        <button type="button" aria-label={`${open ? "收起" : "展开"}${s.label}的下级栏目`} aria-expanded={open} onClick={() => toggleGroup(s, path)}
+          className={cn("rounded text-muted-foreground hover:bg-muted/60 hover:text-foreground", depth === 0 ? "p-1.5" : "p-1")}>
           <Caret open={open} />
         </button>
       </div>
-      {open && <div className="mb-1 mt-0.5 space-y-0.5 ml-[18px] border-l border-border pl-2">{pageLinks(s, false)}</div>}
+      {open && <div className={cn("mb-1 mt-0.5 space-y-0.5 border-l border-border", depth === 0 ? "ml-[18px] pl-2" : "ml-[10px] border-border/60 pl-2")}>
+        {s.pages.length > 0 && pageLinks(s, false)}
+        {(s.children ?? []).map((c) => renderSection(c, `${path}/${c.label}`, depth + 1))}
+      </div>}
     </div>;
   };
   const flyoutSection = flyout ? SECTIONS.find((s) => s.label === flyout.label) ?? null : null;
+  const flyoutPageCount = flyoutSection ? Math.max(1, sectionPages(flyoutSection).length) : 1;
+  const flyoutLinks = (node: NavSection) => node.children?.map((c) => (
+    <div key={c.label} className="pt-1">
+      {c.overview
+        ? <Link to={c.overview.to} onClick={picked} aria-current={here?.page.to === c.overview.to ? "page" : undefined}
+            className="block rounded px-2 pb-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground">{c.label}</Link>
+        : <p className="px-2 pb-0.5 text-[11px] font-medium text-muted-foreground">{c.label}</p>}
+      {pageLinks(c, true)}
+      {flyoutLinks(c)}
+    </div>
+  ));
 
   return (
     <WatchPollProvider>
@@ -255,19 +281,20 @@ export function Layout() {
             </div>}
           </div>
           <nav ref={navRef} aria-label="原产品板块导航" className={cn("min-h-0 flex-1 space-y-0.5 overflow-auto py-2", compact ? "px-1.5" : "px-2")}>
-            {MAIN_SECTIONS.map(renderSection)}
+            {MAIN_SECTIONS.map((s) => renderSection(s))}
           </nav>
           {/* 设置固定在导航下面，不随导航滚动 */}
-          <div className={cn("border-t border-border py-1.5", compact ? "px-1.5" : "px-2")}>{PINNED_SECTIONS.map(renderSection)}</div>
+          <div className={cn("border-t border-border py-1.5", compact ? "px-1.5" : "px-2")}>{PINNED_SECTIONS.map((s) => renderSection(s))}</div>
           {flyoutSection && compact && (
-            <div ref={flyoutRef} role="group" aria-label={`${flyoutSection.label}的二级栏目`}
-              style={{ top: Math.max(8, Math.min(flyout!.top, window.innerHeight - 48 * flyoutSection.pages.length - 56)) }}
-              className="glass fixed left-[60px] z-50 max-h-[calc(100dvh-16px)] w-44 space-y-0.5 overflow-y-auto border border-border bg-card p-1.5 shadow-lg">
+            <div ref={flyoutRef} role="group" aria-label={`${flyoutSection.label}的下级栏目`}
+              style={{ top: Math.max(8, Math.min(flyout!.top, window.innerHeight - 48 * flyoutPageCount - 56)) }}
+              className="glass fixed left-[60px] z-50 max-h-[calc(100dvh-16px)] w-48 space-y-0.5 overflow-y-auto border border-border bg-card p-1.5 shadow-lg">
               {flyoutSection.overview
                 ? <Link to={flyoutSection.overview.to} onClick={picked} aria-current={here?.page.to === flyoutSection.overview.to ? "page" : undefined}
                     className="block rounded px-2 pb-1 text-[11px] font-medium text-muted-foreground hover:text-foreground">{flyoutSection.label}</Link>
                 : <p className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">{flyoutSection.label}</p>}
               {pageLinks(flyoutSection, true)}
+              {flyoutLinks(flyoutSection)}
             </div>
           )}
           <div className={cn("border-t border-border", compact ? "p-1.5" : "px-3 py-2")}>

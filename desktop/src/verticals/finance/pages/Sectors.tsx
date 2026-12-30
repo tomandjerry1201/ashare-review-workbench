@@ -21,9 +21,9 @@ export function Sectors() {
 
   useAiPage({
     key: "sectors",
-    title: "产业研究",
+    title: "板块研究",
     context:
-      `产业研究 · ${sectors.length} 个板块（其中标热门 ${hotCount} 个）。每个板块配好让 AI 一步步梳理的提示词，内容不预先填写、不含标的：\n` +
+      `板块研究 · ${sectors.length} 个板块（其中标热门 ${hotCount} 个）。每个板块配好让 AI 一步步梳理的提示词，内容不预先填写、不含标的：\n` +
       sectors.map((s) => `- ${s.label}：${s.tagline}｜栏目：${sectorTabs(s).join("、")}${s.verified ? `｜已核实环节 ${s.nodes.length} 个` : ""}`).join("\n"),
     suggestions: ["这些板块之间有哪些上下游关系", "新手研究一个产业该从哪里入手", "帮我挑一个板块，说说第 1 步该读哪些资料"],
   });
@@ -31,7 +31,7 @@ export function Sectors() {
   return (
     <div>
       <PageHeader
-        title="产业研究"
+        title="板块研究"
         subtitle={`${sectors.length} 个板块 · 热门 ${hotCount} 个`}
       />
 

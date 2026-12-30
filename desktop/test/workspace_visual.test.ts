@@ -10,20 +10,24 @@ test("侧栏两级：一级栏目固定顺序、二级收进组里、设置固�
   // 10-09 Simon 重排：先看自己的股票（首页）→ 复盘 → 产业资讯 → 产业研究 → 研究工具（候选池放最后）
   // 10-10 Ashare Review Workbench 偏短线：复盘一组，情绪复盘排第一；首页和复盘之间加盯盘一组
   // 10-10 复盘后面接交易日志（一个页面，页内分页），复完盘对照自己的单子
-  assert.deepEqual(NAV_SECTIONS.map((s) => s.label), ["首页", "盯盘", "复盘", "交易日志", "产业资讯", "新闻快讯", "产业研究", "研究工具", "我的股票", "资料库", "设置"]);
+  assert.deepEqual(NAV_SECTIONS.map((s) => s.label), ["首页", "盯盘", "复盘", "交易日志", "新闻热榜", "产业研究", "我的股票", "设置"]);
   assert.deepEqual(NAV_SECTIONS.map((s) => s.pages.map((p) => p.label)), [
-    ["首页"], ["实时动态", "竞价与盘中"], ["情绪复盘", "每日复盘"], ["交易日志"], ["资讯雷达", "产业信号"], ["新闻快讯"], [], ["个股深挖", "多空辩论", "回测", "候选池"],
-    ["自选与持仓", "事件日历", "提醒"], ["我的研报", "研究记录"], ["设置"],
+    ["首页"], ["实时动态", "竞价与盘中"], ["情绪复盘", "每日复盘"], ["交易日志"], ["新闻快讯", "平台热榜"], [],
+    ["自选与持仓", "事件日历", "提醒"], ["设置"],
+  ]);
+  assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "产业研究")!.children!.map((s) => s.label), ["板块研究", "产业资讯", "研究工具", "资料库"]);
+  assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "产业研究")!.children!.map((s) => s.pages.map((p) => p.label)), [
+    [], ["资讯雷达", "产业信号"], ["个股深挖", "多空辩论", "回测", "候选池"], ["我的研报", "研究记录"],
   ]);
   assert.deepEqual(NAV_SECTIONS.filter((s) => s.pinned).map((s) => s.label), ["设置"]);
-  assert.match(layout, /\{MAIN_SECTIONS\.map\(renderSection\)\}[\s\S]*?\{PINNED_SECTIONS\.map\(renderSection\)\}/, "设置在导航下面单独一块，不随导航滚动");
+  assert.match(layout, /\{MAIN_SECTIONS\.map\(\(s\) => renderSection\(s\)\)\}[\s\S]*?\{PINNED_SECTIONS\.map\(\(s\) => renderSection\(s\)\)\}/, "设置在导航下面单独一块，不随导航滚动");
   // 页面里的小分类（资讯来源、GPU 租金）只在页面里切，不占侧栏 —— 但页面里必须真的能切到
-  assert.doesNotMatch(layout, /\/intel\/|\/signals\//);
+  assert.doesNotMatch(layout, /\/intel\/|\/signals\/|\/sectors\//);
   // 例外：产业研究的各板块列在侧栏二级里（Simon 10-09），名单读产业研究页同一份数据
   assert.match(layout, /const SECTIONS = withSectors\(NAV_SECTIONS, sectorsData\.sectors\);/);
   assert.match(layout, /navPageOf\(pathname, SECTIONS\)/, "当前页按接上板块后的栏目认，板块页高亮它自己");
   assert.match(layout, /navTitle\(pathname, SECTIONS\)/, "顶栏显示板块名");
-  assert.match(layout, /max-h-\[calc\(100dvh-16px\)\][^"]*overflow-y-auto/, "收起侧栏时弹出的二级（产业研究 20 项）超高自己滚动");
+  assert.match(layout, /max-h-\[calc\(100dvh-16px\)\][^"]*overflow-y-auto/, "收起侧栏时弹出的下级栏目（产业研究 20+ 项）超高自己滚动");
   assert.match(layout, /<Link to=\{sectionHome\(s\)\}/, "点「产业研究」进总览页，不在二级里重复列一项");
   assert.match(layout, /flyoutSection\.overview\s*\?\s*<Link to=\{flyoutSection\.overview\.to\}/, "收起侧栏时，弹出层的标题能点回总览");
   for (const icon of ["Bot", "Cpu", "MemoryStick", "CircuitBoard", "Rocket", "Database"]) assert.match(layout, new RegExp(`\\b${icon}\\b`), `板块图标 ${icon} 要接进图标表`);
@@ -35,8 +39,8 @@ test("侧栏两级：一级栏目固定顺序、二级收进组里、设置固�
   assert.match(read("verticals/finance/pages/Signals.tsx"), /navigate\(`\/signals\/\$\{key\}`\)/);
   assert.match(read("verticals/finance/pages/Sectors.tsx"), /to=\{`\/sectors\/\$\{s\.key\}`\}/);
   // 一级文字进第一个页面，箭头只展开 / 收起；展开状态按栏目记住，没点过就跟着当前页走
-  assert.match(layout, /const isOpen = \(s: NavSection\) => openGroups\[s\.label\] \?\? here\?\.section === s;/);
-  assert.match(layout, /const groupKey = \(label: string\) => `vr-nav3-\$\{label\}`;/);
+  assert.match(layout, /const isOpen = \(s: NavSection, path: string\) => openGroups\[path\] \?\? isCurrent\(s\);/);
+  assert.match(layout, /const groupKey = \(path: string\) => `vr-nav4-\$\{path\}`;/);
   const toggle = layout.slice(layout.indexOf("const toggleGroup ="), layout.indexOf("};", layout.indexOf("const toggleGroup =")));
   assert.doesNotMatch(toggle, /setMobileOpen/, "手机抽屉里展开 / 收起组不关抽屉");
   // 侧栏收成图标时，点一级图标弹出二级；Escape 关掉并把焦点还给图标
@@ -59,7 +63,7 @@ test("侧栏两级：一级栏目固定顺序、二级收进组里、设置固�
   assert.match(dock, /root\.style\.removeProperty\("--ai-trigger-space"\)/, "按钮卸载（回首页）就撤掉让位");
   assert.match(layout, /<FinanceAiDock/);
   assert.match(layout, /workspace-sidebar/);
-  assert.match(layout, /aria-expanded=\{open\} onClick=\{\(\) => toggleGroup\(s\)\}/);
+  assert.match(layout, /aria-expanded=\{open\} onClick=\{\(\) => toggleGroup\(s, path\)\}/);
   assert.match(layout, /aria-label=\{label\}/);
   assert.match(layout, /const closeMobileNav = \(\) => \{\s*setMobileOpen\(false\);[\s\S]*?requestAnimationFrame\(\(\) => menuRef\.current\?\.focus\(\)\)/);
   assert.equal((layout.match(/onClick=\{closeMobileNav\}/g) ?? []).length, 2);

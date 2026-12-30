@@ -75,12 +75,18 @@ test("README 端点数 / 层数 / 停用数跟数据注册表一致", () => {
 
 test("README 栏目数和栏目名跟左侧导航一致", () => {
   const sections = NAV_SECTIONS.map((s) => s.label);
-  // 表里每个页面一行:有二级的写「一级 | 二级」,只有一个页面的二级写「—」;产业研究的各板块合成一行「N 个板块」
+  // 表里每个叶子页面一行（三级栏目写「二级 / 三级」）；只有一个页面的栏目写「—」；板块合成一行「N 个板块」
   const sectorCount = JSON.parse(read("desktop/src/verticals/finance/data/sectors.json")).sectors.length;
-  const rows = NAV_SECTIONS.flatMap((s) => [
-    ...s.pages.map((p) => [s.label, isGroup(s) ? p.label : "—"]),
-    ...(s.listsSectors ? [[s.label, `${sectorCount} 个板块`]] : []),
-  ]);
+  const rowsUnder = (node: typeof NAV_SECTIONS[number], top: string, path: string[]): string[][] => {
+    if (node.children?.length) return node.children.flatMap((c) => rowsUnder(c, top, [...path, node.label]));
+    if (node.listsSectors) return [[top, [...path, node.label, `${sectorCount} 个板块`].join(" / ")]];
+    return node.pages.map((p) => [top, [...path, node.label, p.label].join(" / ")]);
+  };
+  const rows = NAV_SECTIONS.flatMap((s) => {
+    if (s.children?.length) return s.children.flatMap((c) => rowsUnder(c, s.label, []));
+    if (!isGroup(s)) return [[s.label, "—"]];
+    return s.pages.map((p) => [s.label, p.label]);
+  });
   assert.ok(sections.length >= 5 && rows.length > sections.length, `只从导航里读到 ${sections.length} 个一级、${rows.length} 个页面`);
   // 栏目表是 HTML 表格(标签列 nowrap,免得被挤成竖排):从表头那行取到 </table>,每行取前两格
   const tableRows = (md: string, a: string, b: string) => {

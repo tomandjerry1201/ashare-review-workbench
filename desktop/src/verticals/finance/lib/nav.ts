@@ -1,13 +1,16 @@
 /**
  * 左侧导航的结构（只有数据，没有组件）：侧栏、顶栏标题、首页目录的分组和测试都读这一份。
  *
- * 最多两级。只有一个页面的一级栏目直接是链接；有几个页面的是一组：一级文字进第一个页面，旁边的三角展开二级。
+ * 最多三级：
+ * - 只有一个页面的一级栏目直接是链接；有几个页面的是一组：一级文字进第一个页面，旁边的三角展开二级。
+ * - 产业研究是三级栏目：下面先分组（板块研究 / 产业资讯 / 研究工具 / 资料库），组里再列页面；
+ *   板块研究的二级以「总览」形式列出全部板块，各板块在它下面（名单和图标在 `data/sectors.json`，
+ *   这个文件不读 JSON —— 侧栏用 `withSectors()` 把名单拼进来，README 栏目表把各板块合成一行）。
+ * - 新闻热榜是一级组：新闻快讯 + 平台热榜（聚合东财 / 股吧人气榜与同花顺热榜）。
  * 页面里自己的小分类（资讯来源、GPU 租金、持仓里的收益 / 流水 / 体检 / 回放）只在页面里切，不占侧栏。
- * 例外是产业研究：二级直接是各板块，每个配图标；点「产业研究」本身进全部板块一览（overview），不在二级里重复列（Simon 2026-10-09 定）。
- * 板块名单和图标在 `data/sectors.json`，这个文件不读 JSON —— 侧栏用 `withSectors()` 把名单拼进来，README 栏目表把各板块合成一行。
  *
- * 顺序按炒股的人每天的先后（Simon 2026-10-09 定）：先看自己的股票怎么样（首页），再复盘，再看产业资讯、做产业研究，
- * 最后才是研究工具；候选池放研究工具最后。
+ * 顺序按炒股的人每天的先后（Simon 2026-10-09 定）：先看自己的股票怎么样（首页），再复盘，再看新闻热榜、做产业研究，
+ * 最后才是我的股票；候选池放研究工具最后。
  * Ashare Review Workbench 偏短线（Simon 2026-10-10 定）：复盘一组里情绪复盘排第一，点「复盘」直接进情绪复盘；
  * 首页和复盘之间加「盯盘」一组（实时动态 / 竞价与盘中），盘中先看这里；
  * 复盘后面接「交易日志」（一个页面，页内再分交易记录 / 风险与纪律 / 复查 / 模式卡）：复完盘对照自己的单子。
@@ -24,13 +27,15 @@ export const isNavIcon = (x: unknown): x is NavIcon => typeof x === "string" && 
 
 export interface NavPage { to: string; label: string; icon: NavIcon }
 export interface NavSection {
-  /** 一级栏目名；同时是展开状态的存储键的一部分 */
+  /** 栏目名；同时是展开状态的存储键的一部分 */
   label: string;
   icon: NavIcon;
   pages: NavPage[];
-  /** 一级文字进的总览页，不在二级里列（产业研究：点它看全部板块一览，二级直接是各板块） */
+  /** 第三级分组（产业研究下的板块研究 / 产业资讯 / 研究工具 / 资料库） */
+  children?: NavSection[];
+  /** 点组名进的总览页，不在二级里列（板块研究：点它看全部板块一览，下面直接是各板块） */
   overview?: NavPage;
-  /** 二级在 pages 之后接着列各板块（产业研究） */
+  /** 二级/三级在 pages 之后接着列各板块（板块研究） */
   listsSectors?: true;
   /** 固定在侧栏底部（设置） */
   pinned?: true;
@@ -47,60 +52,89 @@ export const NAV_SECTIONS: NavSection[] = [
     { to: "/daily-review", label: "每日复盘", icon: "Activity" },
   ] },
   { label: "交易日志", icon: "BookOpenCheck", pages: [{ to: "/journal", label: "交易日志", icon: "BookOpenCheck" }] },
-  { label: "产业资讯", icon: "Radar", pages: [
-    { to: "/intel", label: "资讯雷达", icon: "Radar" },
-    { to: "/signals", label: "产业信号", icon: "Thermometer" },
+  { label: "新闻热榜", icon: "Newspaper", pages: [
+    { to: "/news-flash", label: "新闻快讯", icon: "Newspaper" },
+    { to: "/hot-rank", label: "平台热榜", icon: "Flame" },
   ] },
-  { label: "新闻快讯", icon: "Newspaper", pages: [{ to: "/news-flash", label: "新闻快讯", icon: "Newspaper" }] },
-  { label: "产业研究", icon: "LayoutGrid", overview: { to: "/sectors", label: "产业研究", icon: "LayoutGrid" }, listsSectors: true, pages: [] },
-  { label: "研究工具", icon: "FlaskConical", pages: [
-    { to: "/research", label: "个股深挖", icon: "CandlestickChart" },
-    { to: "/debate", label: "多空辩论", icon: "Swords" },
-    { to: "/backtest", label: "回测", icon: "FlaskConical" },
-    { to: "/candidates", label: "候选池", icon: "ListFilter" },
+  { label: "产业研究", icon: "LayoutGrid", pages: [], children: [
+    { label: "板块研究", icon: "LayoutGrid", overview: { to: "/sectors", label: "板块研究", icon: "LayoutGrid" }, listsSectors: true, pages: [] },
+    { label: "产业资讯", icon: "Radar", pages: [
+      { to: "/intel", label: "资讯雷达", icon: "Radar" },
+      { to: "/signals", label: "产业信号", icon: "Thermometer" },
+    ] },
+    { label: "研究工具", icon: "FlaskConical", pages: [
+      { to: "/research", label: "个股深挖", icon: "CandlestickChart" },
+      { to: "/debate", label: "多空辩论", icon: "Swords" },
+      { to: "/backtest", label: "回测", icon: "FlaskConical" },
+      { to: "/candidates", label: "候选池", icon: "ListFilter" },
+    ] },
+    { label: "资料库", icon: "Library", pages: [
+      { to: "/my-reports", label: "我的研报", icon: "FileText" },
+      { to: "/notes", label: "研究记录", icon: "NotebookPen" },
+    ] },
   ] },
   { label: "我的股票", icon: "Star", pages: [
     { to: "/my-stocks", label: "自选与持仓", icon: "Wallet" },
     { to: "/calendar", label: "事件日历", icon: "CalendarDays" },
     { to: "/inbox", label: "提醒", icon: "Bell" },
   ] },
-  { label: "资料库", icon: "Library", pages: [
-    { to: "/my-reports", label: "我的研报", icon: "FileText" },
-    { to: "/notes", label: "研究记录", icon: "NotebookPen" },
-  ] },
   { label: "设置", icon: "Settings", pages: [{ to: "/settings", label: "设置", icon: "Settings" }], pinned: true },
 ];
 
-/** 有二级栏目的一级（展开 / 收起、收起侧栏时弹出二级） */
-export const isGroup = (s: NavSection) => s.pages.length > 1 || !!s.listsSectors;
+/** 有下级栏目的一级/分组（展开 / 收起、收起侧栏时弹出下级） */
+export const isGroup = (s: NavSection) => s.pages.length > 1 || !!s.children?.length || !!s.listsSectors;
 
-/** 一级文字点进去的页面：有总览页进总览，否则进第一个二级 */
-export const sectionHome = (s: NavSection) => (s.overview ?? s.pages[0]!).to;
-/** 一级栏目下所有能认出来的页面（总览页 + 二级） */
-export const sectionPages = (s: NavSection) => (s.overview ? [s.overview, ...s.pages] : s.pages);
+/** 栏目（含下级）点进去的页面：有总览页进总览，否则进第一个页面，再否则进第一个子组 */
+export const sectionHome = (s: NavSection): string =>
+  (s.overview ?? s.pages[0])?.to ?? s.children?.map(sectionHome).find(Boolean) ?? "/";
+
+/** 栏目（含下级）下所有能认出来的页面（总览页 + 页面 + 子组页面） */
+export const sectionPages = (s: NavSection): NavPage[] => [
+  ...(s.overview ? [s.overview] : []),
+  ...s.pages,
+  ...(s.children ?? []).flatMap(sectionPages),
+];
 
 /** 侧栏里一个板块：地址里的 key、名字、图标（sectors.json 里写的；不认识的名字用格子图标） */
 export interface SectorLink { key: string; label: string; icon?: string }
 
-/** 把各板块按名单顺序接到产业研究的二级里；其他栏目原样返回 */
+/** 把各板块按名单顺序接到「板块研究」的页面里；没有 listsSectors 的分支原样返回（不改动原数据） */
 export function withSectors(sections: NavSection[], sectors: readonly SectorLink[]): NavSection[] {
-  return sections.map((s) => s.listsSectors
-    ? { ...s, pages: [...s.pages, ...sectors.map((x): NavPage => ({ to: `/sectors/${x.key}`, label: x.label, icon: isNavIcon(x.icon) ? x.icon : "LayoutGrid" }))] }
-    : s);
+  const fill = (s: NavSection): NavSection => {
+    if (s.listsSectors) {
+      return { ...s, pages: [...s.pages, ...sectors.map((x): NavPage => ({ to: `/sectors/${x.key}`, label: x.label, icon: isNavIcon(x.icon) ? x.icon : "LayoutGrid" }))] };
+    }
+    if (!s.children?.length) return s;
+    const children = s.children.map(fill);
+    return children.every((c, i) => c === s.children![i]) ? s : { ...s, children };
+  };
+  return sections.map(fill);
+}
+
+export interface NavPageMatch {
+  /** 最外层一级栏目（侧栏按它做当前栏目高亮） */
+  section: NavSection;
+  page: NavPage;
+  /** 从一级栏目走到匹配分组的路径（含当前分组，用于逐级展开与高亮） */
+  trail: NavSection[];
 }
 
 /**
  * 这个地址属于哪个页面：本身或它下面的子路径（/intel/news 算资讯雷达）。首页只认 "/" 本身。
- * 几个都对得上时取地址最长的那个：接了板块以后 /sectors/humanoid 算「人形机器人」，不算产业研究总览。
+ * 几个都对得上时取地址最长的那个：接了板块以后 /sectors/humanoid 算「人形机器人」，不算板块研究总览。
  */
-export function navPageOf(pathname: string, sections: NavSection[] = NAV_SECTIONS): { section: NavSection; page: NavPage } | null {
-  let best: { section: NavSection; page: NavPage } | null = null;
-  for (const section of sections) {
-    for (const page of sectionPages(section)) {
+export function navPageOf(pathname: string, sections: NavSection[] = NAV_SECTIONS): NavPageMatch | null {
+  let best: NavPageMatch | null = null;
+  const visit = (top: NavSection, node: NavSection, trail: NavSection[]) => {
+    const nextTrail = [...trail, node];
+    const pages: NavPage[] = [...(node.overview ? [node.overview] : []), ...node.pages];
+    for (const page of pages) {
       const hit = pathname === page.to || (page.to !== "/" && pathname.startsWith(`${page.to}/`));
-      if (hit && (!best || page.to.length > best.page.to.length)) best = { section, page };
+      if (hit && (!best || page.to.length > best.page.to.length)) best = { section: top, page, trail: nextTrail };
     }
-  }
+    for (const child of node.children ?? []) visit(top, child, nextTrail);
+  };
+  for (const section of sections) visit(section, section, []);
   return best;
 }
 

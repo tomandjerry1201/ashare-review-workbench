@@ -169,10 +169,10 @@ test("个股深挖只有一个入口、多空辩论是研究工具下单独一�
   // 10-09 Simon：多空辩论从个股页的分页搬回研究工具下单独一页；个股页旧的 ?tab=debate 由个股页自己跳过去
   assert.match(routerSrc, /path:\s*"\/debate"\s*,\s*lazy:/);
   assert.doesNotMatch(routerSrc, /<Moved\s+to="\/research"\s+tab="debate"/);
-  const tools = NAV_SECTIONS.find((s) => s.label === "研究工具");
+  const tools = NAV_SECTIONS.find((s) => s.label === "产业研究")?.children?.find((s) => s.label === "研究工具");
   assert.deepEqual(tools?.pages.map((p) => [p.to, p.label]), [["/research", "个股深挖"], ["/debate", "多空辩论"], ["/backtest", "回测"], ["/candidates", "候选池"]]);
-  assert.equal(NAV_SECTIONS.flatMap((s) => s.pages).filter((p) => p.to === "/research").length, 1, "个股深挖在侧栏里只有一个入口");
-  const labels = NAV_SECTIONS.flatMap((s) => [s.label, ...s.pages.map((p) => p.label)]);
+  assert.equal(NAV_SECTIONS.flatMap((s) => sectionPages(s)).filter((p) => p.to === "/research").length, 1, "个股深挖在侧栏里只有一个入口");
+  const labels = NAV_SECTIONS.flatMap((s) => [s.label, ...sectionPages(s).map((p) => p.label), ...(s.children ?? []).map((c) => c.label)]);
   assert.ok(!labels.includes("深度研究"), "深度研究是个股深挖的分页,不占侧栏");
   assert.doesNotMatch(layoutSrc, /个股研究|深度研究/);
   assert.match(researchSrc, /title="个股深挖"/);
