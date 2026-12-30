@@ -3,6 +3,8 @@ import { Fragment, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { NotebookPen, Trash2 } from "lucide-react";
 import { EmptyState } from "@/components/ui/Feedback";
+import { Pagination } from "@/components/ui/Pagination";
+import { paginate } from "@/lib/pagination";
 import { cn } from "@/lib/utils";
 import { hideIf } from "@/lib/privacy";
 import {
@@ -126,11 +128,12 @@ function MoneyCell({ r, hide }: { r: JournalRow; hide: boolean }) {
 type Editing = { key: string; what: "tag" | "manual" | "fill" } | null;
 
 function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide: boolean; act: Act }) {
-  const [shown, setShown] = useState(PAGE);
+  const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<Editing>(null);
   const [msg, setMsg] = useState("");
   const envBy = useMemo(() => new Map(env.state === "done" && env.data.available ? env.data.rows.map((e) => [e.key, e]) : []), [env]);
-  const rows = v.rows.slice(0, shown);
+  const paged = paginate(v.rows, page, PAGE);
+  const rows = paged.rows;
   const toggle = (key: string, what: "tag" | "manual" | "fill") => setEditing((cur) => (cur?.key === key && cur.what === what ? null : { key, what }));
   const drop = async (r: JournalRow) => {
     if (!r.tag_id) return;
@@ -223,11 +226,15 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
           </tbody>
         </table>
       </div>
-      {v.rows.length > shown && (
-        <button type="button" onClick={() => setShown((n) => n + PAGE)} className={cn(BTN_GHOST, "mt-3")}>
-          再显示 {Math.min(PAGE, v.rows.length - shown)} 笔(还有 {v.rows.length - shown} 笔)
-        </button>
-      )}
+      <Pagination
+        className="mt-3 border-t border-border/40 pt-3"
+        page={paged.page}
+        pageCount={paged.pageCount}
+        total={paged.total}
+        pageSize={PAGE}
+        onChange={setPage}
+        label="交易记录分页"
+      />
     </Panel>
   );
 }

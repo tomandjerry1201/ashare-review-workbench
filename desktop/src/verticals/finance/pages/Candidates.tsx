@@ -4,6 +4,8 @@ import { Check, Filter, Minus, RefreshCw, SearchX, X } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { backend, ApiError } from "@/lib/backend";
+import { Pagination } from "@/components/ui/Pagination";
+import { paginate } from "@/lib/pagination";
 import {
   METRICS, PAGE_SIZE, STATE_META, UNIVERSES, VERDICT_TABS, candidateQuery, formError, parseStoredForm, rowsOfTab,
   type CandidateCheck, type CandidateForm, type CandidateResult, type CheckState, type MetricId, type UniverseId,
@@ -58,7 +60,7 @@ export function Candidates() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<CheckState>("met");
-  const [shownCount, setShownCount] = useState(PAGE_SIZE);
+  const [page, setPage] = useState(1);
   const seq = useRef(0);
 
   const update = (next: CandidateForm) => { setForm(next); storageSet(FORM_KEY, JSON.stringify(next)); };
@@ -74,7 +76,7 @@ export function Candidates() {
       const r = await backend.candidates(candidateQuery(form, refresh));
       if (my !== seq.current) return;
       setData(r);
-      setShownCount(PAGE_SIZE);
+      setPage(1);
       // 默认停在「全部满足」;那组是空的就停在第一个有内容的组
       setTab(VERDICT_TABS.find((t) => r.counts[t.key] > 0)?.key ?? "met");
     } catch (e) {
@@ -85,7 +87,8 @@ export function Candidates() {
   }, [form]);
 
   const rows = useMemo(() => (data ? rowsOfTab(data.rows, tab) : []), [data, tab]);
-  const shown = rows.slice(0, shownCount);
+  const paged = paginate(rows, page, PAGE_SIZE);
+  const shown = paged.rows;
 
   useAiPage({
     key: "candidates",
@@ -141,7 +144,7 @@ export function Candidates() {
     {data && <div className="space-y-5">
       <GlassCard>
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          {VERDICT_TABS.map((t) => <button key={t.key} type="button" aria-pressed={tab === t.key} onClick={() => { setTab(t.key); setShownCount(PAGE_SIZE); }}
+          {VERDICT_TABS.map((t) => <button key={t.key} type="button" aria-pressed={tab === t.key} onClick={() => { setTab(t.key); setPage(1); }}
             className={cn("rounded-full border px-3 py-1 text-xs", tab === t.key ? "border-primary/50 bg-primary/10 text-primary" : "border-border/60 text-muted-foreground hover:text-foreground")}>
             {t.label} {data.counts[t.key]}
           </button>)}
@@ -177,9 +180,15 @@ export function Candidates() {
               </tbody>
             </table>
           </div>}
-        {rows.length > shown.length && <div className="mt-3 text-center">
-          <button type="button" onClick={() => setShownCount((n) => n + PAGE_SIZE)} className={BTN}>再显示 {Math.min(PAGE_SIZE, rows.length - shown.length)} 只(这一组共 {rows.length} 只)</button>
-        </div>}
+        <Pagination
+          className="mt-3 border-t border-border/40 pt-3"
+          page={paged.page}
+          pageCount={paged.pageCount}
+          total={paged.total}
+          pageSize={PAGE_SIZE}
+          onChange={setPage}
+          label="候选池分页"
+        />
       </GlassCard>
 
       <GlassCard>
