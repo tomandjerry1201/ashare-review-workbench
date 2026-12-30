@@ -9,7 +9,6 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { Disclaimer } from "@/components/ui/Disclaimer";
-import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { EChart } from "@/components/ui/EChart";
 import { usePalette } from "@/components/ui/chartPalette";
 import { api, ApiError, type GlobalIndex } from "@/lib/api";
@@ -34,8 +33,6 @@ const signedYi = (v: number | null) => v == null ? "—" : `${v > 0 ? "+" : ""}$
 const bucketShort = (key: number, label: string) =>
   key === 11 ? "涨停" : key === -11 ? "跌停" : key === 0 ? "平" : key === 10 ? ">9%" : key === -10 ? "<-9%"
     : label.replace(/^涨\s*/, "+").replace(/^跌\s*/, "-");
-
-type ViewMode = "live" | "close";
 
 /** 块没取到的原因:主源抛错 / 信封写的原因 / 备源也失败 */
 function blockWhy(b: PageBlock | undefined): string {
@@ -94,7 +91,6 @@ export function DailyReview() {
   /** 同一业务日的分档请求在飞时去重(StrictMode 双挂 / 连点刷新不叠加请求) */
   const tiersReqRef = useRef<string | null>(null);
   const tiersCtlRef = useRef<AbortController | null>(null);
-  const [mode, setMode] = useState<ViewMode>("live");
   const [review, setReview] = useState("");
   /** 这份复盘是按哪个业务日的数据写的：刷新后业务日可能变，保存和显示都按写的那天（审计第三轮 C4） */
   const [reviewDay, setReviewDay] = useState<string | null>(null);
@@ -116,7 +112,7 @@ export function DailyReview() {
   const [pageErr, setPageErr] = useState<string | null>(null);
   const [ovDone, setOvDone] = useState(false);
 
-  const loadPage = async (refresh = false, view: ViewMode = mode) => {
+  const loadPage = async (refresh = false) => {
     if (fetchingRef.current || reviewLoading) return;
     fetchingRef.current = true;
     const my = ++pageSeq.current;
@@ -128,10 +124,9 @@ export function DailyReview() {
     setOvDone(false); setPageErr(null);
     setGlobalDone(false); setGlobalErr(null);
     try {
-      // 默认要「今天·盘中」:盘中打开就是此刻的市场;盘前 / 收盘后 / 休市日后端不理会 live,照常给完整的一天
+      // 不带 mode:交易日收盘前固定看上一个交易日(完整的一天),收盘后才看今天;不让没收盘的半天数据进复盘
       const pageTask = backend.page("review", {
         ...(refresh ? { refresh: true } : {}),
-        ...(view === "live" ? { mode: "live" as const } : {}),
         signal: ctl.signal,
       })
         .then((p) => { if (isCurrent()) setPageMeta(p); })
@@ -170,13 +165,6 @@ export function DailyReview() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const switchMode = (m: ViewMode) => {
-    if (m === mode || fetchingRef.current || reviewLoading) return;
-    setMode(m);
-    setReview("");
-    void loadPage(false, m);
-  };
 
   /** 这一屏在看哪一天 —— **只认 Core 给的业务日**（拿不到就是 null，不拿本地日期顶上） */
   const bizDay = pageMeta ? (pageMeta.context.review_date ?? pageMeta.context.last_trading_day ?? null) : null;
@@ -372,10 +360,6 @@ export function DailyReview() {
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
-        {ctx?.live_available && (
-          <SegmentedToggle<ViewMode> label="看哪一天" value={ctx.live ? "live" : "close"} disabled={!dataReady || reviewLoading}
-            onChange={switchMode} options={[{ key: "live", label: "今天 · 盘中" }, { key: "close", label: "上一个交易日 · 完整" }]} />
-        )}
         <button onClick={() => loadPage(true)} disabled={reviewLoading || !dataReady}
           className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" title="不用缓存,重新取这一屏">
           <RefreshCw className={cn("h-3.5 w-3.5", !dataReady && "animate-spin")} /> 刷新

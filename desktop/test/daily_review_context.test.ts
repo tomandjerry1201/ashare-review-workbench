@@ -34,7 +34,7 @@ test("全球指数失败进入可见状态与 AI 摘要，不静默消失", asyn
   const noop = () => {};
   const load = vm.runInNewContext(compile("loadPage"), {
     Error, String, Promise, AbortController,
-    fetchingRef, pageSeq, pageCtlRef, mountedRef, reviewLoading: false, mode: "live",
+    fetchingRef, pageSeq, pageCtlRef, mountedRef, reviewLoading: false,
     api: { globalIndices: async () => { throw new Error("全球指数未接入"); } },
     backend: { page: (_q: string, opts: unknown) => { requests++; pageOpts.push(opts); return pagePromise; } },
     setGlobalIdx: noop,
@@ -50,10 +50,10 @@ test("全球指数失败进入可见状态与 AI 摘要，不静默消失", asyn
   await first;
   assert.equal(fetchingRef.current, false, "各请求结束后可以重新刷新");
   const opts0 = pageOpts[0] as Record<string, unknown>;
-  assert.equal(JSON.stringify({ ...opts0, signal: undefined }), JSON.stringify({ mode: "live" }), "默认看今天:盘中打开就是此刻的市场");
-  await load(true, "close");
+  assert.equal(JSON.stringify({ ...opts0, signal: undefined }), "{}", "不带 mode:交易日收盘前看上一个交易日、收盘后才看今天");
+  await load(true);
   const opts1 = pageOpts[1] as Record<string, unknown>;
-  assert.equal(JSON.stringify({ ...opts1, signal: undefined }), JSON.stringify({ refresh: true }), "切到上一个交易日 = 不带 mode;刷新带 refresh");
+  assert.equal(JSON.stringify({ ...opts1, signal: undefined }), JSON.stringify({ refresh: true }), "刷新带 refresh");
   assert.equal(globalDone, true);
   assert.match(globalErr!, /全球指数未接入/);
   const summaryCtx = {
