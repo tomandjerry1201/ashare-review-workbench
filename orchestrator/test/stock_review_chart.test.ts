@@ -52,7 +52,10 @@ before(async () => {
   ];
   for (const day of ["2026-08-04", "2026-08-05", "2026-08-06"]) {
     const close = day === "2026-08-04" ? 9.5 : day === "2026-08-05" ? 10.0 : 10.5;
-    stmts.push(dailyStmt("000001", day, { preClose: 9.9, pct: 1.48, close }));
+    // 08-06 的 daily 竞价值来自回补校正，优先于分钟 09:30/15:00 柱反推
+    stmts.push(dailyStmt("000001", day, day === "2026-08-06"
+      ? { preClose: 9.9, pct: 1.48, close, openAuc: 48000, closeAuc: 39000 }
+      : { preClose: 9.9, pct: 1.48, close }));
     stmts.push(dailyStmt("000003", day, { name: "三分时", preClose: 20, pct: 2.0, close: 21 }));
   }
   stmts.push(dailyStmt("000001", "2025-01-02", { preClose: 9.9, pct: 1.0, close: 10.0 }));
@@ -127,8 +130,13 @@ test("day 模式:截至 date 最近 120 个交易日不复权日线,含 amount",
   assert.equal(r.bars[3]!.amount, 10000);
   assert.equal(r.pre_close, 9.9);
   assert.equal(r.pct_chg, 1.48);
-  assert.equal(r.auction, null, "daily 竞价字段为 null 时 auction 为 null");
+  assert.deepEqual(r.auction, { open_amount: 48000, close_amount: 39000, source: "daily" }, "daily 竞价字段有值时返回 daily 校正值");
   assert.ok(r.notes.some((n) => /不复权/.test(n)));
+});
+
+test("day 模式:daily 竞价字段为 null 时 auction 为 null", async () => {
+  const r = await stockReviewChart(fake.ctx, { date: "2026-08-07", code: "000001", mode: "day" }, sig(), NOW);
+  assert.equal(r.auction, null);
 });
 
 test("intraday 模式:本地 1 分钟线(t=HH:MM,VWAP,09:30/15:00 竞价),pre_close 取 daily", async () => {
@@ -146,7 +154,7 @@ test("intraday 模式:本地 1 分钟线(t=HH:MM,VWAP,09:30/15:00 竞价),pre_cl
   assert.equal(r.bars[0]!.avg, 10, "09:30 柱 amount 50000 / volume 5000");
   assert.equal(r.pre_close, 9.9);
   assert.equal(r.pct_chg, 1.48);
-  assert.deepEqual(r.auction, { open_amount: 50000, close_amount: 40000, source: "minute_bars" });
+  assert.deepEqual(r.auction, { open_amount: 48000, close_amount: 39000, source: "daily" });
   assert.ok(!r.notes.some((n) => /可能不完整/.test(n)));
 });
 
@@ -158,7 +166,7 @@ test("m1 / m5 模式:本地 Parquet 的 t=YYYY-MM-DD HH:MM,带成交额;m5 无 0
   assert.equal(m1.bars[0]!.t, "2026-08-06 09:30");
   assert.equal(m1.bars[m1.bars.length - 1]!.t, "2026-08-06 15:00");
   assert.ok(m1.bars.every((b) => typeof b.amount === "number"));
-  assert.equal(m1.auction?.source, "minute_bars");
+  assert.equal(m1.auction?.source, "daily", "daily 已有竞价字段时优先 daily，而不是分钟柱反推");
 
   const m5 = await stockReviewChart(fake.ctx, { date: "2026-08-06", code: "000002", mode: "m5" }, sig(), NOW);
   assert.equal(m5.resolution, "m5");

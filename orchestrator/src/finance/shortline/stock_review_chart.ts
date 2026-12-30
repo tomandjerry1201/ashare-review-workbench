@@ -159,12 +159,14 @@ function auctionFromDaily(row: DailyBrief | null): ChartAuction | null {
 }
 
 function auctionForMinuteBars(bars: ChartBar[], dailyRow: DailyBrief | null): ChartAuction | null {
+  // daily 竞价字段由 tdx-auction/CryUshio 回补校正（2026-12-28 前），优先于分钟柱反推：
+  // 分钟 09:30 柱在部分区间混入连续竞价，不代表开盘竞价，只有 daily 缺失时才回退 minute_bars。
+  const fromDaily = auctionFromDaily(dailyRow);
+  if (fromDaily) return fromDaily;
   const { open, close } = auctionFromBars(bars);
   if (open && close) {
     return { open_amount: open.amount, close_amount: close.amount, source: "minute_bars" };
   }
-  const fromDaily = auctionFromDaily(dailyRow);
-  if (fromDaily) return fromDaily;
   return null;
 }
 
