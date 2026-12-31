@@ -113,6 +113,7 @@ cd .. && python -m pytest calc/tests backtest/tests .agents/skills/data-access/s
 Python 用安装时建的虚拟环境；mypy 的安装与约定见 [`docs/upstream/development-validation.md`](docs/upstream/development-validation.md)。
 
 - 新写的界面测试用 `desktop/test/helpers/render.ts` 把组件渲染出来，断言用户看得到的内容；不要再新增比对源码文字的断言（「绝不能出现」类规则除外）。写法见同一份文档。
+- 本项目没有引入通用 UI 组件库或日期/表单库。做界面前先看 `desktop/src/verticals/finance/components/ui/` 有没有能复用的组件和工具（如 `CalendarPicker` 的月份网格/日期工具、`PageTabs`、`SegmentedToggle`、`GlassCard`、`Feedback`、`Pagination`、`SortTh` 等），沿用现有 Tailwind token、`lucide-react` 图标与可访问性语义；确实需要新组件时，先联网参考成熟组件库（如 Radix UI / Headless UI / React Aria 等）的标准写法和交互细节，再按项目风格实现，不要重复造轮子，也不要为了一个小功能引入新依赖。
 - `orchestrator/src/` 里除 `src/finance/` 外是垂类无关的 Core:不许出现行业词(注释也算),纯净度测试会拦。
 - 大脑只能通过受控工具做事:不要给研究线程加 Shell、网络或任意文件访问,也不要为某一种大脑单独开后门。
 - 研究宪法和 SOP 改了,要连带检查 `calc/`、validator 与测试是否还对得上。

@@ -160,6 +160,81 @@ def cls_telegraph_map(result: list, ctx: dict) -> dict:
     return out(evs, extra={"count": len(result)})
 
 
+
+def _cls_calendar_rows(result):
+    """交易日历源返回 list;单测会传 DataFrame 空表,也要能处理。"""
+    if isinstance(result, list):
+        return [r for r in result if isinstance(r, dict)], None
+    try:
+        cols = [str(c) for c in result.columns]
+    except Exception:
+        return [], None
+    rows = []
+    for rec in result.itertuples(index=False, name=None):
+        row = {}
+        for c, v in zip(cols, rec):
+            if hasattr(v, "item") and not isinstance(v, (str, bytes)):
+                try:
+                    v = v.item()
+                except Exception:
+                    pass
+            if isinstance(v, float) and v != v:
+                v = None
+            row[c] = v
+        rows.append(row)
+    try:
+        attrs = dict(getattr(result, "attrs", {}) or {})
+    except Exception:
+        attrs = {}
+    return rows, attrs
+
+
+def _cls_note_kv(v: Any) -> str:
+    return "" if v is None else str(v).strip().replace(";", ",").replace("；", ",").replace("\n", " ").replace("\r", " ")
+
+
+def cls_calendar_map(result, ctx: dict) -> dict:
+    """财联社财经日历:每条经济数据 / 事件一条证据(value=标题, period=北京时间日期, note 为 KV)。
+
+    经济数据 field=calendar_econ(type=1),事件 field=calendar_event(type=2);全量保留(实测 19 天约 38 条)。
+    note 键:time(YYYY-MM-DD HH:MM,北京时间);country;star(1-5);previous(前值);forecast(预期);actual(实际);unit;period(指标周期)。
+    源返回空列表 → 计数证据 + partial(明确说明),不编造事件。
+    """
+    rows, attrs = _cls_calendar_rows(result)
+    c = ctx
+    if attrs is not None:
+        ref = extracted(ctx, {"endpoint": ctx.get("script"), "rows": rows, "attrs": attrs})
+        if ref:
+            c = dict(ctx, raw_ref=ref)
+    if not rows:
+        return out([ev(c, "cls_calendar_event_count", 0, "条", today_str(), currency="n/a", note="财联社财经日历为空")],
+                   status="partial", degraded="财联社财经日历为空")
+    ordered = sorted(rows, key=lambda r: (str(r.get("time") or ""), str(r.get("id") or "")))
+    days = [str(r.get("date") or "") for r in ordered if r.get("date")]
+    span = f"{days[0]}..{days[-1]}" if days else today_str()
+    econ = sum(1 for r in ordered if r.get("type") == 1)
+    evs = [ev(c, "cls_calendar_event_count", len(ordered), "条", span, currency="n/a",
+              note=f"经济数据 {econ} 条 / 事件 {len(ordered) - econ} 条;全量输出")]
+    seen: dict[str, int] = {}
+    for r in ordered:
+        d = str(r.get("date") or "")
+        title = str(r.get("title") or "").strip()
+        if not d or not title:
+            continue
+        field = "calendar_econ" if r.get("type") == 1 else "calendar_event"
+        raw_key = f"cls:{r.get('id')}" if r.get("id") not in (None, "") else f"cls:{r.get('time')}|{title[:80]}"
+        n = seen.get(raw_key, 0)
+        seen[raw_key] = n + 1
+        key = raw_key if n == 0 else f"{raw_key}#{n}"
+        kv = [
+            ("time", r.get("time")), ("country", r.get("country")), ("star", r.get("star")),
+            ("previous", r.get("previous")), ("forecast", r.get("forecast")), ("actual", r.get("actual")),
+            ("unit", r.get("unit")), ("period", r.get("indicator_period")),
+        ]
+        note = ";".join(f"{k}={_cls_note_kv(v)}" for k, v in kv if _cls_note_kv(v) != "")
+        evs.append(ev(c, field, title[:300], "text", d, currency="n/a", as_of=d, record_key=key, note=note or None))
+    return out(evs, extra={"rows": len(ordered), "econ": econ, "event": len(ordered) - econ, "span": span})
+
 def cninfo_announcements_map(result: list, ctx: dict) -> dict:
     if not result:
         return empty("巨潮无公告(orgId 可能解析失败)")

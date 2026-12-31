@@ -2,10 +2,12 @@
  * 事件日历的界面数据(后端见 orchestrator/src/finance/events.ts)。
  * 只列来源给的日期和事实;取不到的在 gaps 里,不当成"没有事件"。
  */
-export type EventKind = "disclosure" | "lockup" | "dividend" | "earnings" | "macro" | "criterion" | "review" | "action";
+export type EventKind = "disclosure" | "lockup" | "dividend" | "earnings" | "macro" | "event" | "criterion" | "review" | "action";
 
 export interface CalendarEvent {
   date: string;
+  /** HH:MM 北京时间;整日事件为 null / 不填 */
+  time?: string | null;
   kind: EventKind;
   symbol: string | null;
   name: string;
@@ -47,11 +49,12 @@ export const KIND_META: Record<EventKind, { label: string; group: EventGroup; to
   review: { label: "我的论点", group: "ledger", tone: "border-primary/50 text-primary" },
   action: { label: "我的待办", group: "ledger", tone: "border-primary/50 text-primary" },
   macro: { label: "宏观", group: "macro", tone: "border-border text-muted-foreground" },
+  event: { label: "事件", group: "macro", tone: "border-slate-500/40 text-slate-600 dark:text-slate-300" },
 };
 
-export const GROUP_LABEL: Record<EventGroup, string> = { company: "公司事件", ledger: "我的台账", macro: "宏观" };
+export const GROUP_LABEL: Record<EventGroup, string> = { company: "公司事件", ledger: "我的台账", macro: "宏观与事件" };
 
-/** 按日期分组,保持后端排好的顺序 */
+/** 按日期分组,保持传入顺序(时间轴先按 compareEventsDesc 排好再分组) */
 export function groupByDate(events: CalendarEvent[]): { date: string; items: CalendarEvent[] }[] {
   const out: { date: string; items: CalendarEvent[] }[] = [];
   for (const e of events) {
@@ -60,6 +63,59 @@ export function groupByDate(events: CalendarEvent[]): { date: string; items: Cal
     else out.push({ date: e.date, items: [e] });
   }
   return out;
+}
+
+const HTIME = /^\d{2}:\d{2}$/;
+
+/** 事件时间:HH:MM 北京时间;没有具体时刻(整日 / 来源只给日期)显示「全天」 */
+export function eventTimeLabel(e: Pick<CalendarEvent, "time">): string {
+  return typeof e.time === "string" && HTIME.test(e.time) ? e.time : "全天";
+}
+
+const eventTimeKey = (e: Pick<CalendarEvent, "time">): string => (typeof e.time === "string" && HTIME.test(e.time) ? e.time : "00:00");
+
+const KIND_ORDER: EventKind[] = ["criterion", "review", "action", "disclosure", "earnings", "dividend", "lockup", "macro", "event"];
+const kindRank = (k: EventKind): number => {
+  const i = KIND_ORDER.indexOf(k);
+  return i < 0 ? KIND_ORDER.length : i;
+};
+
+/**
+ * 时间轴倒序:日期从新到旧;同日按时间从晚到早(没有具体时间的当 00:00,排在当天最后);
+ * 同时间按 kind / symbol 保持稳定顺序。
+ */
+export function compareEventsDesc(a: CalendarEvent, b: CalendarEvent): number {
+  return b.date.localeCompare(a.date)
+    || eventTimeKey(b).localeCompare(eventTimeKey(a))
+    || kindRank(a.kind) - kindRank(b.kind)
+    || String(a.symbol ?? "").localeCompare(String(b.symbol ?? ""));
+}
+
+/** 某一天的事件,按时间倒序(同一天里晚间在上、早间在下、全天最后) */
+export function eventsOnDate(events: readonly CalendarEvent[], date: string): CalendarEvent[] {
+  return events.filter((e) => e.date === date).sort(compareEventsDesc);
+}
+
+/** 全部事件按日期从新到旧、同日时间倒序 */
+export function eventsByDateDesc(events: readonly CalendarEvent[]): CalendarEvent[] {
+  return [...events].sort(compareEventsDesc);
+}
+
+/** 每天的事件条数(给月历标圆点 / 条数) */
+export function countsByDate(events: readonly CalendarEvent[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const e of events) out[e.date] = (out[e.date] ?? 0) + 1;
+  return out;
+}
+
+const BJ_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
+
+/** 某个时刻对应的北京时间日期(YYYY-MM-DD);不拿浏览器本地时区猜 */
+export function beijingDay(at: string | Date = new Date()): string {
+  const d = typeof at === "string" ? new Date(at) : at;
+  if (!Number.isFinite(d.getTime())) return "";
+  const p = Object.fromEntries(BJ_DAY.formatToParts(d).map((x) => [x.type, x.value]));
+  return p.year && p.month && p.day ? `${p.year}-${p.month}-${p.day}` : "";
 }
 
 const WEEK = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];

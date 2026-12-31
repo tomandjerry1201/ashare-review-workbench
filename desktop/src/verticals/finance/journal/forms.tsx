@@ -7,7 +7,7 @@ import { Loader2, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { hideIf, maskPrivateText } from "@/lib/privacy";
 import {
-  fillsPayload, parseNum, sharesText,
+  accountLabel, accountOptions, fillsPayload, parseNum, sharesText,
   type FeeKey, type FillDraft, type JournalRow, type JournalSettings, type RuleKey,
 } from "@/lib/journal";
 import { BTN, BTN_GHOST, INPUT, PlannedToggle } from "./bits";
@@ -114,12 +114,16 @@ function FillRows({ fills, hide, onChange }: { fills: FillDraft[]; hide: boolean
  * 记一笔。两种:有成交明细(写进交易流水,盈亏按流水扣费算)/ 只记盈亏%(补记,不进持仓)。
  * 打法默认不填:VA 默认「打板」,不改就会把低吸记成打板。
  */
-export function RecordForm({ today, playbooks, openShares, hide, act }: {
+export function RecordForm({ today, playbooks, accounts, openShares, hide, act }: {
   today: string; playbooks: readonly string[]; hide: boolean; act: Act;
-  /** 这只票还没卖完的股数(没有 = undefined):新成交会并进那一笔 */
-  openShares: (symbol: string) => number | undefined;
+  /** 可选账号;不传或空时只有「默认账户」 */
+  accounts?: readonly string[];
+  /** 这只票在这个账号下还没卖完的股数(没有 = undefined):新成交会并进那一笔 */
+  openShares: (symbol: string, account?: string) => number | undefined;
 }) {
+  const accountList = accountOptions(accounts);
   const [mode, setMode] = useState<"fills" | "manual">("fills");
+  const [account, setAccount] = useState(() => accountList[0] ?? "默认账户");
   const [symbol, setSymbol] = useState("");
   const [name, setName] = useState("");
   const [playbook, setPlaybook] = useState("");
@@ -132,7 +136,9 @@ export function RecordForm({ today, playbooks, openShares, hide, act }: {
   const [fills, setFills] = useState<FillDraft[]>([emptyFill("buy", today)]);
   const { busy, msg, setMsg, run } = useSubmit();
   const code = symbol.trim();
-  const open = A_SHARE.test(code) ? openShares(code) : undefined;
+  // 外部账号列表变了(或没传):当前选中的不在列表里就退回第一个
+  const currentAccount = accountList.includes(account) ? account : accountList[0]!;
+  const open = A_SHARE.test(code) ? openShares(code, currentAccount) : undefined;
 
   const reset = () => {
     setSymbol(""); setName(""); setPlaybook(""); setPlanned(null); setNote(""); setPnl(""); setStop(""); setTarget("");
@@ -153,7 +159,7 @@ export function RecordForm({ today, playbooks, openShares, hide, act }: {
         if (open !== undefined && Object.keys({ ...tags, ...plan }).length) {
           throw new Error("这只股票还有一笔没卖完,新成交会并进那一笔。只填成交再记;打法、备注、止损在下面交易记录里用「编辑标注」改");
         }
-        body = { action: "record", symbol: code, ...(name.trim() ? { name: name.trim() } : {}), fills: f.fills, ...tags, ...plan };
+        body = { action: "record", symbol: code, account: accountLabel(currentAccount), ...(name.trim() ? { name: name.trim() } : {}), fills: f.fills, ...tags, ...plan };
       } else {
         if (!DAY.test(date)) throw new Error("日期没填");
         const p = parseNum(pnl);
@@ -164,7 +170,7 @@ export function RecordForm({ today, playbooks, openShares, hide, act }: {
       setMsg({ ok: false, text: errText(e) });
       return;
     }
-    if (await run(() => act(body), mode === "fills" ? "已记录,成交也进了「我的股票」的交易流水" : "已补记")) reset();
+    if (await run(() => act(body), mode === "fills" ? "已记录,成交也进了「持仓」的交易流水" : "已补记")) reset();
   };
 
   return (
@@ -181,6 +187,9 @@ export function RecordForm({ today, playbooks, openShares, hide, act }: {
         {mode === "manual" && <input type="date" aria-label="日期" value={date} onChange={(e) => setDate(e.target.value)} className={INPUT} />}
         <input aria-label="代码" value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="代码 如 002879" inputMode="numeric" className={cn(INPUT, "w-32")} />
         <input aria-label="简称" value={name} onChange={(e) => setName(e.target.value)} placeholder="简称(可选)" className={cn(INPUT, "w-32")} />
+        {mode === "fills" && <select aria-label="账号" value={currentAccount} onChange={(e) => setAccount(e.target.value)} className={INPUT}>
+          {accountList.map((a) => <option key={a} value={a}>{a}</option>)}
+        </select>}
         <PlaybookSelect value={playbook} onChange={setPlaybook} playbooks={playbooks} />
         {mode === "manual" && <input aria-label="盈亏%" value={pnl} onChange={(e) => setPnl(e.target.value)} placeholder="盈亏% 如 3.2 / -5" className={cn(INPUT, "w-32")} />}
         <PlannedToggle value={planned} onChange={setPlanned} />
@@ -308,16 +317,18 @@ export function ManualEditor({ row, playbooks, act, onDone }: { row: JournalRow;
 /** 给还没卖完的那一笔补一次卖出 / 加仓。不带标注字段:标注原样保留 */
 export function AppendFill({ row, today, hide, act, onDone }: { row: JournalRow; today: string; hide: boolean; act: Act; onDone: () => void }) {
   const open = row.episode?.open_shares ?? 0;
+  const account = accountLabel(row.account);
   const [fill, setFill] = useState<FillDraft>(emptyFill("sell", today));
   const { busy, msg, setMsg, run } = useSubmit();
   const submit = async () => {
     const f = fillsPayload([fill]);
     if ("error" in f) { setMsg({ ok: false, text: f.error.replace("第 1 笔成交:", "") }); return; }
-    if (await run(() => act({ action: "record", symbol: row.symbol, ...(row.name ? { name: row.name } : {}), fills: f.fills }), "已补上")) onDone();
+    if (await run(() => act({ action: "record", symbol: row.symbol, account, ...(row.name ? { name: row.name } : {}), fills: f.fills }), "已补上")) onDone();
   };
   return (
     <div className="flex flex-wrap items-center gap-2 text-[12px]">
       <span className="font-semibold">补一笔成交</span>
+      <span className="text-muted-foreground">账号：{account}</span>
       <span className="text-muted-foreground">现在还有 {hideIf(hide, sharesText(open))} 股</span>
       <div role="group" aria-label="买还是卖" className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-card p-0.5">
         {(["sell", "buy"] as const).map((v) => (

@@ -2,10 +2,12 @@
  * 个股复盘 · 图表卡片：分时 / 日K / 1分钟K / 5分钟K。
  * 拆成纯展示 StockChartCard（便于 SSR 测试）+ 容器 StockChart（取数、取消旧请求、旧结果不覆盖新图）。
  * 🔴 红涨绿跌；只画行情，不画买卖点；数据取不到 / bars 为空给明确空态，不画空图。
+ * 交互参考同花顺 / 通达信 / 东方财富：滚轮缩放、拖拽平移、底部滑条、双击复位；
+ * 指标设置可开关均线 / 布林线 / 成交量并切换副图 MACD / KDJ / RSI，参数可改。
  */
-import { useEffect, useMemo, useState } from "react";
-import { CandlestickChart, Loader2 } from "lucide-react";
-import { EChart, type ChartDataTable } from "@/components/ui/EChart";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CandlestickChart, Loader2, RotateCcw, SlidersHorizontal, X, ZoomIn, ZoomOut } from "lucide-react";
+import { EChart, type ChartDataTable, type EChartInstance } from "@/components/ui/EChart";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { RetryButton } from "@/components/ui/Feedback";
@@ -13,9 +15,28 @@ import { usePalette } from "@/components/ui/chartPalette";
 import type { ChartPalette } from "@/lib/backtestView";
 import { backend } from "@/lib/backend";
 import { cleanReason } from "@/shortline/api";
+import { cn } from "@/lib/utils";
 import { finite } from "@/shortline/format";
 import { DASH, fmtAmount, fmtPct, fmtPrice, fmtVolumeHands, pctColor } from "./format";
+import {
+  BOLL_COLORS,
+  barLabel,
+  computeIndicators,
+  defaultChartSettings,
+  formatIndicatorValue,
+  intradayTickIndices,
+  stockChartOption,
+  subSeriesLabel,
+  type ChartIndicatorSettings,
+  type ChartZoomRange,
+  type ComputedIndicators,
+  type SubIndicator,
+} from "./chartOption";
+import { sma } from "./indicators";
 import type { ChartBar, ChartMode, StockChartResult } from "./types";
+
+export { barLabel, computeIndicators, defaultChartSettings, intradayTickIndices, stockChartOption };
+export { sma };
 
 export const CHART_MODES: { key: ChartMode; label: string }[] = [
   { key: "intraday", label: "分时" },
@@ -24,229 +45,17 @@ export const CHART_MODES: { key: ChartMode; label: string }[] = [
   { key: "m5", label: "5分钟K" },
 ];
 
+export const SUB_INDICATOR_OPTIONS: { key: SubIndicator; label: string }[] = [
+  { key: "none", label: "无" },
+  { key: "macd", label: "MACD" },
+  { key: "kdj", label: "KDJ" },
+  { key: "rsi", label: "RSI" },
+];
+
 export const chartModeLabel = (mode: ChartMode): string => CHART_MODES.find((m) => m.key === mode)?.label ?? mode;
-
-/** 简单移动平均（收盘价）；不足周期或窗口内有缺失给 null */
-export function sma(values: (number | null)[], period: number): (number | null)[] {
-  const out: (number | null)[] = new Array(values.length).fill(null);
-  if (period <= 0) return out;
-  for (let i = period - 1; i < values.length; i++) {
-    let sum = 0;
-    let ok = true;
-    for (let j = i - period + 1; j <= i; j++) {
-      const v = values[j];
-      if (v === null || v === undefined || !Number.isFinite(v)) { ok = false; break; }
-      sum += v;
-    }
-    if (ok) out[i] = sum / period;
-  }
-  return out;
-}
-
-const escape = (x: string) => x.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-/** 分钟时刻：后端给 "YYYY-MM-DD HH:MM"，x 轴/数据表显示 HH:MM；日K 原样 YYYY-MM-DD */
-export function barLabel(t: string, mode: ChartMode): string {
-  if (mode === "day") return t;
-  const i = t.indexOf(" ");
-  return i >= 0 ? t.slice(i + 1) : t;
-}
 
 function barNum(b: ChartBar, k: "o" | "h" | "l" | "c" | "v" | "avg" | "amount"): number | null {
   return finite(b[k]);
-}
-
-function tooltipRow(k: string, val: string, color?: string): string {
-  return `<div style="display:flex;justify-content:space-between;gap:16px"><span style="opacity:.7">${escape(k)}</span><span style="font-variant-numeric:tabular-nums${color ? `;color:${color}` : ""}">${val}</span></div>`;
-}
-
-function intradayOption(data: StockChartResult, p: ChartPalette): Record<string, unknown> {
-  const bars = data.bars ?? [];
-  const times = bars.map((b) => b.t);
-  const pre = finite(data.pre_close);
-  const close = bars.map((b) => barNum(b, "c"));
-  const avg = bars.map((b) => barNum(b, "avg"));
-  const pct = close.map((c) => (c === null || pre === null || pre <= 0 ? null : (c / pre - 1) * 100));
-  const prices = [...close, ...avg, ...(pre !== null ? [pre] : [])].filter((n): n is number => n !== null);
-  let min = prices.length ? Math.min(...prices) : 0;
-  let max = prices.length ? Math.max(...prices) : 1;
-  if (max <= min) { min -= 0.1; max += 0.1; }
-  else { const pad = (max - min) * 0.05; min -= pad; max += pad; }
-
-  const vol = bars.map((b, i) => {
-    const v = barNum(b, "v");
-    const c = close[i] ?? null;
-    const prev = i > 0 ? close[i - 1] ?? pre : pre;
-    const up = c !== null && prev !== null ? c >= prev : true;
-    return v === null ? "-" : { value: v, itemStyle: { color: up ? p.rise : p.fall, opacity: 0.7 } };
-  });
-
-  const tooltipFormatter = (params: unknown) => {
-    const first = Array.isArray(params) ? params[0] : params;
-    const i = first && typeof first === "object" && typeof (first as { dataIndex?: unknown }).dataIndex === "number"
-      ? (first as { dataIndex: number }).dataIndex : -1;
-    if (i < 0 || i >= bars.length) return "";
-    const b = bars[i]!;
-    const c = close[i] ?? null;
-    const pc = pct[i] ?? null;
-    const tone = pc === null ? p.tooltipText : pc > 0 ? p.rise : pc < 0 ? p.fall : p.tooltipText;
-    return [
-      `<div style="font-weight:600;margin-bottom:4px">${escape(b.t)}</div>`,
-      tooltipRow("价格", fmtPrice(c), tone),
-      tooltipRow("涨幅", pc === null ? DASH : `${pc > 0 ? "+" : ""}${pc.toFixed(2)}%`, tone),
-      tooltipRow("均价", fmtPrice(avg[i] ?? null)),
-      tooltipRow("成交量", fmtVolumeHands(b.v)),
-      tooltipRow("成交额", fmtAmount(b.amount)),
-    ].join("");
-  };
-
-  return {
-    animation: false,
-    legend: { top: 0, left: 0, itemWidth: 14, itemHeight: 2, textStyle: { color: p.text, fontSize: 11 }, data: ["价格", "均价"] },
-    axisPointer: { link: [{ xAxisIndex: "all" }], label: { backgroundColor: p.tooltipBg, color: p.tooltipText } },
-    tooltip: {
-      trigger: "axis", axisPointer: { type: "cross" }, formatter: tooltipFormatter,
-      backgroundColor: p.tooltipBg, borderColor: p.axis, textStyle: { color: p.tooltipText, fontSize: 12 },
-    },
-    grid: [
-      { left: 64, right: 60, top: 28, height: "56%" },
-      { left: 64, right: 60, top: "72%", height: "16%" },
-    ],
-    xAxis: [
-      { type: "category", data: times, boundaryGap: false, axisLine: { lineStyle: { color: p.axis } }, axisTick: { show: false },
-        axisLabel: { show: false }, splitLine: { show: false } },
-      { type: "category", gridIndex: 1, data: times, boundaryGap: false, axisLine: { lineStyle: { color: p.axis } },
-        axisTick: { show: false }, axisLabel: { color: p.text, fontSize: 11 }, splitLine: { show: false } },
-    ],
-    yAxis: [
-      { type: "value", gridIndex: 0, scale: true, min, max, axisLabel: { color: p.text, fontSize: 11, formatter: (x: number) => fmtPrice(x) },
-        axisLine: { show: false }, splitLine: { lineStyle: { color: p.grid } } },
-      { type: "value", gridIndex: 0, position: "right", min: pre !== null && pre > 0 ? ((min / pre) - 1) * 100 : undefined,
-        max: pre !== null && pre > 0 ? ((max / pre) - 1) * 100 : undefined, show: pre !== null,
-        axisLabel: {
-          color: p.text, fontSize: 11,
-          formatter: (x: number) => `${x > 0 ? "+" : ""}${x.toFixed(2)}%`,
-        },
-        axisLine: { show: false }, splitLine: { show: false } },
-      { type: "value", gridIndex: 1, splitNumber: 2, axisLabel: { color: p.text, fontSize: 11, formatter: (x: number) => fmtVolumeHands(x) },
-        axisLine: { show: false }, splitLine: { lineStyle: { color: p.grid } } },
-    ],
-    series: [
-      {
-        name: "价格", type: "line", data: close.map((n) => n ?? "-"), showSymbol: false, smooth: false,
-        lineStyle: { width: 1.5, color: p.primary }, itemStyle: { color: p.primary },
-        ...(pre !== null ? {
-          markLine: {
-            silent: true, symbol: "none", lineStyle: { type: "dashed", color: p.benchmark },
-            label: { formatter: `昨收 ${fmtPrice(pre)}`, color: p.text, fontSize: 10 },
-            data: [{ yAxis: pre }],
-          },
-        } : {}),
-      },
-      {
-        name: "均价", type: "line", data: avg.map((n) => n ?? "-"), showSymbol: false, smooth: false,
-        lineStyle: { width: 1, color: p.benchmark }, itemStyle: { color: p.benchmark },
-      },
-      {
-        name: "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 2, barMaxWidth: 6,
-        data: vol,
-      },
-    ],
-  };
-}
-
-function klineOption(data: StockChartResult, p: ChartPalette): Record<string, unknown> {
-  const bars = data.bars ?? [];
-  const n = bars.length;
-  const labels = bars.map((b) => barLabel(b.t, data.mode));
-  const closes = bars.map((b) => barNum(b, "c"));
-  const candles = bars.map((b) => [barNum(b, "o") ?? "-", barNum(b, "c") ?? "-", barNum(b, "l") ?? "-", barNum(b, "h") ?? "-"]);
-  const hasVolume = bars.some((b) => barNum(b, "v") !== null);
-  const maPeriods = data.mode === "day" ? [5, 10, 20] : [5, 10];
-  const ma = maPeriods.map((period) => ({ period, values: sma(closes, period) }));
-  const MA_COLORS = ["#8b8f98", "#d4a017", "#a855f7"];
-  const visible = 120;
-  const startValue = Math.max(0, n - visible);
-
-  const vol = bars.map((b) => {
-    const v = barNum(b, "v");
-    const o = barNum(b, "o");
-    const c = barNum(b, "c");
-    const up = o !== null && c !== null ? c >= o : true;
-    return v === null ? "-" : { value: v, itemStyle: { color: up ? p.rise : p.fall, opacity: 0.7 } };
-  });
-
-  const series: Record<string, unknown>[] = [
-    {
-      name: "K 线", type: "candlestick", data: candles, barMaxWidth: 14,
-      itemStyle: { color: p.rise, color0: p.fall, borderColor: p.rise, borderColor0: p.fall },
-    },
-    ...ma.map((m, i) => ({
-      name: `MA${m.period}`, type: "line", data: m.values.map((x) => x ?? "-"), showSymbol: false, smooth: false,
-      lineStyle: { width: 1, color: MA_COLORS[i % MA_COLORS.length] }, itemStyle: { color: MA_COLORS[i % MA_COLORS.length] },
-    })),
-  ];
-  if (hasVolume) series.push({
-    name: "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, barMaxWidth: 14, data: vol,
-  });
-
-  const tooltipFormatter = (params: unknown) => {
-    const first = Array.isArray(params) ? params[0] : params;
-    const i = first && typeof first === "object" && typeof (first as { dataIndex?: unknown }).dataIndex === "number"
-      ? (first as { dataIndex: number }).dataIndex : -1;
-    if (i < 0 || i >= n) return "";
-    const b = bars[i]!;
-    const o = barNum(b, "o"), h = barNum(b, "h"), l = barNum(b, "l"), c = barNum(b, "c");
-    const tone = o !== null && c !== null ? (c > o ? p.rise : c < o ? p.fall : p.tooltipText) : p.tooltipText;
-    return [
-      `<div style="font-weight:600;margin-bottom:4px">${escape(b.t)}</div>`,
-      tooltipRow("开盘", fmtPrice(o)), tooltipRow("最高", fmtPrice(h)), tooltipRow("最低", fmtPrice(l)),
-      tooltipRow("收盘", fmtPrice(c), tone),
-      ...(hasVolume ? [tooltipRow("成交量", fmtVolumeHands(b.v)), tooltipRow("成交额", fmtAmount(b.amount))] : []),
-      ...(barNum(b, "avg") !== null ? [tooltipRow("均价", fmtPrice(b.avg ?? null))] : []),
-      ...ma.map((m) => tooltipRow(`MA${m.period}`, fmtPrice(m.values[i] ?? null))),
-    ].join("");
-  };
-
-  const axisLabel = { color: p.text, fontSize: 11 };
-  return {
-    animation: false,
-    legend: { top: 0, left: 0, itemWidth: 14, itemHeight: 2, textStyle: { color: p.text, fontSize: 11 }, data: ma.map((m) => `MA${m.period}`) },
-    axisPointer: { link: [{ xAxisIndex: "all" }], label: { backgroundColor: p.tooltipBg, color: p.tooltipText } },
-    tooltip: {
-      trigger: "axis", axisPointer: { type: "cross" }, formatter: tooltipFormatter,
-      backgroundColor: p.tooltipBg, borderColor: p.axis, textStyle: { color: p.tooltipText, fontSize: 12 },
-    },
-    grid: hasVolume
-      ? [{ left: 60, right: 16, top: 28, height: "56%" }, { left: 60, right: 16, top: "72%", height: "14%" }]
-      : [{ left: 60, right: 16, top: 28, bottom: 64 }],
-    xAxis: [
-      { type: "category", data: labels, boundaryGap: true, axisLine: { lineStyle: { color: p.axis } }, axisTick: { show: false },
-        axisLabel: hasVolume ? { show: false } : axisLabel, splitLine: { show: false } },
-      ...(hasVolume ? [{
-        type: "category", gridIndex: 1, data: labels, boundaryGap: true, axisLine: { lineStyle: { color: p.axis } },
-        axisTick: { show: false }, axisLabel, splitLine: { show: false },
-      }] : []),
-    ],
-    yAxis: [
-      { type: "value", scale: true, axisLabel: { ...axisLabel, formatter: (x: number) => fmtPrice(x) },
-        axisLine: { show: false }, splitLine: { lineStyle: { color: p.grid } } },
-      ...(hasVolume ? [{
-        type: "value", gridIndex: 1, splitNumber: 2, axisLabel: { ...axisLabel, formatter: (x: number) => fmtVolumeHands(x) },
-        axisLine: { show: false }, splitLine: { lineStyle: { color: p.grid } },
-      }] : []),
-    ],
-    dataZoom: [
-      { type: "inside", xAxisIndex: hasVolume ? [0, 1] : [0], startValue, endValue: n - 1, zoomOnMouseWheel: "ctrl", moveOnMouseWheel: false },
-      { type: "slider", xAxisIndex: hasVolume ? [0, 1] : [0], startValue, endValue: n - 1, height: 18, bottom: 8,
-        borderColor: p.axis, textStyle: { color: p.text } },
-    ],
-    series,
-  };
-}
-
-export function stockChartOption(data: StockChartResult, palette: ChartPalette): Record<string, unknown> {
-  return data.mode === "intraday" ? intradayOption(data, palette) : klineOption(data, palette);
 }
 
 /** 可展开的数据表：日K全量，分钟/分时只列前 60 行（并在标题里说明） */
@@ -277,6 +86,300 @@ export function chartDataTable(data: StockChartResult): ChartDataTable {
   };
 }
 
+// ---------------------------------------------------------------- 指标设置
+
+const SETTINGS_STORAGE_KEY = "astock.stockReview.chartIndicators.v1";
+
+function readNum(v: unknown, min: number, max: number, fallback: number, integer: boolean): number {
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.min(max, Math.max(min, n));
+  return integer ? Math.trunc(clamped) : clamped;
+}
+
+function readPeriods(v: unknown, fallback: number[], maxCount: number): number[] {
+  if (!Array.isArray(v)) return fallback;
+  const out: number[] = [];
+  for (const x of v) {
+    const n = typeof x === "number" ? x : typeof x === "string" ? Number(x) : NaN;
+    if (!Number.isFinite(n)) continue;
+    const t = Math.trunc(n);
+    if (t >= 1 && t <= 250) out.push(t);
+  }
+  const uniq = [...new Set(out)];
+  return uniq.length ? uniq.slice(0, maxCount) : fallback;
+}
+
+export function sanitizeChartSettings(raw: unknown, fallback: ChartIndicatorSettings): ChartIndicatorSettings {
+  if (!raw || typeof raw !== "object") return fallback;
+  const o = raw as Record<string, unknown>;
+  const m = (o.macd && typeof o.macd === "object" ? o.macd : {}) as Record<string, unknown>;
+  const k = (o.kdj && typeof o.kdj === "object" ? o.kdj : {}) as Record<string, unknown>;
+  const sub: SubIndicator = o.sub === "none" || o.sub === "macd" || o.sub === "kdj" || o.sub === "rsi"
+    ? o.sub
+    : fallback.sub;
+  return {
+    ma: typeof o.ma === "boolean" ? o.ma : fallback.ma,
+    maPeriods: readPeriods(o.maPeriods, fallback.maPeriods, 6),
+    boll: typeof o.boll === "boolean" ? o.boll : fallback.boll,
+    bollPeriod: readNum(o.bollPeriod, 2, 250, fallback.bollPeriod, true),
+    bollMult: readNum(o.bollMult, 0.5, 5, fallback.bollMult, false),
+    volume: typeof o.volume === "boolean" ? o.volume : fallback.volume,
+    sub,
+    macd: {
+      fast: readNum(m.fast, 1, 250, fallback.macd.fast, true),
+      slow: readNum(m.slow, 1, 250, fallback.macd.slow, true),
+      signal: readNum(m.signal, 1, 250, fallback.macd.signal, true),
+    },
+    kdj: {
+      n: readNum(k.n, 1, 250, fallback.kdj.n, true),
+      k: readNum(k.k, 1, 100, fallback.kdj.k, true),
+      d: readNum(k.d, 1, 100, fallback.kdj.d, true),
+    },
+    rsiPeriods: readPeriods(o.rsiPeriods, fallback.rsiPeriods, 4),
+  };
+}
+
+function loadSavedSettings(mode: ChartMode): ChartIndicatorSettings | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return null;
+    return sanitizeChartSettings(JSON.parse(raw), defaultChartSettings(mode));
+  } catch {
+    return null;
+  }
+}
+
+function saveSettings(settings: ChartIndicatorSettings): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // 隐私模式 / 存储配额问题：本次会话仍然生效，不打断图表
+  }
+}
+
+function clearSavedSettings(): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.removeItem(SETTINGS_STORAGE_KEY);
+  } catch {
+    // 忽略
+  }
+}
+
+function NumberField({ label, value, min, max, step = 1, integer = true, onChange }: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  integer?: boolean;
+  onChange: (value: number) => void;
+}) {
+  // 输入过程中允许中间态（如 "1." / 空串），避免受控 number 输入每敲一位就被夹紧或丢失小数点
+  const [text, setText] = useState(String(value));
+  useEffect(() => { setText(String(value)); }, [value]);
+  return (
+    <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+      <span>{label}</span>
+      <input
+        type="number"
+        value={text}
+        min={min}
+        max={max}
+        step={step}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setText(raw);
+          if (raw.trim() === "") return;
+          const n = Number(raw);
+          if (!Number.isFinite(n)) return;
+          const clamped = Math.min(max, Math.max(min, n));
+          const next = integer ? Math.trunc(clamped) : clamped;
+          if (next !== value) onChange(next);
+        }}
+        onBlur={() => setText(String(value))}
+        className="h-7 w-14 rounded-md border border-border bg-background px-1.5 text-right font-mono text-[11px] text-foreground focus:border-primary/60 focus:outline-none"
+      />
+    </label>
+  );
+}
+
+const CHECKBOX = "h-3.5 w-3.5 rounded border-border accent-primary";
+
+export interface IndicatorSettingsPanelProps {
+  settings: ChartIndicatorSettings;
+  onChange: (next: ChartIndicatorSettings) => void;
+  onReset?: () => void;
+  onClose?: () => void;
+}
+
+/** 指标设置面板（受控；SSR 可直接渲染测试） */
+export function IndicatorSettingsPanel({ settings, onChange, onReset, onClose }: IndicatorSettingsPanelProps) {
+  const update = (patch: Partial<ChartIndicatorSettings>) => onChange({ ...settings, ...patch });
+  return (
+    <div
+      id="stock-chart-indicator-settings"
+      role="group"
+      aria-label="图表指标设置"
+      className="absolute left-0 top-full z-40 mt-1.5 w-[min(23rem,calc(100vw-2rem))] rounded-xl border border-border bg-card p-3 text-left shadow-2xl"
+    >
+      <div className="mb-2.5 flex items-center justify-between">
+        <span className="text-xs font-semibold text-foreground">指标设置</span>
+        {onClose && (
+          <button
+            type="button"
+            aria-label="关闭指标设置"
+            onClick={onClose}
+            className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      <div className="space-y-3">
+        <section aria-label="主图叠加指标" className="space-y-2">
+          <p className="text-[11px] font-medium text-muted-foreground">主图叠加</p>
+          <label className="flex items-center gap-2 text-xs text-foreground">
+            <input type="checkbox" className={CHECKBOX} checked={settings.ma}
+              onChange={(e) => update({ ma: e.target.checked })} />
+            均线 MA
+            <span className="text-[11px] text-muted-foreground">({settings.maPeriods.join(" / ")})</span>
+          </label>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <label className="inline-flex items-center gap-2 text-xs text-foreground">
+              <input type="checkbox" className={CHECKBOX} checked={settings.boll}
+                onChange={(e) => update({ boll: e.target.checked })} />
+              布林线 BOLL
+            </label>
+            {settings.boll && (
+              <>
+                <NumberField label="周期" value={settings.bollPeriod} min={2} max={250}
+                  onChange={(v) => update({ bollPeriod: v })} />
+                <NumberField label="倍数" value={settings.bollMult} min={0.5} max={5} step={0.1} integer={false}
+                  onChange={(v) => update({ bollMult: v })} />
+              </>
+            )}
+          </div>
+        </section>
+
+        <section aria-label="副图指标设置" className="space-y-2 border-t border-border/60 pt-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="text-[11px] font-medium text-muted-foreground" htmlFor="stock-chart-sub-indicator">
+              副图指标
+            </label>
+            <select
+              id="stock-chart-sub-indicator"
+              aria-label="副图指标"
+              value={settings.sub}
+              onChange={(e) => update({ sub: e.target.value as SubIndicator })}
+              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-primary/60 focus:outline-none"
+            >
+              {SUB_INDICATOR_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+            </select>
+          </div>
+          {settings.sub === "macd" && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <NumberField label="快线" value={settings.macd.fast} min={1} max={250}
+                onChange={(v) => update({ macd: { ...settings.macd, fast: v } })} />
+              <NumberField label="慢线" value={settings.macd.slow} min={1} max={250}
+                onChange={(v) => update({ macd: { ...settings.macd, slow: v } })} />
+              <NumberField label="信号" value={settings.macd.signal} min={1} max={250}
+                onChange={(v) => update({ macd: { ...settings.macd, signal: v } })} />
+            </div>
+          )}
+          {settings.sub === "kdj" && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <NumberField label="N" value={settings.kdj.n} min={1} max={250}
+                onChange={(v) => update({ kdj: { ...settings.kdj, n: v } })} />
+              <NumberField label="K 平滑" value={settings.kdj.k} min={1} max={100}
+                onChange={(v) => update({ kdj: { ...settings.kdj, k: v } })} />
+              <NumberField label="D 平滑" value={settings.kdj.d} min={1} max={100}
+                onChange={(v) => update({ kdj: { ...settings.kdj, d: v } })} />
+            </div>
+          )}
+          {settings.sub === "rsi" && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              {settings.rsiPeriods.map((period, i) => (
+                <NumberField
+                  key={i}
+                  label={`RSI${i + 1}`}
+                  value={period}
+                  min={1}
+                  max={250}
+                  onChange={(v) => update({ rsiPeriods: settings.rsiPeriods.map((x, j) => (j === i ? v : x)) })}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+
+        <div className="flex items-center justify-between border-t border-border/60 pt-2.5">
+          <label className="inline-flex items-center gap-2 text-xs text-foreground">
+            <input type="checkbox" className={CHECKBOX} checked={settings.volume}
+              onChange={(e) => update({ volume: e.target.checked })} />
+            成交量
+          </label>
+          {onReset && (
+            <button
+              type="button"
+              onClick={onReset}
+              className="rounded-md border border-border/60 px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+            >
+              恢复默认
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function IndicatorChip({ color, label, value }: { color: string; label: string; value: string }) {
+  return (
+    <span className="inline-flex items-center gap-1 whitespace-nowrap text-muted-foreground">
+      <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: color }} aria-hidden="true" />
+      <span>{label}</span>
+      <span className="font-mono text-foreground">{value}</span>
+    </span>
+  );
+}
+
+function indicatorReadout(data: StockChartResult, indicators: ComputedIndicators, palette: ChartPalette) {
+  const last = (data.bars?.length ?? 0) - 1;
+  if (last < 0) return null;
+  return (
+    <>
+      {indicators.ma.map((m) => (
+        <IndicatorChip key={`ma-${m.period}`} color={m.color} label={`MA${m.period}`}
+          value={formatIndicatorValue(m.values[last], 2)} />
+      ))}
+      {indicators.boll && (
+        <>
+          <IndicatorChip color={BOLL_COLORS.upper} label="BOLL 上"
+            value={formatIndicatorValue(indicators.boll.upper[last], 2)} />
+          <IndicatorChip color={BOLL_COLORS.middle} label="中"
+            value={formatIndicatorValue(indicators.boll.middle[last], 2)} />
+          <IndicatorChip color={BOLL_COLORS.lower} label="下"
+            value={formatIndicatorValue(indicators.boll.lower[last], 2)} />
+        </>
+      )}
+      {indicators.sub?.hasData && indicators.sub.series.map((s) => {
+        const v = s.values[last];
+        const color = s.kind === "bar" && typeof v === "number" ? (v >= 0 ? palette.rise : palette.fall) : s.color;
+        return (
+          <IndicatorChip key={`${indicators.sub!.key}-${s.name}`} color={color}
+            label={subSeriesLabel(indicators.sub!, s)}
+            value={formatIndicatorValue(v, indicators.sub!.digits)} />
+        );
+      })}
+    </>
+  );
+}
+
 export interface StockChartCardProps {
   date: string;
   code: string;
@@ -292,17 +395,130 @@ export interface StockChartCardProps {
 /** 纯展示图表卡片：接收已加载的数据 / loading / error */
 export function StockChartCard({ date, code, name, mode, onModeChange, data, loading, error, onRetry }: StockChartCardProps) {
   const palette = usePalette();
-  const option = useMemo(() => (data && (data.bars?.length ?? 0) > 0 ? stockChartOption(data, palette) : null), [data, palette]);
+  const [state, setState] = useState<{ settings: ChartIndicatorSettings; customized: boolean }>(() => {
+    const saved = loadSavedSettings(mode);
+    return saved
+      ? { settings: saved, customized: true }
+      : { settings: defaultChartSettings(mode), customized: false };
+  });
+  const settings = state.settings;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsWrapRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<EChartInstance | null>(null);
+  const zoomRef = useRef<ChartZoomRange>({ start: 0, end: 100 });
+
+  const bars = data?.bars ?? [];
+  const dataKey = `${date}|${code}|${mode}|${data?.mode ?? ""}|${data?.resolution ?? ""}|${bars.length}`;
+  const prevDataKeyRef = useRef(dataKey);
+  if (prevDataKeyRef.current !== dataKey) {
+    prevDataKeyRef.current = dataKey;
+    zoomRef.current = { start: 0, end: 100 };
+  }
+
+  // 未手动改过设置时，切换模式跟随该模式默认指标（分时默认无 MACD，K 线默认 MA + MACD）
+  useEffect(() => {
+    setState((prev) => {
+      if (prev.customized) return prev;
+      const next = defaultChartSettings(mode);
+      return JSON.stringify(prev.settings) === JSON.stringify(next) ? prev : { ...prev, settings: next };
+    });
+  }, [mode]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setSettingsOpen(false); };
+    const onDown = (e: PointerEvent) => {
+      if (settingsWrapRef.current && !settingsWrapRef.current.contains(e.target as Node)) setSettingsOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onDown);
+    };
+  }, [settingsOpen]);
+
+  const updateSettings = (next: ChartIndicatorSettings) => {
+    setState({ settings: next, customized: true });
+    saveSettings(next);
+  };
+  const resetSettings = () => {
+    setState({ settings: defaultChartSettings(mode), customized: false });
+    clearSavedSettings();
+  };
+
+  const option = useMemo(
+    () => (data && bars.length > 0 ? stockChartOption(data, palette, settings, { ...zoomRef.current }) : null),
+    // zoomRef.current 只在重算时带入当前缩放范围；缩放拖动本身不触发 React 重渲染
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data, palette, settings],
+  );
+  const indicators = useMemo(
+    () => (data && bars.length > 0 ? computeIndicators(data, settings) : null),
+    [data, settings],
+  );
+
+  const handleReady = useCallback((chart: EChartInstance | null) => {
+    const prev = chartRef.current;
+    if (prev && prev !== chart) prev.off("dataZoom");
+    chartRef.current = chart;
+    if (!chart) return;
+    chart.on("dataZoom", () => {
+      const opt = chart.getOption() as { dataZoom?: Array<{ start?: number; end?: number }> };
+      const dz = opt.dataZoom?.[0];
+      if (typeof dz?.start === "number" && typeof dz?.end === "number") {
+        zoomRef.current = { start: dz.start, end: dz.end };
+      }
+    });
+    chart.getZr().on("dblclick", () => {
+      zoomRef.current = { start: 0, end: 100 };
+      chart.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
+    });
+  }, []);
+
+  const applyZoom = (start: number, end: number) => {
+    const s = Math.max(0, Math.min(100, start));
+    const e = Math.max(s + 0.5, Math.min(100, end));
+    zoomRef.current = { start: s, end: e };
+    chartRef.current?.dispatchAction({ type: "dataZoom", start: s, end: e });
+  };
+  const zoomBy = (factor: number) => {
+    const { start, end } = zoomRef.current;
+    const span = Math.max(0.5, end - start);
+    const nextSpan = Math.min(100, Math.max(2, span / factor));
+    const center = (start + end) / 2;
+    const nextStart = Math.max(0, Math.min(100 - nextSpan, center - nextSpan / 2));
+    applyZoom(nextStart, nextStart + nextSpan);
+  };
+  const resetZoom = () => applyZoom(0, 100);
+
   const displayName = data?.name || name || code;
   const modeLabel = chartModeLabel(data?.mode ?? mode);
-  const bars = data?.bars ?? [];
   const degradeNote = data && data.mode === "m1" && data.resolution === "m5"
     ? "1 分钟数据缺失，图内以 5 分钟数据近似。"
     : "";
 
+  const hasVolumePanel = settings.volume && bars.some((b) => finite(b.v) !== null);
+  const hasSubPanel = settings.sub !== "none" && Boolean(indicators?.sub?.hasData);
+  const panelCount = 1 + (hasVolumePanel ? 1 : 0) + (hasSubPanel ? 1 : 0);
+  const chartHeight = panelCount >= 3 ? 540 : panelCount === 2 ? 470 : 400;
+  const lastIdx = bars.length - 1;
+  const lastBar = lastIdx >= 0 ? bars[lastIdx]! : null;
+  const lastPct = finite(data?.pct_chg) ?? (lastBar && data?.pre_close && data.pre_close > 0
+    ? (lastBar.c / data.pre_close - 1) * 100
+    : null);
+  const subUnavailable = Boolean(
+    data && settings.sub !== "none" && indicators?.sub && !indicators.sub.hasData,
+  );
+  const activeIndicators = [
+    indicators && indicators.ma.length > 0 ? "均线" : "",
+    indicators?.boll ? "布林线" : "",
+    indicators?.sub ? indicators.sub.label : "",
+  ].filter(Boolean).join("、");
+
   return (
     <GlassCard className="mb-3">
-      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
         <CandlestickChart className="h-4 w-4 text-primary" />
         <h3 className="font-semibold">个股走势</h3>
         <span className="text-sm font-medium">{displayName}</span>
@@ -343,12 +559,98 @@ export function StockChartCard({ date, code, name, mode, onModeChange, data, loa
           该股票在这一天没有可画的{modeLabel}数据（停牌或数据源未覆盖）。
         </p>
       )}
+
       {!error && data && bars.length > 0 && option && (
         <>
-          <EChart option={option} height={420}
+          {lastBar && (
+            <div className="mb-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 rounded-lg border border-border/50 bg-muted/20 px-3 py-2 text-xs">
+              <span className="text-[11px] font-medium text-muted-foreground">最新</span>
+              {data.mode === "intraday" ? (
+                <>
+                  <span>价格 <b className={cn("font-mono text-sm", pctColor(lastPct))}>{fmtPrice(lastBar.c)}</b></span>
+                  <span className={cn("font-mono", pctColor(lastPct))}>{fmtPct(lastPct)}</span>
+                  <span className="text-muted-foreground">均价 <span className="font-mono text-foreground">{fmtPrice(lastBar.avg ?? null)}</span></span>
+                </>
+              ) : (
+                <>
+                  <span className="text-muted-foreground">开 <span className="font-mono text-foreground">{fmtPrice(lastBar.o)}</span></span>
+                  <span className="text-muted-foreground">高 <span className="font-mono text-foreground">{fmtPrice(lastBar.h)}</span></span>
+                  <span className="text-muted-foreground">低 <span className="font-mono text-foreground">{fmtPrice(lastBar.l)}</span></span>
+                  <span>收 <b className={cn("font-mono text-sm", pctColor(lastPct))}>{fmtPrice(lastBar.c)}</b></span>
+                  <span className={cn("font-mono", pctColor(lastPct))}>{fmtPct(lastPct)}</span>
+                </>
+              )}
+              <span className="text-muted-foreground">量 <span className="font-mono text-foreground">{fmtVolumeHands(lastBar.v)}</span></span>
+              <span className="text-muted-foreground">额 <span className="font-mono text-foreground">{fmtAmount(lastBar.amount)}</span></span>
+            </div>
+          )}
+
+          <div className="mb-2.5 flex flex-wrap items-center gap-2">
+            <div ref={settingsWrapRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={settingsOpen}
+                aria-controls="stock-chart-indicator-settings"
+                onClick={() => setSettingsOpen((v) => !v)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors",
+                  settingsOpen
+                    ? "border-primary/50 bg-primary/10 text-primary"
+                    : "border-border/60 text-muted-foreground hover:border-primary/40 hover:text-foreground",
+                )}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                指标设置
+              </button>
+              {settingsOpen && (
+                <IndicatorSettingsPanel
+                  settings={settings}
+                  onChange={updateSettings}
+                  onReset={resetSettings}
+                  onClose={() => setSettingsOpen(false)}
+                />
+              )}
+            </div>
+
+            <div role="group" aria-label="图表缩放"
+              className="inline-flex items-center rounded-lg border border-border/70 bg-background/40 p-0.5">
+              <button type="button" aria-label="放大图表" title="放大（滚轮也可以缩放）" onClick={() => zoomBy(1.4)}
+                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              <button type="button" aria-label="缩小图表" title="缩小" onClick={() => zoomBy(1 / 1.4)}
+                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="mx-0.5 h-4 w-px bg-border/70" aria-hidden="true" />
+              <button type="button" aria-label="重置缩放" title="重置缩放（也可双击图表）" onClick={resetZoom}
+                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <span className="hidden text-[11px] text-muted-foreground sm:inline">
+              滚轮缩放 · 拖拽平移 · 双击复位
+            </span>
+            <span className="ml-auto text-[11px] text-muted-foreground">
+              {bars.length} 根{data.mode === "day" ? "日线" : data.mode === "intraday" ? "分时点" : "K 线"}
+            </span>
+          </div>
+
+          {indicators && (indicators.ma.length > 0 || indicators.boll || indicators.sub?.hasData) && (
+            <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums">
+              {indicatorReadout(data, indicators, palette)}
+            </div>
+          )}
+
+          <EChart
+            option={option}
+            height={chartHeight}
+            onReady={handleReady}
             ariaLabel={`${displayName} ${modeLabel}图`}
-            description={`${displayName}（${code}）${data.date} ${modeLabel}图，共 ${bars.length} 个数据点${data.pre_close !== null ? `，昨收 ${fmtPrice(data.pre_close)}` : ""}${data.mode === "intraday" ? "，含价格、均价与成交量" : "，含 K 线、均线与成交量"}；红涨绿跌。`}
-            dataTable={chartDataTable(data)} />
+            description={`${displayName}（${code}）${data.date} ${modeLabel}图，共 ${bars.length} 个数据点${data.pre_close !== null ? `，昨收 ${fmtPrice(data.pre_close)}` : ""}${data.mode === "intraday" ? "，含价格、均价与成交量" : "，含 K 线、均线与成交量"}${activeIndicators ? `，叠加 ${activeIndicators}` : ""}；红涨绿跌，可滚轮缩放、拖拽平移。`}
+            dataTable={chartDataTable(data)}
+          />
           {data.mode === "intraday" && data.resolution === "m5" && (
             <p className="mt-1 text-[11px] text-muted-foreground">分时以 5 分钟数据近似。</p>
           )}
@@ -358,8 +660,26 @@ export function StockChartCard({ date, code, name, mode, onModeChange, data, loa
       {data && (
         <div className="mt-2 space-y-0.5 text-[11px] leading-5 text-muted-foreground">
           {degradeNote && <p>{degradeNote}</p>}
-          {data.mode !== "intraday" && (
-            <p>均线为收盘价的简单移动平均（{data.mode === "day" ? "MA5 / MA10 / MA20" : "MA5 / MA10"}）。</p>
+          {data.mode !== "intraday" && settings.ma && (
+            <p>均线为收盘价的简单移动平均（{settings.maPeriods.map((p) => `MA${p}`).join(" / ")}）。</p>
+          )}
+          {settings.boll && (
+            <p>布林线 BOLL（{settings.bollPeriod} 周期，{settings.bollMult} 倍总体标准差；中轨为简单移动平均）。</p>
+          )}
+          {settings.sub === "macd" && (
+            <p>副图 MACD（{settings.macd.fast},{settings.macd.slow},{settings.macd.signal}）：DIF = EMA(快线) − EMA(慢线)，DEA = EMA(DIF, 信号)，柱 = (DIF − DEA) × 2。</p>
+          )}
+          {settings.sub === "kdj" && (
+            <p>副图 KDJ（{settings.kdj.n},{settings.kdj.k},{settings.kdj.d}）：RSV 按 {settings.kdj.n} 根高低，K / D 初值 50，J = 3K − 2D。</p>
+          )}
+          {settings.sub === "rsi" && (
+            <p>副图 RSI（{settings.rsiPeriods.join(",")}）：简单平均涨跌幅，无下跌记为 100。</p>
+          )}
+          {subUnavailable && indicators?.sub && (
+            <p>当前 K 线数量不足，{indicators.sub.label} 暂时无法计算。</p>
+          )}
+          {bars.length > 0 && (
+            <p>图表支持滚轮缩放、拖拽平移、底部滑条与双击复位；悬停十字光标查看数值。只画行情，不构成买卖信号。</p>
           )}
           {(data.notes ?? []).map((n) => <p key={n}>{n}</p>)}
           {(data.gaps ?? []).map((g) => <p key={g} role="status" className="text-warning">⚠️ {g}</p>)}

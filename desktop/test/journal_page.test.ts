@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { textOf, withRenderer } from "./helpers/render.ts";
 import { MASK } from "../src/verticals/finance/lib/privacy.ts";
 import {
-  boardText, equityChart, fillsPayload, maskJournalText, parseNum, rowState, ruleValueText, violationText,
+  accountLabel, accountOptions, boardText, equityChart, fillsPayload, maskJournalText, parseNum, rowState, ruleValueText, violationText,
   type EnvRow, type JournalRow, type JournalView, type Violation,
 } from "../src/verticals/finance/lib/journal.ts";
 
@@ -108,14 +108,49 @@ test("交易记录:体检读数、分组表、逐笔里的情绪和板位都画�
   // 一笔都没卖的写占用(VA 同),卖过一部分的写已卖部分
   assert.match(text, /没卖完 · 300 股 · 占用 4,500/);
   assert.match(text, /没卖完 · 500 股 · 占用 15,000/);
-  assert.match(text, /示例银行 000001 半路 [^|]*\+3\.20% 补记/);
+  assert.match(text, /示例银行 000001 [^|]*半路 [^|]*\+3\.20% 补记/);
   assert.match(text, /止损 9\.5/);
   // 两笔没卖完的才有「补成交」
   assert.equal((text.match(/补成交/g) ?? []).length, 2);
-  assert.match(html, /href="\/my-stocks\?tab=hold"/);
+  assert.match(html, /href="\/portfolio"/);
+  assert.match(html, /href="\/portfolio\?import=1"/);
   // 费率还是初值要标出来;新记一笔的打法默认不填
   assert.match(text, /还在用初值/);
   assert.match(html, /<option value="" selected="">打法\(不填\)<\/option>/);
+});
+
+test("交易日志:记一笔有账号选择(去重、默认账户排前),逐笔显示账号;旧 fixture 没有 accounts 不崩", async () => {
+  assert.equal(accountLabel(undefined), "默认账户");
+  assert.equal(accountLabel("  "), "默认账户");
+  assert.equal(accountLabel(" 世纪证券 "), "世纪证券");
+  assert.deepEqual(accountOptions(undefined), ["默认账户"]);
+  assert.deepEqual(accountOptions([]), ["默认账户"]);
+  assert.deepEqual(accountOptions(["世纪证券", "默认账户", "世纪证券", " "]), ["默认账户", "世纪证券"]);
+  assert.deepEqual(accountOptions(["华泰证券"]), ["默认账户", "华泰证券"]);
+
+  const form = await render("forms.tsx", "RecordForm", {
+    today: VIEW.today, playbooks: VIEW.playbooks, accounts: ["默认账户", "世纪证券"], hide: false, act: noop, openShares: () => undefined,
+  });
+  assert.match(form.html, /<select aria-label="账号"/);
+  assert.match(form.html, /<option value="默认账户" selected="">默认账户<\/option>/);
+  assert.match(form.html, /<option value="世纪证券">世纪证券<\/option>/);
+  const fallback = await render("forms.tsx", "RecordForm", {
+    today: VIEW.today, playbooks: VIEW.playbooks, hide: false, act: noop, openShares: () => undefined,
+  });
+  assert.match(fallback.html, /<option value="默认账户" selected="">默认账户<\/option>/);
+
+  // fixture 没有 accounts:回退到「默认账户」;手动给一行加账号,逐笔表里能看到
+  const v = { ...VIEW, rows: VIEW.rows.map((r) => (r.symbol === "600004" ? { ...r, account: "世纪证券" } : r)) };
+  const { html, text } = await render("RecordsTab.tsx", "RecordsTab", { v, env: done(ENV), hide: false, act: noop });
+  assert.match(text, /账号/);
+  assert.match(text, /世纪证券/);
+  assert.match(text, /默认账户/);
+  assert.match(html, /href="\/portfolio"/);
+  assert.match(html, /href="\/portfolio\?import=1"/);
+  // 补一笔成交:显示当前账号
+  const openRow = v.rows.find((r) => r.episode && r.episode.open_shares > 0)!;
+  const fill = await render("forms.tsx", "AppendFill", { row: { ...openRow, account: "世纪证券" }, today: VIEW.today, hide: false, act: noop, onDone: noop });
+  assert.match(fill.text, /账号：世纪证券/);
 });
 
 test("交易记录:隐私模式下金额、股数、止损价遮掉,百分比照常", async () => {

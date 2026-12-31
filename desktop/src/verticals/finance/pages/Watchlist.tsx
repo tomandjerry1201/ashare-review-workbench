@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Loader2, Plus, X, RefreshCw, Star } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -59,8 +59,8 @@ const saveLive = (on: boolean) => {
   }
 };
 
-/** `tabs`：放在页头下面的「自选 / 持仓」切换（这一页挂在「自选与持仓」里）。 */
-export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
+/** 自选：交易日志下的第一个页面（持仓是另一个页面）。 */
+export function Watchlist() {
   const [codes, setCodes] = useState<string[]>(loadWatch);
   // 自选里哪些也在持仓里：只是个标记，取不到不影响自选本身
   const [held, setHeld] = useState<ReadonlySet<string> | null>(null);
@@ -199,7 +199,7 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
 
   useAiPage({
     key: "watchlist",
-    title: "自选股",
+    title: "自选",
     context: aiContext,
     suggestions: ["这几只里哪些估值偏高", "帮我按赛道分组看看", "各自最大的风险点是什么"],
   });
@@ -207,7 +207,7 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
   return (
     <div>
       <PageHeader
-        title="自选股"
+        title="自选"
         actions={
           <div className="flex items-center gap-2">
             <button
@@ -236,8 +236,6 @@ export function Watchlist({ tabs }: { tabs?: ReactNode } = {}) {
           </div>
         }
       />
-      {tabs}
-
       <GlassCard className="mb-4">
         <label className="mb-1.5 block text-xs text-muted-foreground">
           批量添加自选（代码 / 中文名 / 拼音首字母，逗号 / 空格 / 换行分隔）

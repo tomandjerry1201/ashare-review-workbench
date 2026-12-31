@@ -169,7 +169,7 @@ export function Layout() {
     setFlyout(null);
     if (mobile) { setMobileOpen(false); requestAnimationFrame(() => mainRef.current?.focus()); }
   };
-  // 未读角标：「提醒」二级和它所在的「我的股票」一级都显示同一个数（组收起时也看得到）
+  // 未读角标：「提醒」是一级栏目，侧栏和收起成图标时都显示同一个数
   const unreadPill = (id: string) => unread > 0 && (
     <span id={id} className={compact ? "sr-only" : "ml-auto rounded-full bg-primary/15 px-1.5 text-[10px] font-medium leading-4 text-primary tabular-nums"}>
       {compact ? `${unread} 条未读` : <>{unread > 99 ? "99+" : unread}<span className="sr-only"> 条未读</span></>}
@@ -199,10 +199,14 @@ export function Layout() {
     const inSection = isCurrent(s);
     if (!isGroup(s)) {
       const { to } = s.pages[0]!;
+      const inboxPage = to === "/inbox";
+      const describedBy = inboxPage && unread > 0 ? "nav-inbox-unread" : undefined;
       return <Link key={path} to={to} aria-label={s.label} aria-current={inSection ? "page" : undefined} title={compact ? s.label : undefined}
+        aria-describedby={describedBy}
         onClick={picked}
         className={cn(linkBase, compact ? "justify-center p-2" : depth === 0 ? "gap-2.5 px-2.5 py-1.5" : "gap-1.5 py-1 text-xs", inSection ? "font-medium" : idle)}>
-        <span className="relative shrink-0"><Icon className={depth === 0 ? "h-4 w-4" : "h-3.5 w-3.5"} /></span>{!compact && <span>{s.label}</span>}
+        <span className="relative shrink-0"><Icon className={depth === 0 ? "h-4 w-4" : "h-3.5 w-3.5"} />{inboxPage && unreadDot}</span>{!compact && <span className="min-w-0 flex-1 truncate">{s.label}</span>}
+        {inboxPage && unreadPill("nav-inbox-unread")}
       </Link>;
     }
     const inbox = hasInbox(s);

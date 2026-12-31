@@ -1,28 +1,32 @@
 /**
- * 事件日历:自选和持仓未来 N 天(默认 30)的公司事件 + 自己台账里到期的裁决点 / 复核 / 待办,排成一条时间轴。
+ * 事件日历:自选和持仓未来 N 天(默认 30)的公司事件 + 自己台账里到期的裁决点 / 复核 / 待办 + 全球宏观事件,排成一条时间轴。
  *
  * 🔴 只列来源给的日期和事实,不打风险分、不排名、不说该怎么做。
  * 🔴 每一行都带来源和取数时间;取不到的写进 gaps,不当成"这段时间没事件"。
+ * 🔴 所有事件日期按北京时间;有时间的事件在 time 里放 HH:MM(北京时间),整日事件为 null。
  *
  * 来源(都是已接好的端点,不新增数据源):
  *   A 股:next_disclosure(定期报告预约披露日)、em_lockup_expiry(限售解禁)、em_dividend_history(除权除息日)
- *   美股:us_anchor_earnings(Nasdaq 财报日,区分预估日)
+ *   美股:us_anchor_earnings(Nasdaq 财报日,区分预估日;盘后折合北京时间次日)
  *   港股:目前没有逐只的事件来源 —— 如实写进 gaps
  *   A 股基金 / 债券(1、5 开头的 6 位码):上面三个来源只覆盖股票,不查,写进 gaps
  *   名字:台账里没写名字的,用一次腾讯批量行情补上(取不到就只显示代码)
- *   宏观:macro_calendar(华尔街见闻全球宏观日历,只取最高重要度)
+ *   宏观:macro_calendar(华尔街见闻全球宏观日历,只取最高重要度)、cls_calendar(财联社财经日历)、
+ *         fed_fomc_calendar(美联储 FOMC 官方议息会议日历)
  */
 import { localClock } from "../notify.ts";
 import type { LedgerRecord } from "../ledger.ts";
-import { fetchEndpoint, ledgerSnapshot, type ServiceContext } from "../service.ts";
+import { ServiceError, fetchEndpoint, ledgerSnapshot, type ServiceContext } from "../service.ts";
 import type { Consistency } from "../snapshot.ts";
 import { SCHEDULE_TZ, failedNote, pool, quoteCodeOf, symbolOfQuoteKey } from "./schedule.ts";
 import { heldFromLedger } from "./holdings.ts";
 
-export type EventKind = "disclosure" | "lockup" | "dividend" | "earnings" | "macro" | "criterion" | "review" | "action";
+export type EventKind = "disclosure" | "lockup" | "dividend" | "earnings" | "macro" | "event" | "criterion" | "review" | "action";
 
 export interface CalendarEvent {
   date: string;
+  /** HH:MM 北京时间;整日事件为 null / 不填 */
+  time?: string | null;
   kind: EventKind;
   symbol: string | null;
   name: string;
@@ -55,6 +59,7 @@ export const DAYS_DEFAULT = 30;
 export const CAL_MAX_AGE_MS = 6 * 3600_000;
 const DAYS_MIN = 7;
 const DAYS_MAX = 90;
+const MAX_WINDOW_DAYS = 92;
 
 const evsOf = (env: unknown): Ev[] => (env && typeof env === "object" && Array.isArray((env as Env).evidence) ? (env as Env).evidence! : []);
 const numOf = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -81,6 +86,18 @@ export function addDays(day: string, n: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** 查询参数里的日期必须是真实存在的 YYYY-MM-DD(2026-02-30 这类不合法) */
+function parseQueryDay(s: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const d = new Date(`${s}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) return null;
+  return s;
+}
+
+export function dayDiff(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+}
+
 /** 报告期 → 定期报告名 */
 export function reportName(period: string): string {
   const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(period);
@@ -100,7 +117,7 @@ export function disclosureEvents(symbol: string, env: unknown, from: string, to:
   for (const e of evsOf(env)) {
     if (e.field !== "next_report_appoint_date" || !isDay(e.value)) continue;
     const ev: CalendarEvent = {
-      date: e.value, kind: "disclosure", symbol, name: nameOf(symbol),
+      date: e.value, time: null, kind: "disclosure", symbol, name: nameOf(symbol),
       title: `${reportName(str(e.period))}预约披露`,
       detail: ["预约日可能提前或推迟,以公司公告为准"],
       source: "东方财富 · 定期报告预约披露表", fetched_at: e.fetched_at ?? null,
@@ -129,7 +146,7 @@ export function lockupEvents(symbol: string, env: unknown, from: string, to: str
     seen.add(key);
     const n = numOf(e.value);
     out.push({
-      date: e.period, kind: "lockup", symbol, name: nameOf(symbol), title: "限售股解禁",
+      date: e.period, time: null, kind: "lockup", symbol, name: nameOf(symbol), title: "限售股解禁",
       detail: [n == null ? "实际解禁数量:没取到" : `实际解禁 ${fmtNum(n)} 万股`, ...(type ? [`类型:${type}`] : [])],
       source: "东方财富 · 限售解禁", fetched_at: e.fetched_at ?? null,
     });
@@ -161,24 +178,29 @@ export function dividendEvents(symbol: string, env: unknown, from: string, to: s
       r.transfer ? `每 10 股转增 ${fmtNum(r.transfer, 4)} 股` : "",
     ].filter(Boolean);
     return {
-      date, kind: "dividend" as const, symbol, name: nameOf(symbol), title: "除权除息日",
+      date, time: null, kind: "dividend" as const, symbol, name: nameOf(symbol), title: "除权除息日",
       detail: [parts.join(",") || "方案明细没取到", ...(r.plan ? [`进度:${r.plan}`] : [])],
       source: "东方财富 · 分红送转", fetched_at: r.fetched_at,
     };
   });
 }
 
-/** 美股财报日。Nasdaq 页面带 * 的是交易所 / Zacks 预估日,不是公司确认日 */
+/** 美股财报日。Nasdaq 页面带 * 的是交易所 / Zacks 预估日,不是公司确认日;日期按北京时间显示(盘后折合次日) */
 export function earningsEvents(env: unknown, from: string, to: string, nameOf: Named): CalendarEvent[] {
   const out: CalendarEvent[] = [];
   for (const e of evsOf(env)) {
-    if (e.field !== "us_anchor_earnings_date" || !isDay(e.value) || e.value < from || e.value > to) continue;
+    if (e.field !== "us_anchor_earnings_date" || !isDay(e.value)) continue;
+    const note = str(e.note);
+    const timing = note.includes("盘后") || /after\s+market/i.test(note) ? "after" : note.includes("盘前") || /before\s+market/i.test(note) ? "before" : null;
+    const date = timing === "after" ? addDays(e.value, 1) : e.value;
+    if (date < from || date > to) continue;
     const symbol = str(e.symbol) || str(e.record_key);
-    const estimated = str(e.note).includes("预估日");
+    const estimated = note.includes("预估日");
     const fiscal = isDay(e.period) ? `财季止 ${e.period}` : "";
+    const timingNote = timing === "after" ? `美东 ${e.value} 盘后,折合北京时间次日` : timing === "before" ? `美东 ${e.value} 盘前,北京时间同日` : `美东日期 ${e.value},北京时间可能差一天`;
     out.push({
-      date: e.value, kind: "earnings", symbol, name: nameOf(symbol), title: "财报日",
-      detail: [estimated ? "预估日(交易所 / Zacks 口径),不是公司确认的日期" : "Nasdaq 页面日期,是否经公司确认未核实", "日期按美东时间", ...(fiscal ? [fiscal] : [])],
+      date, time: null, kind: "earnings", symbol, name: nameOf(symbol), title: "财报日",
+      detail: [estimated ? "预估日(交易所 / Zacks 口径),不是公司确认的日期" : "Nasdaq 页面日期,是否经公司确认未核实", timingNote, ...(fiscal ? [fiscal] : [])],
       source: "Nasdaq · 财报日", fetched_at: e.fetched_at ?? null, estimated,
     });
   }
@@ -197,15 +219,80 @@ export function macroEvents(env: unknown, from: string, to: string): CalendarEve
   for (const e of evsOf(env)) {
     if (e.field !== "macro_event" || !isDay(e.period) || e.period < from || e.period > to || typeof e.value !== "string" || !e.value.trim()) continue;
     const kv = noteKV(str(e.note));
-    const time = /\d{2}:\d{2}/.exec(kv.time ?? "")?.[0];
+    const rawTime = /\d{2}:\d{2}/.exec(kv.time ?? "")?.[0] ?? null;
+    const time = rawTime && !MACRO_NO_TIME.has(rawTime) ? rawTime : null;
     out.push({
-      date: e.period, kind: "macro", symbol: null, name: kv.country ?? "", title: e.value.trim(),
+      date: e.period, time, kind: "macro", symbol: null, name: kv.country ?? "", title: e.value.trim(),
       detail: [
-        ...(time && !MACRO_NO_TIME.has(time) ? [`北京时间 ${time}`] : []),
+        ...(time ? [`北京时间 ${time}`] : []),
         ...(kv.forecast ? [`预期 ${kv.forecast}${kv.unit ?? ""}`] : []),
         ...(kv.previous ? [`前值 ${kv.previous}${kv.unit ?? ""}`] : []),
       ],
       source: "华尔街见闻 · 全球宏观日历", fetched_at: e.fetched_at ?? null,
+    });
+  }
+  return out;
+}
+
+const EMPTY_DATA_VALUE = new Set(["", "--", "-", "—", "N/A", "n/a", "NA"]);
+const cleanDataValue = (v: string | undefined): string => {
+  const s = (v ?? "").trim();
+  return s && !EMPTY_DATA_VALUE.has(s) ? s : "";
+};
+
+/** 财联社财经日历:note.time 已是北京时间;00:00 视为整日。经济数据 kind=macro,事件 kind=event */
+export function clsEvents(env: unknown, from: string, to: string): CalendarEvent[] {
+  const out: CalendarEvent[] = [];
+  for (const e of evsOf(env)) {
+    if (e.field !== "calendar_econ" && e.field !== "calendar_event") continue;
+    const title = str(e.value).trim();
+    if (!title || !isDay(e.period) || e.period < from || e.period > to) continue;
+    const kv = noteKV(str(e.note));
+    const rawTime = /\d{2}:\d{2}/.exec(kv.time ?? "")?.[0] ?? null;
+    const time = rawTime && rawTime !== "00:00" ? rawTime : null;
+    const country = (kv.country ?? "").trim();
+    const star = (kv.star ?? "").trim();
+    const unit = (kv.unit ?? "").trim();
+    const forecast = cleanDataValue(kv.forecast);
+    const previous = cleanDataValue(kv.previous);
+    const actual = cleanDataValue(kv.actual);
+    const indicatorPeriod = (kv.period ?? "").trim();
+    const detail: string[] = [
+      ...(time ? [`北京时间 ${time}`] : []),
+      ...(country ? [`国家:${country}`] : []),
+      ...(star ? [`星级:${star}`] : []),
+      ...(forecast ? [`预期 ${forecast}${unit}`] : []),
+      ...(previous ? [`前值 ${previous}${unit}`] : []),
+      ...(actual ? [`实际 ${actual}${unit}`] : []),
+      ...(unit && !forecast && !previous && !actual ? [`单位:${unit}`] : []),
+      ...(indicatorPeriod ? [`指标周期:${indicatorPeriod}`] : []),
+    ];
+    const kind: EventKind = e.field === "calendar_econ" ? "macro" : "event";
+    out.push({
+      date: e.period, time, kind, symbol: null, name: country, title,
+      detail, source: "财联社 · 财经日历", fetched_at: e.fetched_at ?? null,
+    });
+  }
+  return out;
+}
+
+/** 美联储 FOMC 议息会议:period 已是北京时间决议日,note.time 是北京时间 HH:MM */
+export function fomcEvents(env: unknown, from: string, to: string): CalendarEvent[] {
+  const out: CalendarEvent[] = [];
+  for (const e of evsOf(env)) {
+    if (e.field !== "fomc_meeting" || !isDay(e.period) || e.period < from || e.period > to) continue;
+    const kv = noteKV(str(e.note));
+    const rawTime = /\d{2}:\d{2}/.exec(kv.time ?? "")?.[0] ?? null;
+    const time = rawTime && /^\d{2}:\d{2}$/.test(rawTime) ? rawTime : null;
+    const title = str(e.value).trim() || "美联储 FOMC 议息会议（决议日）";
+    const note = (kv.note ?? "").trim();
+    out.push({
+      date: e.period, time, kind: "macro", symbol: null, name: "", title,
+      detail: [
+        ...(time ? [`北京时间 ${time} 公布决议`] : []),
+        ...(note ? [note] : []),
+      ],
+      source: "美联储 · FOMC 日历", fetched_at: e.fetched_at ?? null, estimated: false,
     });
   }
   return out;
@@ -222,7 +309,7 @@ export function ledgerEvents(recs: Record<string, LedgerRecord[]>, from: string,
     if (!isDay(r.due) || (r.status && r.status !== "pending")) continue;
     const sym = str(r.symbol) || null;
     push({
-      date: r.due, kind: "criterion", symbol: sym, name: sym ? nameOf(sym) : "",
+      date: r.due, time: null, kind: "criterion", symbol: sym, name: sym ? nameOf(sym) : "",
       title: r.type === "falsifier" ? "证伪条件到期" : "裁决点到期", detail: [str(r.statement)].filter(Boolean),
       source: "我的台账", fetched_at: null, ref: str(r.id),
     });
@@ -230,27 +317,76 @@ export function ledgerEvents(recs: Record<string, LedgerRecord[]>, from: string,
   for (const r of recs.thesis ?? []) {
     if (!isDay(r.review_by) || (r.status && r.status !== "active")) continue;
     const sym = str(r.symbol) || null;
-    push({ date: r.review_by, kind: "review", symbol: sym, name: sym ? nameOf(sym) : "", title: "论点复核日", detail: [str(r.title)].filter(Boolean), source: "我的台账", fetched_at: null, ref: str(r.id) });
+    push({ date: r.review_by, time: null, kind: "review", symbol: sym, name: sym ? nameOf(sym) : "", title: "论点复核日", detail: [str(r.title)].filter(Boolean), source: "我的台账", fetched_at: null, ref: str(r.id) });
   }
   for (const r of recs.action ?? []) {
     if (!isDay(r.due) || (r.status && r.status !== "open")) continue;
     const sym = str(r.symbol) || null;
-    push({ date: r.due, kind: "action", symbol: sym, name: sym ? nameOf(sym) : "", title: "待办到期", detail: [str(r.title)].filter(Boolean), source: "我的台账", fetched_at: null, ref: str(r.id) });
+    push({ date: r.due, time: null, kind: "action", symbol: sym, name: sym ? nameOf(sym) : "", title: "待办到期", detail: [str(r.title)].filter(Boolean), source: "我的台账", fetched_at: null, ref: str(r.id) });
   }
   return out;
 }
 
-const KIND_ORDER: EventKind[] = ["criterion", "review", "action", "disclosure", "earnings", "dividend", "lockup", "macro"];
+const KIND_ORDER: EventKind[] = ["criterion", "review", "action", "disclosure", "earnings", "dividend", "lockup", "macro", "event"];
+const timeOrder = (e: CalendarEvent): string => (typeof e.time === "string" && /^\d{2}:\d{2}$/.test(e.time) ? e.time : "00:00");
 export const sortEvents = (a: CalendarEvent, b: CalendarEvent) =>
-  a.date.localeCompare(b.date) || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || String(a.symbol ?? "").localeCompare(String(b.symbol ?? ""));
+  a.date.localeCompare(b.date) || KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) ||
+  timeOrder(a).localeCompare(timeOrder(b)) || String(a.symbol ?? "").localeCompare(String(b.symbol ?? ""));
+
+/** 外部事件来源优先级:美联储官方 > 华尔街见闻聚合 > 财联社 > 其他(不参与跨源去重) */
+const sourceRank = (e: CalendarEvent): number =>
+  e.source.includes("美联储") ? 0 : e.source.includes("华尔街见闻") ? 1 : e.source.includes("财联社") ? 2 : 3;
+
+/** 标题规范化:去空白与常见中英文标点,只用于跨来源同题判断 */
+export const normalizeEventTitle = (s: string): string =>
+  s.toLowerCase().replace(/[\s\u3000]+/g, "").replace(/[（）()【】\[\]{}：:，,。.、·\-—–_/\\|"'“”‘’!！?？]/g, "");
+
+/**
+ * 跨来源去重:
+ * 1) 同一日期 + 规范化标题完全相同 → 保留优先级高者(fed > wallstreetcn > cls)。
+ * 2) 同一天已有美联储官方 FOMC 会议时,丢掉华尔街见闻 / 财联社里「美联储 + 议息|利率决议|FOMC」的重复条目。
+ */
+export function dedupeEvents(events: readonly CalendarEvent[]): CalendarEvent[] {
+  const byKey = new Map<string, CalendarEvent>();
+  const passthrough: CalendarEvent[] = [];
+  for (const e of events) {
+    const rank = sourceRank(e);
+    if (rank === 3) { passthrough.push(e); continue; }
+    const key = `${e.date}|${normalizeEventTitle(e.title)}`;
+    const prev = byKey.get(key);
+    if (!prev || rank < sourceRank(prev)) byKey.set(key, e);
+  }
+  const kept = [...byKey.values()];
+  const fedDates = new Set(kept.filter((e) => e.source.includes("美联储") && /FOMC/i.test(`${e.source}${e.title}`)).map((e) => e.date));
+  const isAggregatorFomc = (e: CalendarEvent): boolean =>
+    (e.source.includes("华尔街见闻") || e.source.includes("财联社")) &&
+    e.title.includes("美联储") && /(议息|利率决议|FOMC)/i.test(e.title);
+  const out = kept.filter((e) => !(fedDates.has(e.date) && isAggregatorFomc(e)));
+  return [...out, ...passthrough];
+}
 
 
 export async function eventCalendar(ctx: ServiceContext, query: Record<string, string>, signal: AbortSignal, now = new Date()): Promise<CalendarResult> {
-  const daysRaw = Number(query.days ?? DAYS_DEFAULT);
-  const days = Number.isInteger(daysRaw) ? Math.min(DAYS_MAX, Math.max(DAYS_MIN, daysRaw)) : DAYS_DEFAULT;
   const consistency: Consistency = query.refresh === "1" ? { mode: "fresh" } : { mode: "prefer_cache", max_age_ms: CAL_MAX_AGE_MS };
-  const from = localClock(now, SCHEDULE_TZ).day;
-  const to = addDays(from, days);
+  const today = localClock(now, SCHEDULE_TZ).day;
+  const fromQ = (query.from ?? "").trim();
+  const toQ = (query.to ?? "").trim();
+  const from = fromQ ? parseQueryDay(fromQ) : today;
+  if (!from) throw new ServiceError("bad_request", `from 不是合法日期:${fromQ}`);
+  let to: string;
+  let days: number;
+  if (toQ) {
+    const parsed = parseQueryDay(toQ);
+    if (!parsed) throw new ServiceError("bad_request", `to 不是合法日期:${toQ}`);
+    to = parsed;
+    days = dayDiff(from, to);
+  } else {
+    const daysRaw = Number(query.days ?? DAYS_DEFAULT);
+    days = Number.isInteger(daysRaw) ? Math.min(DAYS_MAX, Math.max(DAYS_MIN, daysRaw)) : DAYS_DEFAULT;
+    to = addDays(from, days);
+  }
+  if (from > to) throw new ServiceError("bad_request", `from(${from}) 不能晚于 to(${to})`);
+  if (days > MAX_WINDOW_DAYS) throw new ServiceError("bad_request", `窗口跨度最多 ${MAX_WINDOW_DAYS} 天,当前 ${days} 天`);
 
   const snap = ledgerSnapshot(ctx);
   const recs = snap.records;
@@ -290,7 +426,7 @@ export async function eventCalendar(ctx: ServiceContext, query: Record<string, s
   const overdue: CalendarEvent[] = [];
   const gaps: string[] = [];
   const label = (s: string) => (nameOf(s) ? `${nameOf(s)} ${s}` : s);
-  const get = async (endpoint: string, symbol: string | undefined, args?: Record<string, unknown>): Promise<Env | undefined> => {
+  const get = async (endpoint: string, symbol?: string, args?: Record<string, unknown>): Promise<Env | undefined> => {
     try {
       const r = await fetchEndpoint(ctx, { endpoint, ...(symbol ? { symbol } : {}), ...(args ? { args } : {}), consistency, signal });
       return r.envelope as Env;
@@ -332,6 +468,20 @@ export async function eventCalendar(ctx: ServiceContext, query: Record<string, s
       else events.push(...macroEvents(env, from, to));
     });
   }
+  if (query.cls !== "0") {
+    jobs.push(async () => {
+      const env = await get("cls_calendar");
+      if (!env || env.status === "failed") gaps.push(`财联社财经日历:没取到${failedNote(env) ? `(${failedNote(env)})` : ""}`);
+      else events.push(...clsEvents(env, from, to));
+    });
+  }
+  if (query.fed !== "0") {
+    jobs.push(async () => {
+      const env = await get("fed_fomc_calendar");
+      if (!env || env.status === "failed") gaps.push(`美联储 FOMC 日历:没取到${failedNote(env) ? `(${failedNote(env)})` : ""}`);
+      else events.push(...fomcEvents(env, from, to));
+    });
+  }
   await pool(jobs, CONCURRENCY, (j) => j());
   if (signal.aborted) throw signal.reason ?? new Error("aborted");
 
@@ -342,8 +492,9 @@ export async function eventCalendar(ctx: ServiceContext, query: Record<string, s
   const led = ledgerEvents(recs, from, to, nameOf);
   events.push(...led.events);
   overdue.push(...led.overdue);
-  events.sort(sortEvents);
+  const finalEvents = dedupeEvents(events);
+  finalEvents.sort(sortEvents);
   overdue.sort(sortEvents);
   gaps.sort();
-  return { window: { from, to, days }, generated_at: now.toISOString(), symbols: list, events, overdue, gaps };
+  return { window: { from, to, days }, generated_at: now.toISOString(), symbols: list, events: finalEvents, overdue, gaps };
 }

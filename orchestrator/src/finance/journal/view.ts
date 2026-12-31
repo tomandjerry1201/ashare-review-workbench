@@ -21,7 +21,7 @@ import { localClock } from "../../notify.ts";
 import type { LedgerIssue, LedgerRecord } from "../../ledger.ts";
 import { ServiceError, ledgerCheck, ledgerInsertMany, ledgerRemove, ledgerSnapshot, ledgerUpsert, type ServiceContext } from "../../service.ts";
 import { SCHEDULE_TZ } from "../schedule.ts";
-import { replayTrades, tradeOf, tradeProblem, type Trade } from "../holdings.ts";
+import { DEFAULT_ACCOUNT, accountOf, replayAccounts, tradeOf, tradeProblem, type Trade } from "../holdings.ts";
 import { DEFAULT_RULES, PLAYBOOKS, RULE_KEYS, RULE_LABELS, ruleProblem, type Rules } from "./defs.ts";
 import { JOURNAL_ONLY_STOCKS, buildEpisodes, isJournalSymbol, type Episode, type EpisodeIssue } from "./episodes.ts";
 import { DEFAULT_FEES, FEE_KEYS, FEE_LABELS, feeProblem, type FeeConfig } from "./fees.ts";
@@ -92,18 +92,39 @@ export interface JournalData {
   /** 模式卡(建卡顺序);不合台账规则的不用,只计数 */
   cards: ModeCard[];
   invalid_cards: number;
+  /** 可选的交易账号(默认账户 + 投资账号记录名 + 流水里出现过的账号,去重) */
+  accounts: string[];
+}
+
+/** 交易日志可选的账号清单:默认账户(有交易时排最前)+ 投资账号记录名 + 流水里其他账号,去重排序 */
+export function journalAccounts(trades: readonly Trade[], accountNames: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: string) => { if (name && !seen.has(name)) { seen.add(name); out.push(name); } };
+  const tradeAccounts = trades.map((t) => accountOf(t));
+  if (tradeAccounts.includes(DEFAULT_ACCOUNT)) add(DEFAULT_ACCOUNT);
+  for (const name of [...accountNames].sort()) add(name);
+  for (const name of [...new Set(tradeAccounts)].sort()) add(name);
+  return out;
 }
 
 export function loadJournalData(ctx: ServiceContext): JournalData {
   const snap = ledgerSnapshot(ctx);
   const tagIssues = new Set((snap.issues.journal_tag ?? []).map((i) => i.id));
+  const trades = (snap.records.trade ?? []).map(tradeOf);
+  const accountIssues = new Set((snap.issues.investment_account ?? []).map((i) => i.id));
+  const accountNames = (snap.records.investment_account ?? [])
+    .filter((r) => !accountIssues.has(r.id))
+    .map((r) => (typeof r.name === "string" ? r.name.trim() : ""))
+    .filter(Boolean);
   return {
-    trades: (snap.records.trade ?? []).map(tradeOf),
+    trades,
     tradeIssues: snap.issues.trade ?? [],
     // 字段不合规则的标注不用(台账页会列出来),和流水同一个处理
     tags: (snap.records.journal_tag ?? []).filter((r) => !tagIssues.has(r.id)).map(tagOf),
     settings: settingsOf(snap.records.journal_settings ?? [], snap.issues.journal_settings ?? []),
     ...cardsOf(snap.records[MODE_KIND] ?? [], snap.issues[MODE_KIND] ?? []),
+    accounts: journalAccounts(trades, accountNames),
   };
 }
 
@@ -151,14 +172,14 @@ export type JournalRisk = ReturnType<typeof journalRisk>;
 export type JournalModes = { modes: ReturnType<typeof modesPerformance>; invalid_cards: number };
 
 export type JournalView =
-  | { available: false; reason: string; settings: JournalSettings; playbooks: readonly string[]; today: string }
-  | ({ available: true; settings: JournalSettings; stats: JournalStats; playbooks: readonly string[]; today: string } & JournalComputed & JournalRisk & JournalModes);
+  | { available: false; reason: string; settings: JournalSettings; playbooks: readonly string[]; accounts: string[]; today: string }
+  | ({ available: true; settings: JournalSettings; stats: JournalStats; playbooks: readonly string[]; accounts: string[]; today: string } & JournalComputed & JournalRisk & JournalModes);
 
 const today = (now: Date) => localClock(now, SCHEDULE_TZ).day;
 
 export async function buildJournalView(ctx: ServiceContext, now = new Date()): Promise<JournalView> {
   const d = loadJournalData(ctx);
-  const common = { settings: d.settings, playbooks: PLAYBOOKS, today: today(now) };
+  const common = { settings: d.settings, playbooks: PLAYBOOKS, accounts: d.accounts, today: today(now) };
   if (!d.settings.fees) return { available: false, reason: d.settings.problem ?? "交易日志设置有问题", ...common };
   const c = computeJournal(d, d.settings.fees);
   // 复查清单只看最近 500 笔(INBOX_LIMIT),只读缓存
@@ -269,6 +290,12 @@ function actRecord(ctx: ServiceContext, body: Record<string, unknown>, now: Date
   const symbol = typeof body.symbol === "string" ? body.symbol.trim() : "";
   if (!isJournalSymbol(symbol)) bad(JOURNAL_ONLY_STOCKS);
   const name = typeof body.name === "string" ? body.name.trim() : "";
+  let account = "";
+  if (body.account !== undefined && body.account !== null) {
+    if (typeof body.account !== "string") bad("账号要是文字");
+    account = (body.account as string).trim();
+    if (account.length > 40) bad("账号名最多 40 字");
+  }
   const fills = body.fills;
   if (!Array.isArray(fills) || !fills.length) bad("至少要有一笔成交");
   if ((fills as unknown[]).length > RECORD_MAX_FILLS) bad(`一次最多 ${RECORD_MAX_FILLS} 笔成交`);
@@ -278,6 +305,7 @@ function actRecord(ctx: ServiceContext, body: Record<string, unknown>, now: Date
     if (x.type !== "buy" && x.type !== "sell") bad(`第 ${i + 1} 笔成交:类型只能是买入或卖出`);
     const r: Record<string, unknown> = { symbol, type: x.type, date: x.date, shares: x.shares, price: x.price };
     if (name) r.name = name;
+    if (account) r.account = account;
     if (x.fee !== undefined && x.fee !== null && x.fee !== "") r.fee = x.fee;
     return r;
   });
@@ -294,11 +322,12 @@ function actRecord(ctx: ServiceContext, body: Record<string, unknown>, now: Date
     if (p) bad(`第 ${i + 1} 笔成交:${p}`);
     return t;
   });
-  // 写进去以后重放:新的几笔都要能算,已记的也不能因此变成算不了(比如补了一笔更早的卖出)
+  // 写进去以后重放:新的几笔都要能算,已记的也不能因此变成算不了(比如补了一笔更早的卖出)。
+  // 按账号分别重放:两个账号同代码互不影响(卖出 A 账号不会让 B 账号的流水变成卖超)。
   const badIds = new Set(d.tradeIssues.map((i) => i.id));
   const usable = d.trades.filter((t) => !badIds.has(t.id));
-  const before = new Set(replayTrades(usable, "average").issues.map((i) => i.id));
-  const after = replayTrades([...usable, ...pending], "average").issues;
+  const before = new Set(replayAccounts(usable, "average").merged.issues.map((i) => i.id));
+  const after = replayAccounts([...usable, ...pending], "average").merged.issues;
   const mine = after.filter((i) => i.id.startsWith("new:"));
   if (mine.length) bad(`这样记算不了:${mine.map((i) => `第 ${Number(i.id.slice(4)) + 1} 笔 ${i.why}`).join(";")}`);
   const broken = after.filter((i) => !i.id.startsWith("new:") && !before.has(i.id));

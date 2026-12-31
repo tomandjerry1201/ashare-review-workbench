@@ -392,6 +392,11 @@ def macro_calendar_map(result, ctx: dict) -> dict:
     return out(evs)
 
 
+def _note_kv(v: Any) -> str:
+    """note 的 KV 值不能带分隔符(; / 换行),避免下游按 ; 切分时串字段。"""
+    return "" if v is None else str(v).strip().replace(";", ",").replace("；", ",").replace("\n", " ").replace("\r", " ")
+
+
 # ---------- 19 指数 ----------
 def index_members_map(result, ctx: dict) -> dict:
     rows, attrs = _table(result)

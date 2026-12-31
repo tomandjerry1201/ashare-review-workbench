@@ -23,9 +23,13 @@ import {
   type CurrencyCode, type MarketCode,
 } from "./marketSymbol.ts";
 import {
-  cnyTotal, fxFromEnvelope, tradeRecord,
-  type CnyTotal, type CostMethod, type FxRates, type HoldingsView, type LegacyPosition, type MigrationResult, type Trade, type TradeForm, type TradeIssue,
+  accountLabel, EMPTY_FEE_RATES, fxFromEnvelope, tradeRecord,
+  type AccountCashAnchor, type AccountFeeRates, type CnyTotal, type CostMethod, type FxRates, type HoldingsView, type LegacyPosition, type MigrationResult, type RealizedRow, type DividendRow, type Trade, type TradeForm, type TradeIssue,
 } from "./holdings.ts";
+import {
+  accountMetrics, cnyOf, mapHoldingRows, realizedTotalsOf, type SaveAccountInput,
+} from "./accountSummary.ts";
+import type { HomeHolding, HomeTotal } from "./homeDashboard.ts";
 
 export { ApiError };
 
@@ -233,6 +237,27 @@ export interface ClosedPosition {
 export interface ClosedHolding {
   code: string; name: string; currency: CurrencyCode; realized_pnl: number; dividends: number; fees: number; last_date: string;
 }
+/** 单个投资账号的页面数据(后端 AccountView + 行情派生;持仓、已卖光、流水都已按账号分开) */
+export interface AccountSummary {
+  name: string; broker: string; virtual: boolean; record_id: string | null; note: string;
+  fee_rates: AccountFeeRates; initial_cash: number | null; cash_anchor: AccountCashAnchor | null;
+  /** 账户余额;null = 初始金额 / 现金锚定都没设,不是 0 */
+  cash: number | null;
+  trade_count: number; first_date: string | null; last_date: string | null;
+  holdings: Holding[];
+  /** 与首页同一口径的逐只当日盈亏(只用于卡片汇总) */
+  home: HomeHolding[];
+  closed: ClosedHolding[];
+  issues: TradeIssue[];
+  realized: RealizedRow[];
+  dividends: DividendRow[];
+  realized_totals: { currency: CurrencyCode; pnl: number; dividends: number }[];
+  /** 按币种分开的市值 / 成本 / 浮盈 / 当日盈亏(没取到行情的只数在 unquoted) */
+  totals: HomeTotal[];
+  /** 总资产 = 现金 + 持仓市值;只在现金已知、全 CNY、无没取到行情的持仓时给,否则 null + 原因 */
+  total_assets: number | null;
+  total_assets_note: string | null;
+}
 export interface PortfolioData {
   method: CostMethod; method_label: string; methods: { id: CostMethod; label: string }[];
   holdings: Holding[];
@@ -245,6 +270,10 @@ export interface PortfolioData {
   realized_totals: { currency: CurrencyCode; pnl: number; dividends: number }[];
   /** 人民币合计:每个币种都有汇率才有;缺汇率时 missing 写缺哪个 */
   cny: (CnyTotal & { fx: FxRates }) | { missing: CurrencyCode[] } | null;
+  /** 这次取的汇率(切换单个账号时用它重算该账号的人民币合计) */
+  fx: FxRates;
+  /** 各投资账号(按后端顺序:已设记录在前、虚拟账号在后;空账号也保留) */
+  accounts: AccountSummary[];
   trades: Trade[];
   issues: TradeIssue[];
   closed: ClosedHolding[];
@@ -637,6 +666,14 @@ async function portfolioOf(method: CostMethod = "average", refresh = false, sign
   return assemble(view, migration, refresh, migrationError, signal);
 }
 
+function mapClosedRows(rows: readonly { symbol: string; name: string; realized_pnl: number; dividends: number; fees: number; last_date: string }[]): ClosedHolding[] {
+  return rows.flatMap((c) => {
+    const code = normalizeMarketSymbol(c.symbol);
+    const currency = code ? currencyOfSymbol(code) : null;
+    return code && currency ? [{ code, name: c.name || code, currency, realized_pnl: round2(c.realized_pnl)!, dividends: round2(c.dividends)!, fees: round2(c.fees)!, last_date: c.last_date }] : [];
+  });
+}
+
 async function assemble(
   view: HoldingsView,
   migration: MigrationResult | null,
@@ -644,34 +681,17 @@ async function assemble(
   migrationError: string | null = null,
   signal?: AbortSignal,
 ): Promise<PortfolioData> {
-  const codes = view.holdings.map((h) => h.symbol);
+  const rows = view.holdings ?? [];
+  const codes = rows.map((h) => h.symbol);
   const [quotes, fxRes, led] = await Promise.all([
     codes.length ? quoteMap(codes, refresh, signal).catch(() => ({}) as Record<string, Quote>) : Promise.resolve({} as Record<string, Quote>),
-    view.holdings.some((h) => currencyOfSymbol(h.symbol) !== "CNY")
+    rows.some((h) => currencyOfSymbol(h.symbol) !== "CNY")
       ? backend.fetch("fx_rates", { refresh, ...(signal ? { signal } : {}) }).catch(() => null)
       : Promise.resolve(null),
     backend.ledger(signal ? { signal } : undefined),
   ]);
 
-  const holdings: Holding[] = view.holdings.flatMap((h) => {
-    const code = normalizeMarketSymbol(h.symbol);
-    const market = code ? marketOfSymbol(code) : null;
-    const currency = code ? currencyOfSymbol(code) : null;
-    if (!code || !market || !currency) return [];
-    const q = quotes[code];
-    // 🔴 拉不到行情(整只票缺席,或缺了 price 这一项)时一律 null —— 不拿成本冒充现价,
-    //    也不填 0:那会把浮盈显示成"正好不赚不亏",而它其实是没取到。
-    const price = q?.price != null && Number.isFinite(q.price) && q.price > 0 ? q.price : null;
-    const mv = price === null ? null : price * h.shares;
-    const pnl = mv === null ? null : mv - h.cost_total;
-    return [{
-      code, name: h.name || q?.name || "", market, currency, price,
-      shares: h.shares, cost: Math.round(h.unit_cost * 1e4) / 1e4, cost_total: h.cost_total,
-      opened_at: h.opened_at, realized_pnl: h.realized_pnl, dividends: h.dividends,
-      market_value: round2(mv), pnl: round2(pnl),
-      pnl_pct: pnl !== null && h.cost_total > 0 ? round2((pnl / h.cost_total) * 100) : null,
-    }];
-  });
+  const holdings: Holding[] = mapHoldingRows(rows, quotes);
 
   // 合计只累加**拿到行情的那些**，并且必须按币种分组。
   // 人民币 10 万 + 美元 2 万 + 港元 3 万没有一个不经换算就成立的「总数」。
@@ -692,20 +712,10 @@ async function assemble(
     };
   });
   const fx = fxRes ? fxFromEnvelope(fxRes.envelope, fxRes.fetched_at) : { USD: null, HKD: null, date: null, fetched_at: null };
-  const cnyRaw = totals.length > 1 || totals.some((t) => t.currency !== "CNY") ? cnyTotal(totals, fx) : null;
-  const cny = cnyRaw === null ? null : "missing" in cnyRaw ? cnyRaw
-    : { market_value: round2(cnyRaw.market_value)!, cost: round2(cnyRaw.cost)!, pnl: round2(cnyRaw.pnl)!, pnl_pct: round2(cnyRaw.pnl_pct), fx };
+  const cny = cnyOf(totals, fx);
 
-  const closed: ClosedHolding[] = view.closed.flatMap((c) => {
-    const code = normalizeMarketSymbol(c.symbol);
-    const currency = code ? currencyOfSymbol(code) : null;
-    return code && currency ? [{ code, name: c.name || code, currency, realized_pnl: round2(c.realized_pnl)!, dividends: round2(c.dividends)!, fees: round2(c.fees)!, last_date: c.last_date }] : [];
-  });
-  const realized = new Map<CurrencyCode, { pnl: number; dividends: number }>();
-  for (const r of [...holdings.map((h) => ({ currency: h.currency, pnl: h.realized_pnl, dividends: h.dividends })), ...closed.map((c) => ({ currency: c.currency, pnl: c.realized_pnl, dividends: c.dividends }))]) {
-    const cur = realized.get(r.currency) ?? { pnl: 0, dividends: 0 };
-    realized.set(r.currency, { pnl: cur.pnl + r.pnl, dividends: cur.dividends + r.dividends });
-  }
+  const closed: ClosedHolding[] = mapClosedRows(view.closed ?? []);
+  const realized_totals = realizedTotalsOf(holdings, closed);
 
   const closedRecords = led.records.closed_position ?? [];
   const legacyClosed: ClosedPosition[] = closedRecords.flatMap(r => {
@@ -723,16 +733,49 @@ async function assemble(
   const legacyRealized = new Map<CurrencyCode, number>();
   for (const r of legacyClosed) legacyRealized.set(r.currency, (legacyRealized.get(r.currency) ?? 0) + r.pnl);
 
+  const allTrades = view.trades ?? [];
+  const accounts: AccountSummary[] = (view.accounts ?? []).map((a) => {
+    const acctTrades = allTrades.filter((t) => accountLabel(t.account) === a.name);
+    const metrics = accountMetrics(a, quotes, acctTrades);
+    const acctClosed = mapClosedRows(a.closed ?? []);
+    return {
+      name: a.name,
+      broker: a.broker ?? "",
+      virtual: !!a.virtual,
+      record_id: a.record_id ?? null,
+      note: a.note ?? "",
+      fee_rates: a.fee_rates ?? EMPTY_FEE_RATES,
+      initial_cash: a.initial_cash ?? null,
+      cash_anchor: a.cash_anchor ?? null,
+      cash: a.cash ?? null,
+      trade_count: a.trade_count ?? acctTrades.length,
+      first_date: a.first_date ?? null,
+      last_date: a.last_date ?? null,
+      holdings: metrics.holdings,
+      home: metrics.home,
+      closed: acctClosed,
+      issues: a.issues ?? [],
+      realized: a.realized ?? [],
+      dividends: a.dividends ?? [],
+      realized_totals: realizedTotalsOf(metrics.holdings, acctClosed),
+      totals: metrics.totals,
+      total_assets: metrics.total_assets,
+      total_assets_note: metrics.total_assets_note,
+    };
+  });
+
   return {
     method: view.method, method_label: view.method_label, methods: view.methods,
     holdings,
     totals,
-    realized_totals: [...realized].map(([currency, v]) => ({ currency, pnl: round2(v.pnl)!, dividends: round2(v.dividends)! })),
+    realized_totals,
     cny,
-    trades: view.trades,
-    issues: view.issues,
+    fx,
+    accounts,
+    trades: allTrades,
+    issues: view.issues ?? [],
     closed,
-    legacy: view.legacy,
+    legacy: view.legacy ?? [],
     migration,
     migration_error: migrationError,
     unquoted: [...unquoted].map(([currency, count]) => ({ currency, count })),
@@ -759,28 +802,80 @@ async function reloadAfterWrite(method: CostMethod, done: string): Promise<Portf
   }
 }
 
+/** 写动作已经带回新视图：组装失败时同样按「已经写了」处理，别让人重做 */
+async function reloadFromView(view: HoldingsView, done: string, signal?: AbortSignal): Promise<PortfolioData> {
+  try {
+    return await assemble(view, null, false, null, signal);
+  } catch (e) {
+    throw new ApiError(`${done}，但重新读取持仓失败（${e instanceof Error ? e.message : String(e)}）。点「刷新」再读一次就行，不用重做`,
+      e instanceof ApiError ? e.status : 0, SAVED_REFRESH_FAILED);
+  }
+}
+
 /** 记一笔流水。表单检查与后端重放同口径;写进去以后持仓由重放重新算 */
 async function addTradeTo(form: TradeForm, method: CostMethod): Promise<PortfolioData> {
   const r = tradeRecord(form);
   if ("error" in r) throw new ApiError(r.error, 400, "bad_input");
-  await backend.ledgerSave("trade", r.record);
-  return reloadAfterWrite(method, "这笔已经记下");
+  const res = await backend.holdingsAct({ action: "trade_add", method, record: r.record });
+  return reloadFromView(res.view, "这笔已经记下");
+}
+
+/** 修改一笔流水(整条替换白名单字段;后端保留 created_at / migrated_from / 来源指纹) */
+async function updateTradeTo(id: string, form: TradeForm, method: CostMethod): Promise<PortfolioData> {
+  const r = tradeRecord(form);
+  if ("error" in r) throw new ApiError(r.error, 400, "bad_input");
+  const res = await backend.holdingsAct({ action: "trade_update", method, id, record: r.record });
+  return reloadFromView(res.view, "这笔流水已经改好");
+}
+
+async function removeTradesFrom(ids: string[], method: CostMethod, done: string): Promise<PortfolioData> {
+  const res = await backend.holdingsAct({ action: "trade_delete_many", method, ids });
+  return reloadFromView(res.view, done);
 }
 
 async function removeTradeFrom(id: string, method: CostMethod): Promise<PortfolioData> {
-  await backend.ledgerDelete("trade", id);
-  return reloadAfterWrite(method, "这笔流水已经删掉");
+  return removeTradesFrom([id], method, "这笔流水已经删掉");
+}
+
+async function removeTradesFromMany(ids: string[], method: CostMethod): Promise<PortfolioData> {
+  return removeTradesFrom(ids, method, `这 ${ids.length} 笔流水已经删掉`);
+}
+
+export interface SaveAccountResult { account: { id?: string; name?: string } & Record<string, unknown>; backup: string; renamed_trades: number }
+export interface DeleteAccountResult { removed_accounts: number; removed_trades: number; backup: string }
+
+/** 新建 / 修改投资账号(整条保存:表单必须带上所有当前字段;改名会连带改流水账号) */
+async function saveAccountTo(input: SaveAccountInput, method: CostMethod): Promise<{ data: PortfolioData; result: SaveAccountResult }> {
+  const res = await backend.holdingsAct({ action: "account_save", method, ...input });
+  const data = await reloadFromView(res.view, "投资账号已经保存");
+  return { data, result: res.result as SaveAccountResult };
+}
+
+/** 删除投资账号(账号下有交易时需明确传 delete_trades:true,后端先备份) */
+async function deleteAccountFrom(
+  input: { record_id?: string | null; name: string; delete_trades?: boolean }, method: CostMethod,
+): Promise<{ data: PortfolioData; result: DeleteAccountResult }> {
+  const body: { action: string; method: CostMethod; name: string; record_id?: string; delete_trades?: boolean } = {
+    action: "account_delete", method, name: input.name,
+  };
+  if (input.record_id) body.record_id = input.record_id;
+  if (input.delete_trades) body.delete_trades = true;
+  const res = await backend.holdingsAct(body);
+  const data = await reloadFromView(res.view, "投资账号已经删除");
+  return { data, result: res.result as DeleteAccountResult };
 }
 
 /** 冲突的旧持有记录:adopt = 按它补一笔期初持仓,discard = 删掉(后端都先备份) */
 async function resolveLegacyPosition(action: "adopt" | "discard", id: string, method: CostMethod): Promise<PortfolioData> {
   const r = await backend.holdingsAct({ action, id, method });
-  return assemble(r.view, r.result, false);
+  return assemble(r.view, r.result as MigrationResult, false);
 }
 
 /** 从表格导入:后端一次写进去(要么全写、要么全不写,先在本机数据库留备份),回新的持仓数据和这次导入了几笔、备份标识 */
-async function importTradesTo(rows: Record<string, unknown>[], method: CostMethod): Promise<{ data: PortfolioData; imported: { backup: string; imported: number } }> {
-  const r = await backend.holdingsImport(rows, method);
+async function importTradesTo(
+  rows: Record<string, unknown>[], method: CostMethod, opts: { account?: string; derive?: Record<string, unknown> } = {},
+): Promise<{ data: PortfolioData; imported: { backup: string; imported: number } }> {
+  const r = await backend.holdingsImport(rows, method, opts);
   const imported = { backup: r.imported.backup, imported: r.imported.imported };
   try {
     return { data: await assemble(r.view, null, false), imported };
@@ -886,7 +981,11 @@ export const api = {
   portfolio: (method: CostMethod = "average", opts: { signal?: AbortSignal } = {}) => portfolioOf(method, false, opts.signal),
   refreshPortfolio: (method: CostMethod = "average", opts: { signal?: AbortSignal } = {}) => portfolioOf(method, true, opts.signal),
   addTrade: addTradeTo,
+  updateTrade: updateTradeTo,
   removeTrade: removeTradeFrom,
+  removeTrades: removeTradesFromMany,
+  saveAccount: saveAccountTo,
+  deleteAccount: deleteAccountFrom,
   resolveLegacy: resolveLegacyPosition,
   importTrades: importTradesTo,
   /** 删旧版清仓记录(流水之前手记的) */

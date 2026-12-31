@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback, useRef, type CSSProperties, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Fragment, useState, useEffect, useCallback, useRef, type CSSProperties } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { Plus, ShieldCheck, RefreshCw, Loader2, Trash2, AlertCircle, Archive, ChevronDown, FileUp } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { PageTabs } from "@/components/ui/PageTabs";
@@ -9,9 +9,12 @@ import { EmptyState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { api, ApiError, SAVED_REFRESH_FAILED, type Holding, type PortfolioData } from "@/lib/api";
 import {
-  COST_METHOD_KEY, FIELDS_OF, TRADE_TYPES, TRADE_TYPE_LABELS, emptyTradeForm, readCostMethod, tradeDetail,
-  type CostMethod, type MigrationResult, type TradeForm, type TradeType,
+  COST_METHOD_KEY, DEFAULT_ACCOUNT, FIELDS_OF, TRADE_TYPES, TRADE_TYPE_LABELS, accountLabel, emptyTradeForm, estimateTradeFee, readCostMethod, tradeDetail,
+  type CostMethod, type FxRates, type MigrationResult, type TradeForm, type TradeType,
 } from "@/lib/holdings";
+import {
+  accountCny, accountDisplayTotals, accountUnquoted, hasFeeRates,
+} from "@/lib/accountSummary";
 import { cn } from "@/lib/utils";
 import { applyOrder, currencyRank, sortRows, visibleOrder, visibleSort, type SortDir, type SortValue } from "@/lib/tableSort";
 import { useTableSort } from "@/hooks/useTableSort";
@@ -24,6 +27,9 @@ import { PortfolioPerfCard, usePortfolioPerf } from "@/components/PortfolioPerf"
 import { ScenarioReplayCard, useScenarioReplay } from "@/components/ScenarioReplay";
 import { TradeCsvImport, type TradeImportDone } from "@/components/TradeCsvImport";
 import { BrokerStatementImport } from "@/components/BrokerStatementImport";
+import { AccountCards } from "@/components/AccountCards";
+import { AccountManager } from "@/components/AccountManager";
+import { TradeEditor } from "@/components/TradeEditor";
 import { perfContextText } from "@/lib/perfView";
 import { replayContextText } from "@/lib/replayView";
 import { xrayContextText } from "@/lib/xrayView";
@@ -34,6 +40,7 @@ import { currencyLabel } from "@/lib/marketSymbol";
 
 const REFRESH_MS = 30 * 60 * 1000; // 每半小时自动刷新
 const TRADES_SHOWN = 30;
+const EMPTY_FX: FxRates = { USD: null, HKD: null, date: null, fetched_at: null };
 // 🔴 容 null:行情拉不到时这些是 null,显示「—」而不是 0 —— 0 会看着像"正好不赚不亏"
 const pnlColor = (v: number | null) =>
   v == null ? "text-muted-foreground/40" : v > 0 ? "text-danger" : v < 0 ? "text-success" : "text-muted-foreground";
@@ -78,7 +85,6 @@ const FIELD_LABEL: Record<TradeType, Partial<Record<"shares" | "price" | "fee" |
 };
 type Sub = "perf" | "trades" | "xray" | "replay";
 
-/** `tabs`：放在页头下面的「自选 / 持仓」切换（这一页挂在「自选与持仓」里）。 */
 /** 给 AI 的一行持仓：没取到现价就直说，不写成「现价null 浮盈null」（第四轮审计 C4） */
 /** 持仓页登记给 AI 的上下文。Ashare Review Workbench:持仓、成本、盈亏都不发给 AI(见 brand.ts),只给一段说明 */
 export const portfolioAiContext = (full: string): string => (PERSONAL_TRADES_TO_AI ? full : PERSONAL_DATA_WITHHELD);
@@ -99,14 +105,17 @@ export function BackupNotice({ when, backup, extra }: { when: "改动前" | "导
   );
 }
 
-export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode; openImport?: boolean; initialData?: PortfolioData } = {}) {
+export function Portfolio({ openImport, initialData }: { openImport?: boolean; initialData?: PortfolioData } = {}) {
   // 隐私模式：自己的金额、股数、成交价显示成 ••••；现价是公开行情、百分比推不出本金，照常显示
   const { on: hide } = usePrivacyMode();
   const p = (text: string) => hideIf(hide, text);
   // 说明文字里夹着的股数、金额(「卖出 100 股,超过…」)按措辞遮
   const show = (text: string) => (hide ? maskPrivateText(text) : text);
+  const location = useLocation();
+  /** 深链 /portfolio?import=1 或 #import 直接展开交割单导入 */
+  const deepImport = !!openImport || new URLSearchParams(location.search).get("import") === "1" || location.hash === "#import";
   const [method, setMethod] = useState<CostMethod>(readCostMethod);
-  const [data, setData] = useState<PortfolioData | null>(initialData ?? null);
+  const [rawData, setRawData] = useState<PortfolioData | null>(initialData ?? null);
   const [err, setErr] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [form, setForm] = useState<TradeForm>(() => emptyTradeForm());
@@ -114,10 +123,19 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [confirmLegacy, setConfirmLegacy] = useState<{ id: string; action: "adopt" | "discard" } | null>(null);
   const [allTrades, setAllTrades] = useState(false);
+  /** 投资账号选择:null = 全部账户汇总 */
+  const [selectedAccount, setSelectedAccount] = useState<string | null>(null);
+  const [accountForm, setAccountForm] = useState<{ mode: "create" } | { mode: "edit"; name: string } | null>(null);
+  const [accountNotice, setAccountNotice] = useState<{ text: string; backup?: string } | null>(null);
+  const [importTarget, setImportTarget] = useState<string | null>(null);
+  /** 交易流水勾选(批量删除) / 行内编辑 / 批量删除二次确认 */
+  const [picked, setPicked] = useState<string[]>([]);
+  const [confirmBatch, setConfirmBatch] = useState(false);
+  const [editingTrade, setEditingTrade] = useState<string | null>(null);
   /** 「记一笔 / 导入」面板：没点过就跟着数据走 —— 一笔流水都没有时展开，有了就收起，省得每次打开先翻过一大块表单 */
   const [entryOpen, setEntryOpen] = useState<boolean | null>(null);
   /** 「导入交割单」独立入口:有流水时也能一键展开,不依赖先展开「记一笔 / 导入」 */
-  const [brokerOpen, setBrokerOpen] = useState(!!openImport);
+  const [brokerOpen, setBrokerOpen] = useState(!!deepImport);
   const [subPick, setSub] = useState<Sub>("perf");
   const set = (patch: Partial<TradeForm>) => setForm((f) => ({ ...f, ...patch }));
   const [notice, setNotice] = useState<MigrationResult | null>(null);
@@ -132,7 +150,7 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
     const d = await job;
     const m = d.migration;
     if (mounted.current && m && (m.backup || m.migrated.length || m.removed_stale.length || m.failed.length)) setNotice(m);
-    if (mounted.current && mine === seq.current) setData(d);
+    if (mounted.current && mine === seq.current) setRawData(d);
   };
 
   const load = useCallback(async (manual = false) => {
@@ -168,13 +186,46 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
     };
   }, [load]);
 
+  // 选中账号的视图数据:顶层 holdings/totals/trades/issues/closed/cny 等按选中账号覆盖;
+  // 全部账户时保持原样(后端顶层已经是全账号汇总)。旧持有记录不属于任何账号,始终显示。
+  const rawAccounts = rawData?.accounts ?? [];
+  const activeAccount = selectedAccount ? rawAccounts.find((a) => a.name === selectedAccount) ?? null : null;
+  const accountNames = rawAccounts.map((a) => a.name);
+  const activeAccountTrades = rawData && activeAccount ? (rawData.trades ?? []).filter((t) => accountLabel(t.account) === activeAccount.name) : null;
+  const data: PortfolioData | null = rawData && activeAccount ? {
+    ...rawData,
+    holdings: activeAccount.holdings,
+    totals: accountDisplayTotals(activeAccount),
+    realized_totals: activeAccount.realized_totals,
+    cny: accountCny(activeAccount, rawData.fx ?? EMPTY_FX),
+    trades: activeAccountTrades ?? [],
+    issues: activeAccount.issues,
+    closed: activeAccount.closed,
+    unquoted: accountUnquoted(activeAccount),
+  } : rawData;
+  const accountOptions = accountNames.length ? accountNames : [DEFAULT_ACCOUNT];
+  const formAccountName = accountOptions.includes(form.account.trim()) ? form.account.trim() : "";
+  const effectiveAccount = formAccountName || (activeAccount ? activeAccount.name : accountNames.includes(DEFAULT_ACCOUNT) ? DEFAULT_ACCOUNT : accountNames[0] ?? DEFAULT_ACCOUNT);
+
+  useEffect(() => {
+    setPicked([]);
+    setConfirmBatch(false);
+    setEditingTrade(null);
+  }, [selectedAccount]);
+  useEffect(() => {
+    if (activeAccount) setForm((f) => ({ ...f, account: activeAccount.name }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeAccount?.name]);
+
+  const onImportAccountChange = useCallback((name: string) => setImportTarget(name), []);
+
   const pickMethod = (m: CostMethod) => { saveMethod(m); setMethod(m); };
 
   const addTrade = async () => {
     setSaving(true); setErr(null);
     try {
-      await accept(api.addTrade(form, method));
-      setForm(emptyTradeForm(form.type));
+      await accept(api.addTrade({ ...form, account: effectiveAccount }, method));
+      setForm({ ...emptyTradeForm(form.type), account: effectiveAccount });
     } catch (e) {
       // 已经写进台账、只是重读失败：照样清表单，别让人再点一次记成两笔
       if (e instanceof ApiError && e.code === SAVED_REFRESH_FAILED) setForm(emptyTradeForm(form.type));
@@ -187,7 +238,7 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
   const removeTrade = async (id: string) => {
     if (confirmDel !== id) { setConfirmDel(id); return; }
     setConfirmDel(null);
-    try { await accept(api.removeTrade(id, method)); setErr(null); } catch (e) { setErr(savedButStale(e) ?? "删除流水失败，请重试"); }
+    try { await accept(api.removeTrade(id, method)); setPicked((prev) => prev.filter((x) => x !== id)); setErr(null); } catch (e) { setErr(savedButStale(e) ?? "删除流水失败，请重试"); }
   };
 
   const resolveLegacy = async (id: string, action: "adopt" | "discard") => {
@@ -201,6 +252,40 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
     if (confirmDel !== `closed:${id}`) { setConfirmDel(`closed:${id}`); return; }
     setConfirmDel(null);
     try { await accept(api.removeClosed(id, method)); setErr(null); } catch (e) { setErr(savedButStale(e) ?? "删除清仓记录失败，请重试"); }
+  };
+
+  const estimateFee = () => {
+    const acct = rawAccounts.find((a) => a.name === effectiveAccount) ?? null;
+    const est = estimateTradeFee({ type: form.type, shares: form.shares, price: form.price }, acct?.fee_rates ?? null);
+    if (est === null) { setErr("请先填好数量和成交价，再按账号费率估算"); return; }
+    set({ fee: String(est) });
+    setErr(null);
+  };
+
+  const togglePicked = (id: string) => {
+    setConfirmBatch(false);
+    setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleAllShown = (ids: string[]) => {
+    setConfirmBatch(false);
+    setPicked((prev) => {
+      const all = ids.length > 0 && ids.every((id) => prev.includes(id));
+      return all ? prev.filter((id) => !ids.includes(id)) : [...new Set([...prev, ...ids])];
+    });
+  };
+
+  const removePicked = async () => {
+    if (!picked.length) return;
+    if (!confirmBatch) { setConfirmBatch(true); return; }
+    const ids = picked;
+    setConfirmBatch(false);
+    try { await accept(api.removeTrades(ids, method)); setPicked([]); setErr(null); }
+    catch (e) {
+      const stale = savedButStale(e);
+      if (stale) { setPicked([]); setErr(stale); }
+      else setErr("删除所选流水失败，请重试");
+    }
   };
 
   const holdings = data?.holdings || [];
@@ -217,7 +302,7 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
   const extraTotals = (data?.realized_totals ?? []).filter((r) => !totals.some((t) => t.currency === r.currency)
     && (r.pnl !== 0 || r.dividends !== 0 || unquotedOf(r.currency) > 0));
   const xray = usePortfolioXray(holdings);
-  const perf = usePortfolioPerf(trades);
+  const perf = usePortfolioPerf(trades, activeAccount?.name ?? null);
   const replay = useScenarioReplay(holdings);
   // 持仓明细：点表头排序；「调整顺序」自己排先后（和首页共用，只记在本机浏览器）
   const { sort: savedHoldSort, onSort: onHoldSort, setSort: setHoldSort } = useTableSort("vr-sort-holdings", HOLD_KEYS);
@@ -241,8 +326,8 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
     if (entryOpen === null && data !== null) setEntryOpen(trades.length === 0 && legacy.length === 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
-  // 深链再次带 import=1 进来时保持导入卡片展开
-  useEffect(() => { if (openImport) setBrokerOpen(true); }, [openImport]);
+  // 深链再次带 import=1 / #import 进来时保持导入卡片展开
+  useEffect(() => { if (deepImport) setBrokerOpen(true); }, [deepImport]);
   // 持仓明细下面的四块分页显示；没有的那块（没流水就没收益表现，没持仓就没体检和回放）不给分页
   const subs = ([
     trades.length > 0 && { key: "perf", label: "收益表现" },
@@ -265,18 +350,20 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
 
   useAiPage({
     key: "portfolio",
-    title: "我的持仓",
+    title: "持仓",
     context: aiContext,
     suggestions: PERSONAL_TRADES_TO_AI ? ["我的持仓集中在哪些方向", "结构上有什么风险", "帮我梳理一下"] : ["持仓集中度一般怎么看", "怎么给自己定止损和仓位规矩"],
   });
 
   const fields = FIELDS_OF[form.type];
+  const formAccount = rawAccounts.find((a) => a.name === effectiveAccount) ?? null;
+  const canEstimateFee = hasFeeRates(formAccount?.fee_rates) && (form.type === "buy" || form.type === "sell") && form.fee.trim() === "";
   const input = "rounded-lg border border-border bg-black/20 px-3 py-2 text-sm outline-none focus:border-primary/50";
 
   return (
     <div>
       <PageHeader
-        title="我的持仓"
+        title="持仓"
         actions={
           <div className="flex items-center gap-2">
             <button type="button" onClick={() => setBrokerOpen(true)} aria-expanded={brokerShown} aria-controls="broker-import-entry"
@@ -297,12 +384,67 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
           </div>
         }
       />
-      {tabs}
 
       <div className="mb-4 flex items-start gap-2 rounded-lg border border-success/25 bg-success/5 p-3 text-xs text-muted-foreground">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" />
         <span>交易流水<b className="text-foreground">保存在本地</b>，不进仓库。截图／表格转写会把所选文件内容发给已连接的 AI；行情和汇率查询会发送标的代码。不提供标的或买卖建议。</span>
       </div>
+
+      {rawData !== null && (
+        <section className="mb-4">
+          {accountForm && (accountForm.mode === "create" || rawAccounts.some((a) => a.name === accountForm.name)) && (
+            <AccountManager
+              key={accountForm.mode === "edit" ? accountForm.name : "new"}
+              method={method}
+              hide={hide}
+              account={accountForm.mode === "edit" ? rawAccounts.find((a) => a.name === accountForm.name) ?? null : null}
+              onCancel={() => setAccountForm(null)}
+              onSaved={(d, result) => {
+                const oldName = accountForm?.mode === "edit" ? accountForm.name : null;
+                const newName = typeof result.account.name === "string" ? result.account.name : null;
+                if (oldName && newName && oldName !== newName) setSelectedAccount((cur) => (cur === oldName ? newName : cur));
+                setAccountForm(null);
+                setErr(null);
+                const renamed = typeof result.renamed_trades === "number" ? result.renamed_trades : 0;
+                setAccountNotice({
+                  text: renamed > 0 ? `账号已保存，改名连带更新了 ${renamed} 笔流水的账号。` : "账号已保存。",
+                  ...(typeof result.backup === "string" && result.backup ? { backup: result.backup } : {}),
+                });
+                void accept(Promise.resolve(d));
+              }}
+              onDeleted={(d, result, name) => {
+                if (selectedAccount === name) setSelectedAccount(null);
+                setAccountForm(null);
+                setErr(null);
+                const removedTrades = typeof result.removed_trades === "number" ? result.removed_trades : 0;
+                setAccountNotice({
+                  text: `账号「${name}」已删除${removedTrades > 0 ? `（连同 ${removedTrades} 笔交易）` : ""}。`,
+                  ...(typeof result.backup === "string" && result.backup ? { backup: result.backup } : {}),
+                });
+                void accept(Promise.resolve(d));
+              }}
+            />
+          )}
+          <AccountCards
+            accounts={rawAccounts}
+            selected={activeAccount ? activeAccount.name : null}
+            hide={hide}
+            realizedTotals={rawData.realized_totals}
+            onSelect={(name) => setSelectedAccount(name)}
+            onEdit={(name) => setAccountForm({ mode: "edit", name })}
+            onCreate={() => setAccountForm({ mode: "create" })}
+          />
+          {accountNotice && (
+            <div role="status" className="mt-3 flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs text-muted-foreground">
+              <Archive className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+              <div>
+                <p>{accountNotice.text}</p>
+                {accountNotice.backup && <BackupNotice when="改动前" backup={accountNotice.backup} />}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {migration && (
         <div role="status" className="mb-4 flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs text-muted-foreground">
@@ -447,7 +589,7 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
       {/* 录入：收起时用 hidden 藏着而不是卸载 —— 填了一半的表单、选好的导入文件都还在 */}
       <div id="portfolio-entry" hidden={!entryShown}>
       <PositionImport existingCodes={holdings.map(h => h.code)} onFill={values => {
-        setForm({ ...emptyTradeForm("opening"), symbol: values.symbol, shares: values.shares, price: values.cost });
+        setForm({ ...emptyTradeForm("opening"), account: effectiveAccount, symbol: values.symbol, shares: values.shares, price: values.cost });
       }} />
       <GlassCard className="mb-4">
         <h3 className="mb-3 text-sm font-semibold">记一笔</h3>
@@ -460,6 +602,12 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
           ))}
         </div>
         <div className="flex flex-wrap items-end gap-2">
+          <div>
+            <label className="mb-1 block text-xs text-muted-foreground">账号</label>
+            <select aria-label="账号" value={effectiveAccount} onChange={(e) => set({ account: e.target.value })} className={cn(input, "w-36")}>
+              {accountOptions.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </div>
           <div>
             <label className="mb-1 block text-xs text-muted-foreground">代码 / 名称 / 拼音</label>
             <SymbolSearch value={form.symbol} onChange={(v) => set({ symbol: v })} onPick={(m) => { if (!form.name.trim()) set({ name: m.name }); }}
@@ -484,6 +632,12 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
               </div>
             );
           })}
+          {canEstimateFee && (
+            <button type="button" onClick={estimateFee}
+              className="rounded-lg border border-border px-2.5 py-2 text-xs text-muted-foreground hover:text-foreground">
+              按账号费率估算
+            </button>
+          )}
           <label className="block text-xs text-muted-foreground">名称（选填）
             <input aria-label="公司名称" value={form.name} onChange={e => set({ name: e.target.value })} maxLength={40} placeholder="便于查找" className={cn(input, "mt-1 block w-32")} />
           </label>
@@ -497,11 +651,17 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
             placeholder="当时的判断、要留意什么…" className={cn(input, "mt-1 block w-full")} />
         </label>
       </GlassCard>
-      <TradeCsvImport method={method} hide={hide} onDone={(d, r) => { setErr(null); setImported(r); void accept(Promise.resolve(d)); }} />
+      <TradeCsvImport method={method} hide={hide} account={activeAccount?.name} onDone={(d, r) => { setErr(null); setImported(r); void accept(Promise.resolve(d)); }} />
       </div>
       {/* 交割单导入独立卡片:首屏「导入交割单」按钮或深链可展开;空台账时随录入面板一起默认显示 */}
       <div id="broker-import-entry" hidden={!brokerShown}>
-        <BrokerStatementImport method={method} hide={hide} onDone={(d) => { setErr(null); void accept(Promise.resolve(d)); }} />
+        <BrokerStatementImport method={method} hide={hide} account={activeAccount?.name} accounts={accountNames} accountDetails={rawAccounts}
+          onAccountChange={onImportAccountChange}
+          onDone={(d) => {
+            setErr(null);
+            if (!selectedAccount && importTarget) setSelectedAccount(importTarget);
+            void accept(Promise.resolve(d));
+          }} />
       </div>
 
       {err && (
@@ -589,11 +749,18 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
 
       {/* 流水、已卖光、旧清仓记录 */}
       {sub === "trades" && <>
-      <div className="mb-2 flex items-center justify-between">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-muted-foreground">交易流水（{trades.length} 笔）</h3>
-        {trades.length > TRADES_SHOWN && (
-          <button onClick={() => setAllTrades((v) => !v)} className="text-xs text-primary">{allTrades ? `只看最近 ${TRADES_SHOWN} 笔` : `显示全部 ${trades.length} 笔`}</button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => void removePicked()} disabled={picked.length === 0}
+            className={cn("rounded-lg border px-2.5 py-1 text-xs disabled:opacity-50",
+              confirmBatch ? "border-destructive/50 text-destructive" : "border-border text-muted-foreground hover:text-destructive")}>
+            {confirmBatch ? `再按一次确认删除所选（${picked.length} 笔，会先备份）` : `删除所选（${picked.length}）`}
+          </button>
+          {trades.length > TRADES_SHOWN && (
+            <button onClick={() => setAllTrades((v) => !v)} className="text-xs text-primary">{allTrades ? `只看最近 ${TRADES_SHOWN} 笔` : `显示全部 ${trades.length} 笔`}</button>
+          )}
+        </div>
       </div>
       <GlassCard className="mb-4">
         {trades.length === 0 ? (
@@ -603,26 +770,58 @@ export function Portfolio({ tabs, openImport, initialData }: { tabs?: ReactNode;
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border/50 text-left text-xs text-muted-foreground">
-                  {["日期", "类型", "名称", "明细", "备注", ""].map((h, i) => <th key={i} className="whitespace-nowrap px-2 py-2 font-medium">{h}</th>)}
+                  <th className="px-2 py-2 font-medium">
+                    <input type="checkbox" aria-label="选择当前显示的全部流水"
+                      checked={shownTrades.length > 0 && shownTrades.every((t) => picked.includes(t.id))}
+                      onChange={() => toggleAllShown(shownTrades.map((t) => t.id))} />
+                  </th>
+                  {["日期", "类型", "账号", "名称", "明细", "备注", "操作"].map((h) => <th key={h} className="whitespace-nowrap px-2 py-2 font-medium">{h}</th>)}
                 </tr>
               </thead>
               <tbody>
                 {shownTrades.map((t) => (
-                  <tr key={t.id} className={cn("border-b border-border/30", issues.some((i) => i.id === t.id) && "bg-primary/5")}>
-                    <td className="whitespace-nowrap px-2 py-2 font-mono text-muted-foreground">{t.date}</td>
-                    <td className="whitespace-nowrap px-2 py-2">{TRADE_TYPE_LABELS[t.type as TradeType] ?? t.type}</td>
-                    <td className="px-2 py-2">
-                      <span className="font-medium">{t.name || nameOf(t.symbol)}</span>
-                      <span className="ml-1.5 font-mono text-xs text-muted-foreground/60">{t.symbol}</span>
-                    </td>
-                    <td className="px-2 py-2 font-mono text-xs text-muted-foreground">{p(tradeDetail(t))}</td>
-                    <td className="max-w-xs whitespace-pre-wrap break-words px-2 py-2 text-xs text-muted-foreground">{show(t.note)}</td>
-                    <td className="whitespace-nowrap px-2 py-2">
-                      <button onClick={() => removeTrade(t.id)} className={cn("text-xs", confirmDel === t.id ? "text-destructive" : "text-muted-foreground/50 hover:text-destructive")} title="删除这笔">
-                        {confirmDel === t.id ? "再按一次删除" : <Trash2 className="h-3.5 w-3.5" />}
-                      </button>
-                    </td>
-                  </tr>
+                  <Fragment key={t.id}>
+                    <tr className={cn("border-b border-border/30", issues.some((i) => i.id === t.id) && "bg-primary/5")}>
+                      <td className="px-2 py-2">
+                        <input type="checkbox" checked={picked.includes(t.id)} onChange={() => togglePicked(t.id)}
+                          aria-label={`选择 ${t.date} ${TRADE_TYPE_LABELS[t.type as TradeType] ?? t.type} ${t.symbol}`} />
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-2 font-mono text-muted-foreground">{t.date}</td>
+                      <td className="whitespace-nowrap px-2 py-2">{TRADE_TYPE_LABELS[t.type as TradeType] ?? t.type}</td>
+                      <td className="whitespace-nowrap px-2 py-2 text-xs text-muted-foreground">{accountLabel(t.account)}</td>
+                      <td className="px-2 py-2">
+                        <span className="font-medium">{t.name || nameOf(t.symbol)}</span>
+                        <span className="ml-1.5 font-mono text-xs text-muted-foreground/60">{t.symbol}</span>
+                      </td>
+                      <td className="px-2 py-2 font-mono text-xs text-muted-foreground">{p(tradeDetail(t))}</td>
+                      <td className="max-w-xs whitespace-pre-wrap break-words px-2 py-2 text-xs text-muted-foreground">{show(t.note)}</td>
+                      <td className="whitespace-nowrap px-2 py-2">
+                        <div className="flex items-center gap-2">
+                          <button type="button" onClick={() => setEditingTrade(editingTrade === t.id ? null : t.id)}
+                            className="text-xs text-muted-foreground hover:text-foreground">
+                            {editingTrade === t.id ? "收起修改" : "修改"}
+                          </button>
+                          <button onClick={() => removeTrade(t.id)} className={cn("text-xs", confirmDel === t.id ? "text-destructive" : "text-muted-foreground/50 hover:text-destructive")} title="删除这笔">
+                            {confirmDel === t.id ? "再按一次删除" : <Trash2 className="h-3.5 w-3.5" />}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                    {editingTrade === t.id && (
+                      <tr className="border-b border-border/30">
+                        <td colSpan={8} className="px-2 py-3">
+                          <TradeEditor key={t.id} trade={t} accounts={accountNames} hide={hide} method={method}
+                            onCancel={() => setEditingTrade(null)}
+                            onSaved={(d, message) => {
+                              setEditingTrade(null);
+                              if (message) { setErr(message); return; }
+                              setErr(null);
+                              if (d) void accept(Promise.resolve(d));
+                            }} />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

@@ -8,7 +8,7 @@
  * 🔴 分页与排序都在服务端做，这里只把 page / sort 原样交给页面回调。
  */
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { RotateCcw } from "lucide-react";
+import { BadgeAlert, RotateCcw } from "lucide-react";
 import { Caliber } from "@/shortline/Caliber";
 import { Pagination } from "@/components/ui/Pagination";
 import { SortTh } from "@/components/ui/SortTh";
@@ -47,6 +47,7 @@ export const STOCK_REVIEW_CALIBER = [
   "三池主字段按本地历史库原列展示；缺失字段优先取东财参考池，再按日线量价推导（流通市值 = 收盘 × 成交量 ÷ 换手率）；推导 / 参考池补齐值不回写原表。",
   "全市场只展示涨跌幅严格大于 5% 或严格小于 -5% 的个股；正好 +5% / -5% 以及中间的涨跌不在此页列出。",
   "取不到的字段返回 null，界面显示「—」并说明缺失原因，不填 0；红涨绿跌。",
+  "ST 股默认剔除（优先按当日 daily.is_st；缺失时用东财参考池 is_st、dt_pool.是否ST、名称含 ST 或原因含 ST板块 兜底）；点「显示 ST」才包含 ST，页签计数、筛选数量与分页同步变化。",
   "金额按万 / 亿显示，成交量按万手（1 手 = 100 股），换手率 / 振幅 / 封成比 / 竞价占比按百分数 2 位小数，时间 HH:MM:SS。",
   "竞价金额来自本地集合竞价表，覆盖不到该日时暂缺；打开分时图时会从 09:30 / 15:00 分钟柱补出该股竞价金额。",
 ].join("\n");
@@ -501,8 +502,10 @@ export interface StockReviewPanelProps {
   pageSize: number;
   sort: SortState | null;
   selectedCode?: string | null;
+  includeSt?: boolean;
   onPoolChange?: (pool: PoolKey) => void;
   onFilterChange?: (filter: PoolFilter) => void;
+  onIncludeStChange?: (includeSt: boolean) => void;
   onSort?: (key: string, firstDir?: SortDir) => void;
   onSortReset?: () => void;
   onPageChange?: (page: number) => void;
@@ -514,8 +517,8 @@ export interface StockReviewPanelProps {
 
 /** 页面主体展示块：池页签 + 全市场筛选 + 竞价缺口 + 工具条 + 表格 + 分页 + gaps/source */
 export function StockReviewPanel({
-  data, pool, filter, pageSize, sort, selectedCode,
-  onPoolChange, onFilterChange, onSort, onSortReset, onPageChange, onPageSizeChange, onSelect, toolbarExtra,
+  data, pool, filter, pageSize, sort, selectedCode, includeSt = false,
+  onPoolChange, onFilterChange, onIncludeStChange, onSort, onSortReset, onPageChange, onPageSizeChange, onSelect, toolbarExtra,
 }: StockReviewPanelProps) {
   const counts = data.counts ?? { zt: 0, zb: 0, dt: 0, all: 0, up: 0, down: 0 };
   const gaps = Array.isArray(data.gaps) ? data.gaps : [];
@@ -528,7 +531,24 @@ export function StockReviewPanel({
     <div className="space-y-3" id="stock-review-panel" role="tabpanel"
       aria-labelledby={`stock-review-tab-${pool}`}>
       <div className="glass p-3">
-        <PoolTabs value={pool} counts={counts} onChange={onPoolChange} />
+        <div className="flex flex-wrap items-center gap-2">
+          <PoolTabs value={pool} counts={counts} onChange={onPoolChange} />
+          <button
+            type="button"
+            aria-pressed={includeSt}
+            onClick={() => onIncludeStChange?.(!includeSt)}
+            title="默认剔除 ST 股；选中后显示 ST 股（页签计数、筛选与分页同步包含 ST）"
+            className={cn(
+              "ml-auto inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors",
+              includeSt
+                ? "border-warning/50 bg-warning/15 font-medium text-warning"
+                : "border-border/60 text-muted-foreground hover:border-warning/40 hover:text-foreground",
+            )}
+          >
+            <BadgeAlert className="h-3.5 w-3.5" aria-hidden="true" />
+            显示 ST
+          </button>
+        </div>
         {pool === "all" && <MarketFilter value={filter} counts={counts} onChange={onFilterChange} />}
       </div>
 

@@ -26,6 +26,8 @@ export const router = createBrowserRouter([
       { path: "/shortline/:tab", lazy: async () => ({ Component: (await import("@/pages/Shortline")).Shortline }) },
       { path: "/stock-review", lazy: async () => ({ Component: (await import("@/pages/StockReview")).StockReview }) },
       { path: "/stock-linkage", lazy: async () => ({ Component: (await import("@/pages/StockLinkage")).StockLinkage }) },
+      { path: "/watchlist", lazy: async () => ({ Component: (await import("@/pages/Watchlist")).Watchlist }) },
+      { path: "/portfolio", lazy: async () => ({ Component: (await import("@/pages/Portfolio")).Portfolio }) },
       { path: "/journal", lazy: async () => ({ Component: (await import("@/pages/Journal")).Journal }) },
       { path: "/journal/:tab", lazy: async () => ({ Component: (await import("@/pages/Journal")).Journal }) },
       { path: "/daily-review", lazy: async () => ({ Component: (await import("@/pages/DailyReview")).DailyReview }) },
@@ -47,11 +49,9 @@ export const router = createBrowserRouter([
       { path: "/notes", lazy: async () => ({ Component: (await import("@/pages/Notes")).Notes }) },
       { path: "/inbox", lazy: async () => ({ Component: (await import("@/pages/Inbox")).Inbox }) },
       { path: "/settings", element: <Settings /> },
-      // 旧地址保留兼容（收藏的书签、旧提醒里的链接）：自选和持仓并成「自选与持仓」。
+      // 旧地址保留兼容（收藏的书签、旧提醒里的链接）：/my-stocks 由 MyStocks 自己按 ?tab= 跳到自选或持仓。
       // 多空辩论 10-09 又回到单独一页（/debate）；个股页旧的 ?tab=debate 由个股页自己跳过去。
       { path: "/stock-data", element: <Moved to="/research" /> },
-      { path: "/watchlist", element: <Moved to="/my-stocks" tab="watch" /> },
-      { path: "/portfolio", element: <Moved to="/my-stocks" tab="hold" /> },
     ],
   },
 ], { basename: ROUTER_BASENAME });

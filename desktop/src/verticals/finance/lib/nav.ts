@@ -9,11 +9,11 @@
  * - 新闻热榜是一级组：新闻快讯 + 平台热榜（聚合东财 / 股吧人气榜与同花顺热榜）。
  * 页面里自己的小分类（资讯来源、GPU 租金、持仓里的收益 / 流水 / 体检 / 回放）只在页面里切，不占侧栏。
  *
- * 顺序按炒股的人每天的先后（Simon 2026-10-09 定）：先看自己的股票怎么样（首页），再复盘，再看新闻热榜、做产业研究，
- * 最后才是我的股票；候选池放研究工具最后。
- * Ashare Review Workbench 偏短线（Simon 2026-10-10 定）：复盘一组里情绪复盘排第一，点「复盘」直接进情绪复盘；
+ * 顺序按炒股的人每天的先后：先看自己的股票怎么样（首页），再复盘，再看新闻热榜、做产业研究；
+ * 候选池放研究工具最后。事件日历和提醒各自是一级栏目（不再挂在「我的股票」下面）。
+ * Ashare Review Workbench 偏短线：复盘一组里情绪复盘排第一，点「复盘」直接进情绪复盘；
  * 首页和复盘之间加「盯盘」一组（实时动态 / 竞价与盘中），盘中先看这里；
- * 复盘后面接「交易日志」（一个页面，页内再分交易记录 / 风险与纪律 / 复查 / 模式卡）：复完盘对照自己的单子。
+ * 「交易日志」把自选、持仓放在最左边（点组名默认进自选），后面才是交易记录（页内再分记录 / 风险与纪律 / 复查 / 模式卡）。
  */
 export const NAV_ICONS = [
   "Home", "Swords", "Activity", "Flame", "Zap", "Gavel", "Radar", "Thermometer", "LayoutGrid", "CandlestickChart",
@@ -53,7 +53,11 @@ export const NAV_SECTIONS: NavSection[] = [
     { to: "/stock-linkage", label: "分时联动", icon: "Radar" },
     { to: "/daily-review", label: "每日复盘", icon: "Activity" },
   ] },
-  { label: "交易日志", icon: "BookOpenCheck", pages: [{ to: "/journal", label: "交易日志", icon: "BookOpenCheck" }] },
+  { label: "交易日志", icon: "BookOpenCheck", pages: [
+    { to: "/watchlist", label: "自选", icon: "Star" },
+    { to: "/portfolio", label: "持仓", icon: "Wallet" },
+    { to: "/journal", label: "交易记录", icon: "BookOpenCheck" },
+  ] },
   { label: "新闻热榜", icon: "Newspaper", pages: [
     { to: "/news-flash", label: "新闻快讯", icon: "Newspaper" },
     { to: "/hot-rank", label: "平台热榜", icon: "Flame" },
@@ -75,11 +79,8 @@ export const NAV_SECTIONS: NavSection[] = [
       { to: "/notes", label: "研究记录", icon: "NotebookPen" },
     ] },
   ] },
-  { label: "我的股票", icon: "Star", pages: [
-    { to: "/my-stocks", label: "自选与持仓", icon: "Wallet" },
-    { to: "/calendar", label: "事件日历", icon: "CalendarDays" },
-    { to: "/inbox", label: "提醒", icon: "Bell" },
-  ] },
+  { label: "事件日历", icon: "CalendarDays", pages: [{ to: "/calendar", label: "事件日历", icon: "CalendarDays" }] },
+  { label: "提醒", icon: "Bell", pages: [{ to: "/inbox", label: "提醒", icon: "Bell" }] },
   { label: "设置", icon: "Settings", pages: [{ to: "/settings", label: "设置", icon: "Settings" }], pinned: true },
 ];
 

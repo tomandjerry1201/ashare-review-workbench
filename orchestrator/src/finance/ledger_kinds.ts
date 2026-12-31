@@ -89,6 +89,7 @@ export const FINANCE_FIELD_LABELS: Record<string, string> = {
   trade_id: "所属交易", playbook: "打法", as_planned: "按计划", planned_stop: "计划止损价", planned_target: "计划目标价",
   pnl_pct: "盈亏 %", planned_at: "标注时间",
   commission_rate: "佣金费率", commission_min: "单笔佣金最低", stamp_tax_rate: "印花税", transfer_fee_rate: "过户费",
+  regulatory_rate: "规费费率", initial_cash: "初始金额", cash_anchor_date: "现金锚定日", cash_anchor_amount: "锚定日现金余额",
   max_loss_per_trade_pct: "单笔最大亏损 %", max_loss_per_day_pct: "单日最大亏损 %", max_positions: "最多同时持仓",
   max_trades_per_day: "单日最多开仓", pause_after_losses: "连亏几笔后停手", max_unplanned_ratio: "计划外占比上限", equity_base: "账户规模",
   versions: "版本", version: "版本号", since: "生效日", changes: "改了什么", saved_at: "保存时间",
@@ -108,7 +109,7 @@ export const FINANCE_ENUM_LABELS: Record<string, string> = {
 };
 
 /**
- * 🔴 `hiddenFromAssistant: true` 的六种(清仓、交易流水、持有、交易标注、交易日志设置、模式卡)是用户自己的成交与持仓,
+ * 🔴 `hiddenFromAssistant: true` 的七种(清仓、交易流水、持有、投资账号、交易标注、交易日志设置、模式卡)是用户自己的成交与持仓,
  *    **不交给模型**:聊天助手读台账时看不到它们,页面也不把它们放进发给 AI 的页面上下文(沿用旧版 VA「个人交易记录不接入任何 AI」)。
  *    自选、笔记、论点、判据、复盘这些可以给模型看。新增种类时想清楚放哪边。
  */
@@ -188,6 +189,32 @@ export const FINANCE_LEDGER_KINDS: Record<string, LedgerKindDef> = {
       note: TEXT(1000),
     },
     required: ["symbol", "shares", "cost"],
+  },
+
+  /**
+   * 投资账号:多账号持仓的账号档案(券商、初始金额 / 现金锚定、费率)。
+   * 交易流水用 `trade.account` 归到账号名下(空 = 默认账户);本表只存账号级的设置,不存持仓与成交。
+   * `cash_anchor_date` + `cash_anchor_amount` 成对使用:锚定日当天的现金余额,之后只有严格晚于锚定日的流水才增减现金;
+   * 两者都没有时才用 `initial_cash + 全部流水净现金流`。
+   * 🔴 账号名、余额、费率都是用户自己的账目信息,同成交持仓一样不交给模型。
+   */
+  investment_account: {
+    label: "投资账号",
+    hiddenFromAssistant: true,
+    properties: {
+      name: { type: "string", minLength: 1, maxLength: 40, pattern: "\\S" },
+      broker: TEXT(40),
+      initial_cash: { type: "number", minimum: 0 },
+      cash_anchor_date: DATE,
+      cash_anchor_amount: { type: "number" },
+      commission_rate: { type: "number", minimum: 0, maximum: 1 },
+      commission_min: { type: "number", minimum: 0 },
+      stamp_tax_rate: { type: "number", minimum: 0, maximum: 1 },
+      transfer_fee_rate: { type: "number", minimum: 0, maximum: 1 },
+      regulatory_rate: { type: "number", minimum: 0, maximum: 1 },
+      note: TEXT(1000),
+    },
+    required: ["name"],
   },
 
   /** 论点:为什么持有 / 为什么关注。**这是经营闭环的地基** —— 没有它就谈不上"偏离" */

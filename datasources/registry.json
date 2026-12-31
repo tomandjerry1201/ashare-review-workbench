@@ -3289,6 +3289,51 @@
       "notes": "start 缺省 = 今天,上游默认看 7 天;证据按重要度取前 30。上游 a-stock-data §15"
     },
     {
+      "id": "cls_calendar",
+      "title": "财联社财经日历(经济数据 / 事件)",
+      "layer": "15 数据日历",
+      "market": [
+        "CN"
+      ],
+      "source": "cls",
+      "compliance": "cn-public",
+      "module": "cls",
+      "function": "calendar_list",
+      "mapper": "cls_calendar_map",
+      "mapper_module": "mappers_cn",
+      "endpoint_label": "cls.cn/api/calendar/web/list",
+      "symbol_kind": "none",
+      "stages": {},
+      "enabled": true,
+      "args": {},
+      "libs": [
+        "requests"
+      ],
+      "cache_max_age_sec": 1800,
+      "notes": "财联社投资日历,返回未来约 13-19 天;calendar_time 已是北京时间;type 1=经济数据 2=事件;每条事件一条证据(calendar_econ / calendar_event),note 为 KV(time/country/star/previous/forecast/actual/unit/period);空数据 partial,结构变化 failed"
+    },
+    {
+      "id": "fed_fomc_calendar",
+      "title": "美联储 FOMC 议息会议日历(决议日按北京时间)",
+      "layer": "15 数据日历",
+      "market": [
+        "US"
+      ],
+      "source": "federalreserve",
+      "compliance": "S",
+      "module": "datacal",
+      "function": "fed_fomc_calendar",
+      "mapper": "fed_fomc_calendar_map",
+      "mapper_module": "mappers_datacal",
+      "endpoint_label": "federalreserve.gov/json/calendar.json + monetarypolicy/fomccalendars.htm",
+      "symbol_kind": "none",
+      "stages": {},
+      "enabled": true,
+      "args": {},
+      "cache_max_age_sec": 21600,
+      "notes": "当年从 calendar.json(UTF-8 BOM)取 FOMC Meeting,>= 当前年份从 fomccalendars.htm 补(含 2027);会议最后一天为决议日,美东时刻经 zoneinfo America/New_York→Asia/Shanghai 折算北京时间(自动夏令时);页面无时刻按美东 14:00 惯例并在 note 声明;解析不到任何日期即 failed"
+    },
+    {
       "id": "cn_commodity_futures",
       "title": "产业温度计 · 上游大宗期货(新浪连续合约:沪铜 / 沪锡 / 沪铝 / 沪镍 / 工业硅)",
       "layer": "13 产业温度计",

@@ -28,7 +28,7 @@ import type { ShareCardResult } from "./shareCard.ts";
 import type { VerdictResult } from "./verdicts.ts";
 import type { AuditReport, HeadCheck } from "./auditView.ts";
 import type { RunCompareResult } from "./runCompareView.ts";
-import type { CostMethod, HoldingsView, ImportPreviewRow, MigrationResult, TradeIssue } from "./holdings.ts";
+import type { CostMethod, HoldingsView, ImportPreviewRow, TradeIssue } from "./holdings.ts";
 import type { JournalView } from "./journal.ts";
 import type { VaImportInfo, VaImportPreview, VaImportResult } from "./vaImport.ts";
 import type { ReportSource, ToolReceipt } from "./chatSources.ts";
@@ -471,11 +471,14 @@ export const backend = {
   notifyTest: (channel: string) =>
     call<{ channel: string; ok: boolean; error?: string }>("/notify/test", { method: "POST", body: JSON.stringify({ channel }) }),
 
-  /** 事件日历:自选和持仓的公司事件 + 台账日子 + 宏观;refresh=true 不用缓存 */
-  calendar: (opts: { days?: number; refresh?: boolean } = {}) => {
+  /** 事件日历:自选和持仓的公司事件 + 台账日子 + 宏观 / 财经日历 / 美联储;refresh=true 不用缓存 */
+  calendar: (opts: { days?: number; from?: string; to?: string; refresh?: boolean; macro?: boolean } = {}) => {
     const q = new URLSearchParams();
     if (opts.days) q.set("days", String(opts.days));
+    if (opts.from) q.set("from", opts.from);
+    if (opts.to) q.set("to", opts.to);
     if (opts.refresh) q.set("refresh", "1");
+    if (opts.macro === false) q.set("macro", "0");
     const qs = q.toString();
     return call<CalendarResult>(`/view/calendar${qs ? `?${qs}` : ""}`);
   },
@@ -539,6 +542,7 @@ export const backend = {
     date?: string | null;
     pool?: PoolKey;
     filter?: PoolFilter;
+    include_st?: boolean;
     page?: number;
     page_size?: number;
     sort?: string | null;
@@ -549,6 +553,7 @@ export const backend = {
     if (query.date) qs.set("date", query.date);
     if (query.pool) qs.set("pool", query.pool);
     if (query.filter) qs.set("filter", query.filter);
+    if (query.include_st !== undefined) qs.set("include_st", query.include_st ? "1" : "0");
     if (query.page !== undefined) qs.set("page", String(query.page));
     if (query.page_size !== undefined) qs.set("page_size", String(query.page_size));
     if (query.sort) qs.set("sort", query.sort);
@@ -612,19 +617,37 @@ export const backend = {
   holdings: (method: CostMethod, opts: { signal?: AbortSignal; timeoutMs?: number } = {}) =>
     call<HoldingsView>(`/view/holdings?method=${encodeURIComponent(method)}`,
       { signal: opts.signal }, { timeoutMs: opts.timeoutMs ?? REQUEST_TIMEOUT_MS.default }),
-  /** 持仓写动作:migrate = 旧持有记录转成期初流水;adopt / discard = 用户处理冲突的那条。都先备份 */
-  holdingsAct: (body: { action: "migrate" | "adopt" | "discard"; id?: string; method: CostMethod }) =>
-    call<{ result: MigrationResult; view: HoldingsView }>("/view/holdings", { method: "POST", body: JSON.stringify(body) }),
-  /** 从表格导入前预览(不写):每行数据对不对、是否和已记的一样、按勾选写进去后会不会算不了 */
-  holdingsImportPreview: (rows: Record<string, unknown>[], selected?: boolean[], signal?: AbortSignal) =>
-    call<{ preview: ImportPreviewRow[]; existing_issues?: TradeIssue[] }>("/view/holdings", { method: "POST", body: JSON.stringify({ action: "import_preview", rows, selected }), signal }),
-  /** 把这些行一次写进台账:要么全写、要么全不写;先备份 */
-  holdingsImport: (rows: Record<string, unknown>[], method: CostMethod) =>
-    call<{ imported: { backup: string; imported: number; ids: string[] }; view: HoldingsView }>("/view/holdings", { method: "POST", body: JSON.stringify({ action: "import", rows, method }) },
-      { timeoutMs: REQUEST_TIMEOUT_MS.upload }),
-  /** 收益率:服务端读台账流水、取历史日线逐日估值(慢,持仓多时十几秒);结果交给 perfView.parsePerf */
-  holdingsPerf: (signal?: AbortSignal) => call<unknown>("/view/holdings_perf", { signal },
-    { timeoutMs: REQUEST_TIMEOUT_MS.fetch }),
+  /**
+   * 持仓写动作(都先备份):migrate / adopt / discard = 旧持有记录;
+   * import_preview / import = 表格导入;account_save / account_delete = 投资账号;
+   * trade_add / trade_update / trade_delete_many = 交易流水编辑。返回 {result, view}(import_preview 只返回预览)。
+   */
+  holdingsAct: (body: { action: string; method?: CostMethod } & Record<string, unknown>) =>
+    call<{ result: any; view: HoldingsView }>("/view/holdings", { method: "POST", body: JSON.stringify(body) }),
+  /** 从表格导入前预览(不写):每行数据对不对、是否和已记的一样、按勾选写进去后会不会算不了;account 覆盖行内账号 */
+  holdingsImportPreview: (rows: Record<string, unknown>[], selected?: boolean[], signal?: AbortSignal, account?: string) =>
+    call<{ preview: ImportPreviewRow[]; existing_issues?: TradeIssue[] }>("/view/holdings", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "import_preview", rows, selected,
+        ...(account !== undefined && account.trim() !== "" ? { account: account.trim() } : {}),
+      }),
+      signal,
+    }),
+  /** 把这些行一次写进台账:要么全写、要么全不写;先备份。opts.account 覆盖导入行账号,derive 只补账号未设置的字段 */
+  holdingsImport: (rows: Record<string, unknown>[], method: CostMethod, opts: { account?: string; derive?: Record<string, unknown> } = {}) =>
+    call<{ imported: { backup: string; imported: number; ids: string[]; skipped_duplicates?: number; account?: string }; view: HoldingsView }>("/view/holdings", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "import", rows, method,
+        ...(opts.account !== undefined && opts.account.trim() !== "" ? { account: opts.account.trim() } : {}),
+        ...(opts.derive !== undefined ? { derive: opts.derive } : {}),
+      }),
+    }, { timeoutMs: REQUEST_TIMEOUT_MS.upload }),
+  /** 收益率:服务端读台账流水、取历史日线逐日估值(慢,持仓多时十几秒);传 account 只看该账号;结果交给 perfView.parsePerf */
+  holdingsPerf: (signal?: AbortSignal, account?: string | null) =>
+    call<unknown>(`/view/holdings_perf${account ? `?account=${encodeURIComponent(account)}` : ""}`, { signal },
+      { timeoutMs: REQUEST_TIMEOUT_MS.fetch }),
 
   /** 从旧版导入:旧版默认的数据目录和它在不在 */
   vaImportInfo: (signal?: AbortSignal) => call<VaImportInfo>("/view/va_import", { signal }),

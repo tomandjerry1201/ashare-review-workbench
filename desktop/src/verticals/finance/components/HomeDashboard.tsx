@@ -174,11 +174,11 @@ function WatchCard({ codes, quotes, live }: { codes: string[]; quotes: ReturnTyp
     <GlassCard className="min-w-0 overflow-hidden p-0 lg:col-span-2">
       <div className="workspace-panel-head flex-wrap">
         <h2 className="flex items-center gap-1.5"><Star className="h-3.5 w-3.5 text-primary" /> 我的自选<span className="text-xs font-normal text-muted-foreground">（{codes.length}）</span></h2>
-        <Link to="/my-stocks?tab=watch" className="inline-flex items-center gap-1 text-xs text-primary">管理自选<ArrowRight className="h-3.5 w-3.5" /></Link>
+        <Link to="/watchlist" className="inline-flex items-center gap-1 text-xs text-primary">管理自选<ArrowRight className="h-3.5 w-3.5" /></Link>
       </div>
       {codes.length === 0 ? (
         <div className="px-3 py-6">
-          <EmptyState icon={Star} title={<>还没有自选股。<Link to="/my-stocks?tab=watch" className="text-primary">去添加</Link>，代码、名称、拼音都行。</>} />
+          <EmptyState icon={Star} title={<>还没有自选股。<Link to="/watchlist" className="text-primary">去添加</Link>，代码、名称、拼音都行。</>} />
         </div>
       ) : <>
         <div className="flex justify-end border-b border-border px-3 py-1"><LiveNote polling={live.polling} updatedAt={live.updatedAt} error={live.error} onRefresh={live.refresh} busy={live.loading} /></div>
@@ -242,14 +242,14 @@ export function HoldingsCard({ view, err, rows, live, pending, onRetry }: {
     <GlassCard className="min-w-0 overflow-hidden p-0 lg:col-span-3">
       <div className="workspace-panel-head flex-wrap">
         <h2 className="flex items-center gap-1.5"><Wallet className="h-3.5 w-3.5 text-primary" /> 我的持仓<span className="text-xs font-normal text-muted-foreground">（{rows.length}）</span></h2>
-        <Link to="/my-stocks?tab=hold" className="inline-flex items-center gap-1 text-xs text-primary">记一笔、看收益<ArrowRight className="h-3.5 w-3.5" /></Link>
+        <Link to="/portfolio" className="inline-flex items-center gap-1 text-xs text-primary">记一笔、看收益<ArrowRight className="h-3.5 w-3.5" /></Link>
       </div>
       {err ? <div className="px-3 py-6"><EmptyState tone="warning" title={`持仓没读出来（${err}），请稍后再试；这不表示没有持仓。`}
         action={onRetry ? <RetryButton onClick={onRetry} /> : undefined} /></div>
         : view === null ? <LoadingState framed={false} message="正在读持仓…" minH="min-h-[8rem]" rows={3} />
         : rows.length === 0 ? (
           <div className="px-3 py-6">
-            <EmptyState icon={Wallet} title={<>还没有持仓记录。<Link to="/my-stocks?tab=hold" className="text-primary">去记一笔</Link>（买入、卖出、分红都记，或导入券商导出的表格）。</>} />
+            <EmptyState icon={Wallet} title={<>还没有持仓记录。<Link to="/portfolio" className="text-primary">去记一笔</Link>（买入、卖出、分红都记，或导入券商导出的表格）。</>} />
           </div>
         ) : <>
           {/* 合计：一种币一行，各列上下对齐；金额不换算、不跨币种相加 */}
@@ -332,11 +332,11 @@ export function HoldingsCard({ view, err, rows, live, pending, onRetry }: {
         </>}
       {view && view.issues.length > 0 && (
         <p className="border-t border-border px-3 py-1.5 text-[11px] text-warning">
-          有 {view.issues.length} 笔流水数据不对，没参与计算。跳过的卖出会让之后的持有数偏大，<Link to="/my-stocks?tab=hold" className="text-primary">去持仓页</Link>改好（删掉重记）。
+          有 {view.issues.length} 笔流水数据不对，没参与计算。跳过的卖出会让之后的持有数偏大，<Link to="/portfolio" className="text-primary">去持仓页</Link>改好（删掉重记）。
         </p>
       )}
       {view && view.migration_pending > 0 && (
-        <p className="border-t border-border px-3 py-1.5 text-[11px] text-warning">有 {view.migration_pending} 条旧版持仓记录还没转成交易流水，没算在这里。<Link to="/my-stocks?tab=hold" className="text-primary">打开持仓页</Link>会自动处理。</p>
+        <p className="border-t border-border px-3 py-1.5 text-[11px] text-warning">有 {view.migration_pending} 条旧版持仓记录还没转成交易流水，没算在这里。<Link to="/portfolio" className="text-primary">打开持仓页</Link>会自动处理。</p>
       )}
     </GlassCard>
   );

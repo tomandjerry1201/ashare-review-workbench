@@ -61,7 +61,7 @@ export function stockReviewAiContext(input: {
     : "";
   const lines: string[] = [
     `个股复盘 ${data.date}${data.prev_date ? `（前一交易日 ${data.prev_date}）` : ""}`,
-    `当前池：${POOL_LABEL[pool]}${filterText}；共 ${data.total} 只，第 ${data.page}/${Math.max(1, data.total_pages)} 页，每页 ${data.page_size} 只。`,
+    `当前池：${POOL_LABEL[pool]}${filterText}；ST：${data.include_st ? "包含 ST" : "默认剔除 ST"}；共 ${data.total} 只，第 ${data.page}/${Math.max(1, data.total_pages)} 页，每页 ${data.page_size} 只。`,
     `池内数量：涨停 ${data.counts?.zt ?? 0} / 炸板 ${data.counts?.zb ?? 0} / 跌停 ${data.counts?.dt ?? 0}；全市场严格异动 ${data.counts?.all ?? 0}（涨幅 >5% ${data.counts?.up ?? 0}，跌幅 < -5% ${data.counts?.down ?? 0}）。`,
   ];
   const rows = data.rows ?? [];

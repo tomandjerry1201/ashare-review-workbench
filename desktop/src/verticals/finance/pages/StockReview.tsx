@@ -41,9 +41,11 @@ export interface StockReviewContentProps {
   pageSize: number;
   sort: SortState | null;
   selected: SelectedStock | null;
+  includeSt?: boolean;
   linkageHref?: string;
   onPoolChange?: (pool: PoolKey) => void;
   onFilterChange?: (filter: PoolFilter) => void;
+  onIncludeStChange?: (includeSt: boolean) => void;
   onSort?: (key: string, firstDir?: SortDir) => void;
   onSortReset?: () => void;
   onPageChange?: (page: number) => void;
@@ -53,9 +55,10 @@ export interface StockReviewContentProps {
 
 /** 纯展示：池页签 + 表格 + 图表提示 + 下方分时 / K 线（分时联动链接在表格工具区） */
 export function StockReviewContent({
-  data, pool, filter, pageSize, sort, selected, linkageHref,
-  onPoolChange, onFilterChange, onSort, onSortReset, onPageChange, onPageSizeChange, onSelect,
+  data, pool, filter, pageSize, sort, selected, includeSt, linkageHref,
+  onPoolChange, onFilterChange, onIncludeStChange, onSort, onSortReset, onPageChange, onPageSizeChange, onSelect,
 }: StockReviewContentProps) {
+  const showSt = includeSt ?? data.include_st ?? false;
   return (
     <div className="space-y-3">
       <StockReviewPanel
@@ -65,8 +68,10 @@ export function StockReviewContent({
         pageSize={pageSize}
         sort={sort}
         selectedCode={selected?.code ?? null}
+        includeSt={showSt}
         onPoolChange={onPoolChange}
         onFilterChange={onFilterChange}
+        onIncludeStChange={onIncludeStChange}
         onSort={onSort}
         onSortReset={onSortReset}
         onPageChange={onPageChange}
@@ -97,6 +102,7 @@ export function StockReview() {
 
   const [pool, setPool] = useState<PoolKey>("zt");
   const [filter, setFilter] = useState<PoolFilter>("all");
+  const [includeSt, setIncludeSt] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE_DEFAULT);
   const [sort, setSort] = useState<SortState | null>(null);
@@ -117,7 +123,7 @@ export function StockReview() {
   const prevDate = useRef<string | null>(dateParam);
   const userPicked = useRef(false);
 
-  const baseKey = `${pool}|${filter}|${page}|${pageSize}|${sort?.key ?? ""}|${sort?.dir ?? ""}|${refreshNonce}`;
+  const baseKey = `${pool}|${filter}|${includeSt ? "st" : "nost"}|${page}|${pageSize}|${sort?.key ?? ""}|${sort?.dir ?? ""}|${refreshNonce}`;
 
   // 地址里的日期被外部改掉（浏览器前进后退 / 手改地址）时重置分页、选中和用户手选标记
   useEffect(() => {
@@ -147,6 +153,7 @@ export function StockReview() {
       ...(dateParam ? { date: dateParam } : {}),
       pool,
       filter: pool === "all" ? filter : "all",
+      include_st: includeSt,
       page,
       page_size: pageSize,
       ...(sort ? { sort: sort.key, order: sort.dir } : {}),
@@ -211,6 +218,13 @@ export function StockReview() {
     setFilter(f);
     setPage(1);
   };
+  const changeIncludeSt = (next: boolean) => {
+    if (next === includeSt) return;
+    setIncludeSt(next);
+    setPage(1);
+    setSelected(null);
+    userPicked.current = false;
+  };
   const changeSort = (key: string, firstDir?: SortDir) => {
     setSort(nextSort(sort, key, firstDir));
     setPage(1);
@@ -244,7 +258,7 @@ export function StockReview() {
   const aiContext = useMemo(() => stockReviewAiContext({ data, pool, filter, selected }),
     [data, pool, filter, selected]);
   useAiPage({
-    key: `stock-review:${data?.date ?? dateParam ?? ""}:${pool}:${filter}:${page}:${selected?.code ?? ""}`,
+    key: `stock-review:${data?.date ?? dateParam ?? ""}:${pool}:${filter}:${includeSt ? "st" : "nost"}:${page}:${selected?.code ?? ""}`,
     title: data?.date ? `个股复盘 ${data.date}` : "个股复盘",
     context: aiContext,
     suggestions: ["当前池里连板 / 封单 / 开板的情况怎么看", "全市场严格 >5% 或 <-5% 的异动个股有哪些特点", "选中这只股票的分时图有哪些看点"],
@@ -304,9 +318,11 @@ export function StockReview() {
             pageSize={pageSize}
             sort={sort}
             selected={selected}
+            includeSt={includeSt}
             linkageHref={linkageHref}
             onPoolChange={changePool}
             onFilterChange={changeFilter}
+            onIncludeStChange={changeIncludeSt}
             onSort={changeSort}
             onSortReset={resetSort}
             onPageChange={changePage}

@@ -4,8 +4,8 @@ import test from "node:test";
 import { api, ApiError, SAVED_REFRESH_FAILED } from "../src/verticals/finance/lib/api.ts";
 import { backend, type FetchResult } from "../src/verticals/finance/lib/backend.ts";
 import {
-  cnyTotal, emptyTradeForm, fxFromEnvelope, isRealDay, tradeDetail, tradeRecord,
-  type HoldingsView, type MigrationResult, type Trade, type TradeForm,
+  cnyTotal, emptyTradeForm, estimateTradeFee, fxFromEnvelope, isRealDay, tradeDetail, tradeFormOf, tradeRecord,
+  type AccountView, type HoldingsView, type MigrationResult, type Trade, type TradeForm,
 } from "../src/verticals/finance/lib/holdings.ts";
 
 const form = (patch: Partial<TradeForm>): TradeForm => ({ ...emptyTradeForm(), symbol: "600519", date: "2026-09-01", ...patch });
@@ -75,14 +75,22 @@ const holding = (symbol: string, name: string, shares: number, cost: number, ext
 const viewOf = (patch: Partial<HoldingsView> = {}): HoldingsView => ({
   method: "average", method_label: "移动加权平均", methods: [{ id: "fifo", label: "先进先出" }, { id: "average", label: "移动加权平均" }],
   holdings: [], closed: [], realized: [], dividends: [], issues: [], trades: [], legacy: [], migration_pending: 0, today: "2026-09-01",
+  accounts: [],
   ...patch,
 });
 
-function stub(views: { first: HoldingsView; after?: HoldingsView; migration?: MigrationResult }, fxEvidence: unknown[] | null, closedRecords: Record<string, unknown>[] = []) {
+function stub(views: { first: HoldingsView; after?: HoldingsView; migration?: MigrationResult; result?: unknown }, fxEvidence: unknown[] | null, closedRecords: Record<string, unknown>[] = []) {
   const original = { holdings: backend.holdings, act: backend.holdingsAct, fetch: backend.fetch, ledger: backend.ledger, save: backend.ledgerSave, del: backend.ledgerDelete };
   const calls: unknown[] = [];
   backend.holdings = async (method) => { calls.push(["holdings", method]); return views.first; };
-  backend.holdingsAct = async (body) => { calls.push(["act", body]); return { result: views.migration ?? { backup: null, migrated: [], removed_stale: [], failed: [] }, view: views.after ?? views.first }; };
+  backend.holdingsAct = async (body) => {
+    calls.push(["act", body]);
+    const action = (body as { action?: string }).action;
+    const result = action === "migrate" || action === "adopt" || action === "discard"
+      ? views.migration ?? { backup: null, migrated: [], removed_stale: [], failed: [] }
+      : views.result ?? {};
+    return { result, view: views.after ?? views.first };
+  };
   backend.fetch = async (endpoint, opts) => {
     calls.push(["fetch", endpoint, opts]);
     if (endpoint === "tx_quotes_batch") return { cached: false, fetched_at: "t", envelope: { evidence: [
@@ -173,17 +181,28 @@ test("持仓页数据:汇率都有才折人民币;只有 A 股不取汇率", asy
   } finally { s.restore(); }
 });
 
-test("记一笔 / 删流水 / 处理旧记录 / 删旧清仓都走对的台账与动作", async () => {
+test("记一笔 / 改流水 / 删流水 / 处理旧记录 / 删旧清仓都走对的台账与动作", async () => {
   const s = stub({ first: viewOf() }, null);
   try {
     await assert.rejects(api.addTrade(form({ type: "buy", shares: "", price: "1" }), "fifo"), (e) => e instanceof ApiError && /数量/.test(e.message));
-    assert.ok(!s.calls.some((c) => (c as unknown[])[0] === "save"), "表单不对不写台账");
+    assert.ok(!s.calls.some((c) => (c as unknown[])[0] === "act"), "表单不对不写台账");
     await api.addTrade(form({ type: "dividend", amount: "50" }), "fifo");
-    assert.deepEqual(s.calls.find((c) => (c as unknown[])[0] === "save"), ["save", "trade", { symbol: "600519", type: "dividend", date: "2026-09-01", amount: 50 }]);
+    assert.deepEqual(s.calls.find((c) => (c as unknown[])[0] === "act"), ["act", { action: "trade_add", method: "fifo", record: { symbol: "600519", type: "dividend", date: "2026-09-01", amount: 50 } }]);
+    s.calls.length = 0;
+    await api.addTrade(form({ type: "buy", shares: "100", price: "10", account: " 华泰 " }), "fifo");
+    assert.deepEqual((s.calls[0] as unknown[])[1], { action: "trade_add", method: "fifo", record: { symbol: "600519", type: "buy", date: "2026-09-01", shares: 100, price: 10, account: "华泰" } });
+    s.calls.length = 0;
+    await api.updateTrade("t8", form({ type: "sell", shares: "50", price: "12", fee: "3", account: "华泰" }), "fifo");
+    assert.deepEqual((s.calls[0] as unknown[])[1], { action: "trade_update", method: "fifo", id: "t8", record: { symbol: "600519", type: "sell", date: "2026-09-01", shares: 50, price: 12, fee: 3, account: "华泰" } });
+    s.calls.length = 0;
     await api.removeTrade("t9", "fifo");
+    await api.removeTrades(["t1", "t2"], "fifo");
     await api.removeClosed("c1", "fifo");
-    const dels = s.calls.filter((c) => (c as unknown[])[0] === "delete");
-    assert.deepEqual(dels, [["delete", "trade", "t9"], ["delete", "closed_position", "c1"]]);
+    assert.deepEqual(s.calls.filter((c) => (c as unknown[])[0] === "delete"), [["delete", "closed_position", "c1"]]);
+    assert.deepEqual(s.calls.filter((c) => (c as unknown[])[0] === "act").map((c) => (c as unknown[])[1]), [
+      { action: "trade_delete_many", method: "fifo", ids: ["t9"] },
+      { action: "trade_delete_many", method: "fifo", ids: ["t1", "t2"] },
+    ]);
     s.calls.length = 0;
     await api.resolveLegacy("adopt", "p2", "fifo");
     assert.deepEqual(s.calls[0], ["act", { action: "adopt", id: "p2", method: "fifo" }]);
@@ -191,21 +210,70 @@ test("记一笔 / 删流水 / 处理旧记录 / 删旧清仓都走对的台账�
   } finally { s.restore(); }
 });
 
+test("投资账号:保存整条发字段、删除带 record_id / name、导入可带 account 与 derive", async () => {
+  const s = stub({
+    first: viewOf(), after: viewOf(),
+    result: { account: { id: "acc1", name: "华泰" }, backup: "ledger/持仓数据备份-2026-09-01", renamed_trades: 2 },
+  }, null);
+  try {
+    const full = {
+      name: "华泰", broker: "华泰证券", initial_cash: 10000, cash_anchor_date: "2026-01-01", cash_anchor_amount: 8000,
+      commission_rate: 0.00025, commission_min: 5, stamp_tax_rate: 0.0005, transfer_fee_rate: 0.00001, regulatory_rate: 0.00002, note: "主账户",
+    };
+    const r = await api.saveAccount(full, "fifo");
+    assert.equal(r.result.renamed_trades, 2);
+    assert.deepEqual((s.calls[0] as unknown[])[1], { action: "account_save", method: "fifo", ...full });
+    assert.deepEqual(r.data.accounts, []);
+    s.calls.length = 0;
+    await api.saveAccount({
+      record_id: "acc1", name: "华泰新", broker: "", initial_cash: null, cash_anchor_date: null, cash_anchor_amount: null,
+      commission_rate: null, commission_min: null, stamp_tax_rate: null, transfer_fee_rate: null, regulatory_rate: null, note: "",
+    }, "fifo");
+    const editBody = (s.calls[0] as unknown[])[1] as Record<string, unknown>;
+    assert.equal(editBody.record_id, "acc1");
+    assert.equal(editBody.cash_anchor_date, null);
+    assert.equal(editBody.cash_anchor_amount, null);
+    s.calls.length = 0;
+    await api.deleteAccount({ record_id: "acc1", name: "华泰", delete_trades: true }, "fifo");
+    assert.deepEqual((s.calls[0] as unknown[])[1], { action: "account_delete", method: "fifo", name: "华泰", record_id: "acc1", delete_trades: true });
+    s.calls.length = 0;
+    await api.deleteAccount({ name: "虚拟账号" }, "fifo");
+    assert.deepEqual((s.calls[0] as unknown[])[1], { action: "account_delete", method: "fifo", name: "虚拟账号" });
+
+    const origImport = backend.holdingsImport;
+    const importCalls: unknown[] = [];
+    backend.holdingsImport = async (rows, method, opts) => { importCalls.push([rows, method, opts]); return { imported: { backup: "b", imported: 1, ids: ["x"] }, view: viewOf() }; };
+    try {
+      const row = { symbol: "600519", type: "buy", date: "2026-09-01", shares: 1, price: 1 };
+      await api.importTrades([row], "fifo");
+      await api.importTrades([row], "fifo", { account: "华泰", derive: { commission_rate: 0.00025 } });
+      assert.deepEqual(importCalls[0], [[row], "fifo", {}]);
+      assert.deepEqual(importCalls[1], [[row], "fifo", { account: "华泰", derive: { commission_rate: 0.00025 } }]);
+    } finally { backend.holdingsImport = origImport; }
+  } finally { s.restore(); }
+});
+
 test("写进台账以后重读持仓失败：报「已经记下」而不是「记录失败」，表单照样清掉，只写一次（审计 C4）", async () => {
   const s = stub({ first: viewOf() }, null);
-  backend.holdings = async () => { throw new ApiError("服务器开小差", 500, "internal"); };
   try {
-    for (const [job, kind, says] of [
-      [() => api.addTrade(form({ type: "buy", shares: "100", price: "12" }), "fifo"), "save", /这笔已经记下.*服务器开小差.*不用重做/],
-      [() => api.removeTrade("t9", "fifo"), "delete", /这笔流水已经删掉/],
-      [() => api.removeClosed("c1", "fifo"), "delete", /这条清仓记录已经删掉/],
+    // 写动作已带回新视图：组装新视图时读台账失败
+    backend.ledger = async () => { throw new ApiError("服务器开小差", 500, "internal"); };
+    for (const [job, says] of [
+      [() => api.addTrade(form({ type: "buy", shares: "100", price: "12" }), "fifo"), /这笔已经记下.*服务器开小差.*不用重做/],
+      [() => api.removeTrade("t9", "fifo"), /这笔流水已经删掉/],
     ] as const) {
       s.calls.length = 0;
       await assert.rejects(job(), (e) => e instanceof ApiError && e.code === SAVED_REFRESH_FAILED && says.test(e.message) && e.status === 500);
-      assert.equal(s.calls.filter((c) => (c as unknown[])[0] === kind).length, 1, "只写一次");
+      assert.equal(s.calls.filter((c) => (c as unknown[])[0] === "act").length, 1, "只写一次");
     }
+    // 删清仓记录仍走重读持仓
+    backend.holdings = async () => { throw new ApiError("服务器开小差", 500, "internal"); };
+    s.calls.length = 0;
+    await assert.rejects(api.removeClosed("c1", "fifo"), (e) => e instanceof ApiError && e.code === SAVED_REFRESH_FAILED && /这条清仓记录已经删掉/.test(e.message) && e.status === 500);
+    assert.equal(s.calls.filter((c) => (c as unknown[])[0] === "delete").length, 1, "只写一次");
     // 写台账本身失败：不是这个码，照常报失败
-    backend.ledgerSave = async () => { throw new ApiError("写不进去", 500, "internal"); };
+    backend.ledger = async () => ({ records: { closed_position: [] } }) as never;
+    backend.holdingsAct = async () => { throw new ApiError("写不进去", 500, "internal"); };
     await assert.rejects(api.addTrade(form({ type: "buy", shares: "100", price: "12" }), "fifo"), (e) => e instanceof ApiError && e.code === "internal");
   } finally { s.restore(); }
   const page = fs.readFileSync(new URL("../src/verticals/finance/pages/Portfolio.tsx", import.meta.url), "utf8");
@@ -274,4 +342,85 @@ test("B 股（900、200 开头）记一笔就拦下，和后端重放同一句�
   const msg = /B_SHARE_UNSUPPORTED = "([^"]+)"/.exec(ts)?.[1];
   const r = tradeRecord(form({ type: "buy", symbol: "900901", shares: "100", price: "1" }));
   assert.equal("error" in r ? r.error : "", msg);
+});
+
+test("记一笔的账号:非空才写、超 40 字报错;tradeFormOf 回填;按账号费率估算费用", () => {
+  assert.deepEqual(tradeRecord(form({ type: "buy", shares: "100", price: "10", account: "  华泰  " })),
+    { record: { symbol: "600519", type: "buy", date: "2026-09-01", shares: 100, price: 10, account: "华泰" } });
+  const long = tradeRecord(form({ type: "buy", shares: "100", price: "10", account: "x".repeat(41) }));
+  assert.ok("error" in long && /账号最多 40 字/.test(long.error));
+  const t: Trade = { id: "t1", symbol: "600519", name: "茅台", account: "华泰", type: "buy", date: "2026-09-01", shares: 100, price: 12.5, fee: 5, amount: null, ratio: null, note: "备注", migrated_from: "", created_at: "x" };
+  assert.deepEqual(tradeFormOf(t), { type: "buy", account: "华泰", symbol: "600519", name: "茅台", date: "2026-09-01", shares: "100", price: "12.5", fee: "5", amount: "", ratio: "", note: "备注" });
+  assert.deepEqual(tradeFormOf({ ...t, type: "dividend", shares: null, price: null, fee: null, amount: 320 }),
+    { type: "dividend", account: "华泰", symbol: "600519", name: "茅台", date: "2026-09-01", shares: "", price: "", fee: "", amount: "320", ratio: "", note: "备注" });
+
+  const rates = { commission_rate: 0.00025, commission_min: 5, stamp_tax_rate: 0.0005, transfer_fee_rate: 0.00001, regulatory_rate: 0.00002 };
+  assert.equal(estimateTradeFee({ type: "buy", shares: 1000, price: 10 }, rates), 5.3, "1 万:佣金取最低 5 + 过户 0.1 + 规费 0.2");
+  assert.equal(estimateTradeFee({ type: "sell", shares: 1000, price: 10 }, rates), 10.3, "卖出再加印花税 5");
+  assert.equal(estimateTradeFee({ type: "buy", shares: "100", price: "10" }, rates), 5.03);
+  assert.equal(estimateTradeFee({ type: "buy", shares: 100000, price: 10 }, rates), 280, "10 万:佣金 250 + 过户 10 + 规费 20");
+  assert.equal(estimateTradeFee({ type: "sell", shares: 100000, price: 10 }, rates), 780);
+  assert.equal(estimateTradeFee({ type: "buy", shares: 100, price: 10 }, null), null, "没有费率不算");
+  assert.equal(estimateTradeFee({ type: "buy", shares: 100, price: 10 }, { ...rates, commission_rate: null, commission_min: null, transfer_fee_rate: null, regulatory_rate: null }), null);
+  assert.equal(estimateTradeFee({ type: "sell", shares: 100, price: 10 }, { ...rates, commission_rate: null, commission_min: null, transfer_fee_rate: null, regulatory_rate: null }), 0.5, "只设印花税就只算印花税");
+  assert.equal(estimateTradeFee({ type: "dividend", amount: 50 } as never, rates), null);
+  assert.equal(estimateTradeFee({ type: "buy", shares: "", price: "10" }, rates), null);
+  assert.equal(estimateTradeFee({ type: "buy", shares: 100, price: 0 }, rates), null);
+});
+
+const acctView = (over: Partial<AccountView> = {}): AccountView => ({
+  method: "average", holdings: [], closed: [], realized: [], dividends: [], issues: [],
+  name: "华泰", broker: "华泰证券", virtual: false, record_id: "a1", note: "",
+  fee_rates: { commission_rate: null, commission_min: null, stamp_tax_rate: null, transfer_fee_rate: null, regulatory_rate: null },
+  initial_cash: null, cash_anchor: null, cash: null, trade_count: 0, first_date: null, last_date: null,
+  ...over,
+});
+
+test("持仓页数据:按账号给出持仓/币种合计/总资产(不跨币种、不把未知当 0),空账号也保留", async () => {
+  const hCny = holding("600519", "茅台", 100, 1000);
+  const hHkd = holding("00700.HK", "腾讯控股", 10, 4200);
+  const hUnq = holding("AAPL", "苹果", 5, 900);
+  const view = viewOf({
+    holdings: [hCny, hHkd, hUnq],
+    accounts: [
+      acctView({ name: "华泰", record_id: "a1", holdings: [hCny], cash: 5000, trade_count: 1, first_date: "2026-01-05", last_date: "2026-01-05" }),
+      acctView({ name: "港股", record_id: "a2", holdings: [hHkd], cash: 100, trade_count: 2 }),
+      acctView({ name: "没行情", record_id: "a3", holdings: [hUnq], cash: 50, trade_count: 1 }),
+      acctView({ name: "空账号", record_id: "a4", holdings: [], cash: 800, trade_count: 0 }),
+      acctView({ name: "余额未设", record_id: null, virtual: true, holdings: [], cash: null, trade_count: 0 }),
+    ],
+    trades: [
+      { id: "t1", symbol: "600519", name: "茅台", account: "", type: "buy", date: "2026-01-05", shares: 100, price: 10, fee: 0, amount: null, ratio: null, note: "", migrated_from: "", created_at: "2026-01-05T00:00:00Z" },
+      { id: "t2", symbol: "600519", name: "茅台", account: "华泰", type: "buy", date: "2026-01-05", shares: 100, price: 10, fee: 0, amount: null, ratio: null, note: "", migrated_from: "", created_at: "2026-01-05T00:00:00Z" },
+    ],
+  });
+  const s = stub({ first: view }, [{ field: "fx_hkd_cny", value: 0.9, period: "2026-09-01" }]);
+  try {
+    const d = await api.portfolio("fifo");
+    assert.equal(d.accounts.length, 5, "空账号也保留");
+    const ht = d.accounts.find((a) => a.name === "华泰")!;
+    assert.equal(ht.holdings.length, 1);
+    assert.equal(ht.holdings[0]!.market_value, 1200);
+    assert.equal(ht.totals[0]!.market_value, 1200);
+    assert.equal(ht.totals[0]!.currency, "CNY");
+    assert.equal(ht.total_assets, 6200);
+    assert.equal(ht.total_assets_note, null);
+    assert.deepEqual(ht.realized_totals, [{ currency: "CNY", pnl: 0, dividends: 0 }]);
+    const hk = d.accounts.find((a) => a.name === "港股")!;
+    assert.equal(hk.total_assets, null);
+    assert.equal(hk.total_assets_note, "含其他币种，不合并总资产");
+    assert.equal(hk.totals[0]!.currency, "HKD");
+    const unq = d.accounts.find((a) => a.name === "没行情")!;
+    assert.equal(unq.holdings[0]!.price, null);
+    assert.equal(unq.total_assets, null);
+    assert.match(unq.total_assets_note ?? "", /有 1 只没取到行情/);
+    const empty = d.accounts.find((a) => a.name === "空账号")!;
+    assert.deepEqual(empty.holdings, []);
+    assert.deepEqual(empty.totals, []);
+    assert.equal(empty.total_assets, 800);
+    const noCash = d.accounts.find((a) => a.name === "余额未设")!;
+    assert.equal(noCash.total_assets, null);
+    assert.equal(noCash.total_assets_note, "账户余额未设置");
+    assert.equal(d.trades.length, 2, "顶层 trades 仍是全账号汇总");
+  } finally { s.restore(); }
 });

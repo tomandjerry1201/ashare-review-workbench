@@ -23,7 +23,15 @@ test("当前页归属：本身和子路径都算它，首页只认 /，认不出
   assert.equal(navPageOf("/sectors", FULL)?.page.to, "/sectors");
   assert.equal(navPageOf("/sectors/no-such", FULL)?.page.to, "/sectors", "名单里没有的板块地址退回总览");
   assert.equal(navPageOf("/sectors/humanoidx", FULL)?.page.to, "/sectors", "前缀相同的别的地址不算这个板块");
-  assert.equal(navPageOf("/my-stocks")?.section.label, "我的股票");
+  assert.equal(navPageOf("/watchlist")?.section.label, "交易日志");
+  assert.equal(navPageOf("/watchlist")?.page.label, "自选");
+  assert.equal(navPageOf("/portfolio")?.section.label, "交易日志");
+  assert.equal(navPageOf("/portfolio")?.page.label, "持仓");
+  assert.equal(navPageOf("/journal")?.section.label, "交易日志");
+  assert.equal(navPageOf("/journal")?.page.label, "交易记录");
+  assert.equal(navPageOf("/calendar")?.section.label, "事件日历");
+  assert.equal(navPageOf("/inbox")?.section.label, "提醒");
+  assert.equal(navPageOf("/my-stocks"), null, "旧的自选与持仓地址已改成跳转，不再是导航页");
   assert.equal(navPageOf("/research")?.section.label, "产业研究");
   assert.deepEqual(navPageOf("/research")?.trail.map((x) => x.label), ["产业研究", "研究工具"]);
   assert.equal(navPageOf("/debate")?.section.label, "产业研究");
@@ -48,7 +56,11 @@ test("当前页归属：本身和子路径都算它，首页只认 /，认不出
 });
 
 test("顶栏标题跟着当前页；认不出的显示「工作空间」", () => {
-  assert.equal(navTitle("/my-stocks"), "自选与持仓");
+  assert.equal(navTitle("/watchlist"), "自选");
+  assert.equal(navTitle("/portfolio"), "持仓");
+  assert.equal(navTitle("/journal"), "交易记录");
+  assert.equal(navTitle("/calendar"), "事件日历");
+  assert.equal(navTitle("/inbox"), "提醒");
   assert.equal(navTitle("/signals/gpu-rent"), "产业信号");
   assert.equal(navTitle("/research"), "个股深挖");
   assert.equal(navTitle("/debate"), "多空辩论");
@@ -60,7 +72,12 @@ test("顶栏标题跟着当前页；认不出的显示「工作空间」", () =>
 test("每个页面只出现一次；只有一页的一级直接是链接，几页的才是组", () => {
   const tos = NAV_SECTIONS.flatMap((s) => s.pages.map((p) => p.to));
   assert.equal(new Set(tos).size, tos.length);
-  assert.deepEqual(NAV_SECTIONS.filter(isGroup).map((s) => s.label), ["盯盘", "复盘", "新闻热榜", "产业研究", "我的股票"]);
+  assert.deepEqual(NAV_SECTIONS.filter(isGroup).map((s) => s.label), ["盯盘", "复盘", "交易日志", "新闻热榜", "产业研究"]);
+  assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "交易日志")!.pages.map((p) => p.to), ["/watchlist", "/portfolio", "/journal"], "自选、持仓放在最左边，默认进自选");
+  assert.equal(sectionHome(NAV_SECTIONS.find((s) => s.label === "交易日志")!), "/watchlist");
+  assert.equal(sectionHome(NAV_SECTIONS.find((s) => s.label === "提醒")!), "/inbox");
+  assert.equal(sectionHome(NAV_SECTIONS.find((s) => s.label === "事件日历")!), "/calendar");
+  assert.ok(!NAV_SECTIONS.some((s) => s.label === "我的股票"), "我的股票不再是一级栏目");
   for (const s of NAV_SECTIONS.filter((x) => !isGroup(x))) assert.equal(s.pages[0]!.label, s.label, "单页一级的名字和页面一致");
   assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "产业研究")!.children!.map((s) => s.label), ["板块研究", "产业资讯", "研究工具", "资料库"]);
 });

@@ -6,10 +6,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import "../src/finance/register_tasks.ts";
-import { ledgerUpsert, type ServiceContext } from "../src/service.ts";
+import { ServiceError, ledgerUpsert, type ServiceContext } from "../src/service.ts";
 import { listViews, runView } from "../src/views.ts";
 import {
-  CN_MAX, addDays, disclosureEvents, dividendEvents, earningsEvents, eventCalendar, isCnFundOrBond, ledgerEvents, lockupEvents, macroEvents, quoteNames, reportName,
+  CN_MAX, addDays, clsEvents, dedupeEvents, disclosureEvents, dividendEvents, earningsEvents, eventCalendar, fomcEvents, isCnFundOrBond,
+  ledgerEvents, lockupEvents, macroEvents, normalizeEventTitle, quoteNames, reportName, sortEvents, type CalendarEvent,
 } from "../src/finance/events.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -69,16 +70,21 @@ test("除权除息:按每 10 股写(来源字段是每 10 股派现),送转合�
   assert.deepEqual(dividendEvents("600519", old, F, T, name).map((x) => x.detail[0]), ["每 10 股派 239.57 元(税前)"]);
 });
 
-test("美股财报日:预估日标出来,写明是美东日期", () => {
+test("美股财报日:盘后折合北京时间次日、盘前同日,预估日与美东日期都写明", () => {
   const e = env(
     { field: "us_anchor_earnings_date", value: "2026-10-29", period: "2026-09-30", symbol: "AAPL", record_key: "AAPL", note: "AAPL 下一个财报日:预估日(交易所 / Zacks 口径,带 * );after market;财季止 2026-09-30;" },
     { field: "us_anchor_earnings_date", value: "2026-11-05", period: "n/a", symbol: "NVDA", record_key: "NVDA", note: "NVDA 下一个财报日:Nasdaq 页面日期,确认状态未核实(公司确认以 IR 为准);" },
     { field: "us_anchor_earnings_date", value: "2027-01-28", symbol: "MSFT" },
   );
   const out = earningsEvents(e, F, T, name);
-  assert.deepEqual(out.map((x) => [x.symbol, x.date, x.estimated]), [["AAPL", "2026-10-29", true], ["NVDA", "2026-11-05", false]]);
-  assert.deepEqual(out[0]!.detail, ["预估日(交易所 / Zacks 口径),不是公司确认的日期", "日期按美东时间", "财季止 2026-09-30"]);
+  assert.deepEqual(out.map((x) => [x.symbol, x.date, x.estimated]), [["AAPL", "2026-10-30", true], ["NVDA", "2026-11-05", false]]);
+  assert.deepEqual(out[0]!.detail, ["预估日(交易所 / Zacks 口径),不是公司确认的日期", "美东 2026-10-29 盘后,折合北京时间次日", "财季止 2026-09-30"]);
   assert.equal(out[0]!.name, "苹果");
+  assert.deepEqual(out[1]!.detail, ["Nasdaq 页面日期,是否经公司确认未核实", "美东日期 2026-11-05,北京时间可能差一天"]);
+  // 盘前:北京时间同日
+  const before = env({ field: "us_anchor_earnings_date", value: "2026-10-29", period: "n/a", symbol: "AAPL", record_key: "AAPL", note: "AAPL 下一个财报日:盘前(美股当地交易日);" });
+  const b = earningsEvents(before, F, T, name);
+  assert.deepEqual(b.map((x) => [x.date, x.detail[1]]), [["2026-10-29", "美东 2026-10-29 盘前,北京时间同日"]]);
 });
 
 test("宏观日历:来源占位的 12:02 不当成时刻,预期和前值带单位", () => {
@@ -92,6 +98,69 @@ test("宏观日历:来源占位的 12:02 不当成时刻,预期和前值带单�
     ["2026-10-14", "中国", "9月CPI同比", ["北京时间 09:30", "前值 0.8%"]],
     ["2026-10-15", "中国", "台积电第三季法说会", []],
   ]);
+  assert.deepEqual(out.map((x) => x.time), ["09:30", null]);
+});
+
+test("财联社财经日历:经济数据 / 事件按北京时间解析,00:00 视为整日", () => {
+  const e = env(
+    { field: "calendar_econ", value: "中国12月官方制造业PMI", period: "2026-12-31", note: "time=2026-12-31 09:30;country=中国;star=3;previous=49.4;forecast=49.2;actual=49.5;unit=;period=12月", fetched_at: "2026-12-30T01:00:00Z" },
+    { field: "calendar_econ", value: "美国截至12月25日当周EIA原油库存变动(万桶)", period: "2026-12-30", note: "time=2026-12-30 23:30;country=美国;star=3;previous=82.8;forecast=-210;actual=--;unit=万桶;period=截至12月25日当周" },
+    { field: "calendar_event", value: "2026中国数字资产生态共建发展峰会", period: "2026-12-30", note: "time=2026-12-30 00:00;country=中国;star=5" },
+    { field: "calendar_event", value: "窗口外", period: "2027-02-01", note: "time=2027-02-01 09:00;country=中国;star=5" },
+    { field: "cls_calendar_event_count", value: 4, period: "2026-12-30..2027-01-31" },
+  );
+  const out = clsEvents(e, "2026-12-30", "2027-01-31");
+  assert.deepEqual(out.map((x) => [x.date, x.time, x.kind, x.name, x.title, x.source]), [
+    ["2026-12-31", "09:30", "macro", "中国", "中国12月官方制造业PMI", "财联社 · 财经日历"],
+    ["2026-12-30", "23:30", "macro", "美国", "美国截至12月25日当周EIA原油库存变动(万桶)", "财联社 · 财经日历"],
+    ["2026-12-30", null, "event", "中国", "2026中国数字资产生态共建发展峰会", "财联社 · 财经日历"],
+  ]);
+  assert.deepEqual(out[0]!.detail, ["北京时间 09:30", "国家:中国", "星级:3", "预期 49.2", "前值 49.4", "实际 49.5", "指标周期:12月"]);
+  assert.deepEqual(out[1]!.detail, ["北京时间 23:30", "国家:美国", "星级:3", "预期 -210万桶", "前值 82.8万桶", "指标周期:截至12月25日当周"]);
+  assert.deepEqual(out[2]!.detail, ["国家:中国", "星级:5"]);
+});
+
+test("美联储 FOMC:决议日按北京时间,time 取 note 的 HH:MM", () => {
+  const e = env(
+    { field: "fomc_meeting", value: "美联储 FOMC 议息会议（决议日）", period: "2026-12-10", note: "time=03:00;title=FOMC Meeting;source_time=美东 2026-12-09 14:00(calendar.json);note=时刻取自美联储 calendar.json(美东)，已按 America/New_York 换算为北京时间，具体以美联储为准", fetched_at: "2026-12-30T01:00:00Z" },
+    { field: "fomc_meeting", value: "美联储 FOMC 议息会议（决议日）", period: "2027-01-28", note: "time=03:00;title=FOMC Meeting;source_time=美东 2027-01-27 14:00(页面未给时刻);note=决议时刻按美东 14:00 惯例折算北京时间，具体以美联储为准" },
+    { field: "fomc_meeting", value: "美联储 FOMC 议息会议（决议日）", period: "2027-02-05", note: "time=03:00;title=FOMC Meeting;note=x" },
+  );
+  const out = fomcEvents(e, "2026-12-01", "2027-01-31");
+  assert.deepEqual(out.map((x) => [x.date, x.time, x.kind, x.title, x.source, x.estimated]), [
+    ["2026-12-10", "03:00", "macro", "美联储 FOMC 议息会议（决议日）", "美联储 · FOMC 日历", false],
+    ["2027-01-28", "03:00", "macro", "美联储 FOMC 议息会议（决议日）", "美联储 · FOMC 日历", false],
+  ]);
+  assert.deepEqual(out[0]!.detail, ["北京时间 03:00 公布决议", "时刻取自美联储 calendar.json(美东)，已按 America/New_York 换算为北京时间，具体以美联储为准"]);
+  assert.ok(out[1]!.detail.includes("决议时刻按美东 14:00 惯例折算北京时间，具体以美联储为准"));
+});
+
+test("排序:同日同 kind 按 time 升序,无 time 视为 00:00", () => {
+  const mk = (date: string, time: string | null, kind: "macro", title: string, source: string): CalendarEvent =>
+    ({ date, time, kind, symbol: null, name: "", title, detail: [], source, fetched_at: null });
+  const late = mk("2026-12-30", "23:30", "macro", "a", "华尔街见闻 · 全球宏观日历");
+  const allDay = mk("2026-12-30", null, "macro", "b", "华尔街见闻 · 全球宏观日历");
+  const early = mk("2026-12-30", "09:30", "macro", "c", "华尔街见闻 · 全球宏观日历");
+  assert.deepEqual([late, early, allDay].sort(sortEvents).map((x) => x.time), [null, "09:30", "23:30"]);
+});
+
+test("去重:同日同名保留官方优先,FOMC 同日只留美联储官方那条", () => {
+  const mk = (date: string, time: string | null, kind: "macro" | "event", title: string, source: string): CalendarEvent =>
+    ({ date, time, kind, symbol: null, name: "", title, detail: [], source, fetched_at: null });
+  const fed = mk("2027-01-28", "03:00", "macro", "美联储 FOMC 议息会议（决议日）", "美联储 · FOMC 日历");
+  const wscnFomc = mk("2027-01-28", "03:00", "macro", "美联储FOMC利率决议", "华尔街见闻 · 全球宏观日历");
+  const clsFomc = mk("2027-01-28", "03:00", "macro", "美联储公布利率决议", "财联社 · 财经日历");
+  const wscnCpi = mk("2026-10-14", "09:30", "macro", "9月CPI同比", "华尔街见闻 · 全球宏观日历");
+  const clsCpi = mk("2026-10-14", "09:30", "macro", "9月 CPI 同比", "财联社 · 财经日历");
+  const fedCpi = mk("2026-10-14", "09:30", "macro", "9月CPI同比", "美联储 · FOMC 日历");
+  const other = mk("2027-01-28", "10:00", "event", "中国制造业PMI发布", "财联社 · 财经日历");
+  const got = dedupeEvents([clsFomc, wscnFomc, fed, wscnCpi, clsCpi, fedCpi, other]);
+  assert.deepEqual(got.map((x) => x.source + "|" + x.title).sort(), [
+    "美联储 · FOMC 日历|9月CPI同比",
+    "美联储 · FOMC 日历|美联储 FOMC 议息会议（决议日）",
+    "财联社 · 财经日历|中国制造业PMI发布",
+  ]);
+  assert.equal(normalizeEventTitle("9月 CPI 同比"), normalizeEventTitle("9月CPI同比"));
 });
 
 test("台账:只算没处理的;过期的单独列出;证伪条件、复核、待办各有名字", () => {
@@ -151,19 +220,53 @@ test("整合:来源全取不到时每一项都进 gaps,台账照常出;港股如
     assert.deepEqual(r.window, { from: "2026-10-08", to: "2027-01-06", days: 90 });
     assert.deepEqual(r.symbols.map((s) => [s.symbol, s.name, s.origin]), [["300308", "中际旭创", ["持有", "自选"]], ["AAPL", "苹果", ["自选"]], ["00700.HK", "腾讯控股", ["自选"]], ["510300", "沪深300ETF", ["自选"]]]);
     assert.deepEqual(r.events.map((e) => [e.date, e.kind, e.name]), [["2026-10-20", "criterion", "中际旭创"]]);
-    for (const g of ["中际旭创 300308 预约披露:没取到", "中际旭创 300308 限售解禁:没取到", "中际旭创 300308 分红送转:没取到", "美股财报日:没取到", "宏观日历:没取到", "港股 腾讯控股 00700.HK:目前没有可用的逐只事件来源,没查", "基金 / 债券 沪深300ETF 510300:预约披露、解禁、分红这几个来源只有股票,没查"]) {
+    for (const g of ["中际旭创 300308 预约披露:没取到", "中际旭创 300308 限售解禁:没取到", "中际旭创 300308 分红送转:没取到", "美股财报日:没取到", "宏观日历:没取到", "财联社财经日历:没取到", "美联储 FOMC 日历:没取到", "港股 腾讯控股 00700.HK:目前没有可用的逐只事件来源,没查", "基金 / 债券 沪深300ETF 510300:预约披露、解禁、分红这几个来源只有股票,没查"]) {
       assert.ok(r.gaps.some((x) => x.startsWith(g)), `缺少 gap:${g}\n${r.gaps.join("\n")}`);
     }
     assert.ok(!r.gaps.some((g) => /510300 (预约披露|限售解禁|分红送转)/.test(g)), "基金不去查股票的表");
-    // 不传 days 用 30;macro=0 不查宏观
-    const r2 = await eventCalendar(ctx, { macro: "0" }, new AbortController().signal, now);
+    // 不传 days 用 30;macro=0 / cls=0 / fed=0 跳过对应来源
+    const r2 = await eventCalendar(ctx, { macro: "0", cls: "0", fed: "0" }, new AbortController().signal, now);
     assert.equal(r2.window.days, 30);
     assert.ok(!r2.gaps.some((g) => g.startsWith("宏观日历")));
+    assert.ok(!r2.gaps.some((g) => g.startsWith("财联社财经日历")));
+    assert.ok(!r2.gaps.some((g) => g.startsWith("美联储 FOMC 日历")));
 
     for (let i = 0; i < CN_MAX + 2; i++) ledgerUpsert(ctx, { kind: "watch", record: { symbol: String(600000 + i * 3).padStart(6, "0") } });
-    const r3 = await eventCalendar(ctx, { macro: "0" }, new AbortController().signal, now);
+    const r3 = await eventCalendar(ctx, { macro: "0", cls: "0", fed: "0" }, new AbortController().signal, now);
     assert.ok(r3.gaps.includes(`A 股只查了前 ${CN_MAX} 只(持有优先),另有 3 只没查`), r3.gaps.filter((g) => g.startsWith("A 股")).join());
     assert.ok(r3.gaps.some((g) => g.startsWith("中际旭创 300308 预约披露")), "持有的排在前面,一定被查到");
+  } finally {
+    fs.rmSync(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("查询窗口:from/to 合法真实日期、跨度最多 92 天、非法日期报 bad_request", async () => {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vra-cal-range-"));
+  const ctx: ServiceContext = { repoRoot: REPO, dataRoot, python: "false", node: process.execPath };
+  const sig = new AbortController().signal;
+  const now = new Date("2026-10-08T09:00:00Z");
+  const bad = (re: RegExp) => (e: unknown) => e instanceof ServiceError && e.code === "bad_request" && re.test(e.message);
+  const skip = { macro: "0", cls: "0", fed: "0" };
+  try {
+    const r = await eventCalendar(ctx, { ...skip, from: "2026-10-08", to: "2026-11-07" }, sig, now);
+    assert.deepEqual(r.window, { from: "2026-10-08", to: "2026-11-07", days: 30 });
+    const r2 = await eventCalendar(ctx, { ...skip, from: "2026-10-08" }, sig, now);
+    assert.deepEqual(r2.window, { from: "2026-10-08", to: "2026-11-07", days: 30 });
+    const r3 = await eventCalendar(ctx, { ...skip, to: "2026-10-20" }, sig, now);
+    assert.deepEqual(r3.window, { from: "2026-10-08", to: "2026-10-20", days: 12 });
+    const r4 = await eventCalendar(ctx, { ...skip, from: "2026-10-08", to: "2027-01-08" }, sig, now);
+    assert.equal(r4.window.days, 92);
+    const badQueries: Record<string, string>[] = [
+      { from: "2026-10-09", to: "2026-10-08" },
+      { from: "2026-02-30" },
+      { from: "2026-13-01" },
+      { to: "2026-10-32" },
+      { from: "not-a-date" },
+      { from: "2026-10-08", to: "2027-01-09" },
+    ];
+    for (const q of badQueries) {
+      await assert.rejects(eventCalendar(ctx, { ...skip, ...q }, sig, now), bad(/from|to|跨度|窗口/), JSON.stringify(q));
+    }
   } finally {
     fs.rmSync(dataRoot, { recursive: true, force: true });
   }

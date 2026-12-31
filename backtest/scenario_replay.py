@@ -256,7 +256,10 @@ def _replay_one(scn: Dict[str, str], positions: List[Dict[str, Any]], series: Di
         })
     out["holdings"] = sorted(rows, key=lambda r: (r["contribution"] if r["contribution"] is not None else 0))
 
-    path = sum(weights[sym] * norm[sym] for sym in norm)
+    terms = [weights[sym] * norm[sym] for sym in norm]
+    path: pd.Series = terms[0] if terms else pd.Series(dtype=float)
+    for term in terms[1:]:
+        path = path + term
     if coverage < MIN_COVERAGE:
         out["portfolio_note"] = (f"这段时期有价格的持仓只占这一组市值的 {coverage:.0%}（不到一半），"
                                  "组合数字没有代表性，不给，只列各只的涨跌")

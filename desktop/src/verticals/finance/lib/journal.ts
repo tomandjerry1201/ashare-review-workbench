@@ -18,7 +18,7 @@ export interface Group extends Bucket { key: string }
 
 export interface EpisodeFill { trade_id: string; type: "opening" | "buy" | "sell"; date: string; price: number; shares: number; fee: number; fee_estimated: boolean }
 export interface Episode {
-  id: string; symbol: string; name: string; trade_ids: string[]; fills: EpisodeFill[];
+  id: string; account?: string; symbol: string; name: string; trade_ids: string[]; fills: EpisodeFill[];
   from_opening: boolean; has_split: boolean; dividends: number;
   first_buy: string; last_sell: string | null; closed: boolean;
   open_shares: number; avg_cost: number; amount: number;
@@ -27,7 +27,7 @@ export interface Episode {
   settlement_warning: string | null;
 }
 export interface JournalRow {
-  key: string; kind: "episode" | "manual"; symbol: string; name: string; date: string; created_at: string;
+  key: string; kind: "episode" | "manual"; account?: string; symbol: string; name: string; date: string; created_at: string;
   episode: Episode | null; tag_id: string | null;
   playbook: string | null; as_planned: boolean | null;
   planned_stop: number | null; planned_target: number | null; plan_late: boolean;
@@ -105,7 +105,7 @@ export type Modes = Off | { available: true; cards: ModeCardPerf[]; min_per_vers
 
 export interface JournalStats { overall: Bucket; by_playbook: Group[]; by_planned: Group[]; by_hold: Group[] }
 
-interface ViewCommon { settings: JournalSettings; playbooks: string[]; today: string }
+interface ViewCommon { settings: JournalSettings; playbooks: string[]; today: string; /** 可选账号(旧版后端 / 旧 fixture 没有) */ accounts?: string[] }
 export type JournalView =
   | (ViewCommon & { available: false; reason: string })
   | (ViewCommon & {
@@ -157,6 +157,23 @@ export type EnvView = (Off & { gaps?: string[] }) | {
 /* ---------------- 格式 ---------------- */
 
 const fin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** 交易账号:空 / 没填归到「默认账户」,其余 trim 后原样 */
+export const DEFAULT_ACCOUNT = "默认账户";
+export function accountLabel(v: string | null | undefined): string {
+  const s = typeof v === "string" ? v.trim() : "";
+  return s || DEFAULT_ACCOUNT;
+}
+
+/** 账号下拉选项:去重、trim,保证有「默认账户」且排第一个 */
+export function accountOptions(accounts: readonly string[] | null | undefined): string[] {
+  const out: string[] = [];
+  for (const a of accounts ?? []) {
+    const s = typeof a === "string" ? a.trim() : "";
+    if (s && !out.includes(s)) out.push(s);
+  }
+  return [DEFAULT_ACCOUNT, ...out.filter((a) => a !== DEFAULT_ACCOUNT)];
+}
 
 /** 金额(元):最多两位小数、千分位 */
 export const money = (v: number | null | undefined) => (fin(v) ? v.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) : "—");

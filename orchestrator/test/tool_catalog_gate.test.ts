@@ -12,9 +12,10 @@ import { fileURLToPath } from "node:url";
 import "../src/finance/register.ts";
 import { FINANCE_PLUGIN } from "../src/finance/plugin.ts";
 import { complianceGate } from "../src/gate.ts";
+import { detectPython } from "../src/init.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const PYTHON = process.env.VRA_PYTHON ?? "python3";
+const PYTHON = process.env.VRA_PYTHON ?? detectPython(REPO) ?? "python3";
 
 function strings(v: unknown): string[] {
   if (typeof v === "string") return [v];

@@ -27,11 +27,12 @@ export const perfFor = (held: { sig: string; result: PerfResult } | null, sig: s
   held && held.sig === sig ? held.result : null;
 
 /** 流水变了就自动重算一次。服务端自己读台账，这里只决定什么时候算。 */
-export function usePortfolioPerf(trades: readonly Trade[]): PortfolioPerfState {
+export function usePortfolioPerf(trades: readonly Trade[], account?: string | null): PortfolioPerfState {
   const [held, setHeld] = useState<{ sig: string; result: PerfResult } | null>(null);
   const [loading, setLoading] = useState(false);
   const ctl = useRef<AbortController | null>(null);
-  const sig = signature(trades);
+  // 账号也进签名:同一个账号流水变了或切到另一个账号,旧结果都不能复用
+  const sig = `${account ?? ""}\u0000${signature(trades)}`;
   const latest = useRef(sig);
   latest.current = sig;
 
@@ -44,7 +45,7 @@ export function usePortfolioPerf(trades: readonly Trade[]): PortfolioPerfState {
     const c = new AbortController();
     ctl.current = c;
     setLoading(true);
-    backend.holdingsPerf(c.signal)
+    backend.holdingsPerf(c.signal, account ?? undefined)
       .then((out) => {
         if (c.signal.aborted) return;
         const r = parsePerf(out);
@@ -53,7 +54,7 @@ export function usePortfolioPerf(trades: readonly Trade[]): PortfolioPerfState {
       })
       .catch((e) => { if (!c.signal.aborted) setHeld({ sig: s, result: { ok: false, error: e instanceof ApiError ? e.message : String(e) } }); })
       .finally(() => { if (!c.signal.aborted) setLoading(false); });
-  }, []);
+  }, [account]);
 
   useEffect(() => { run(false); }, [sig, run]);
   useEffect(() => () => ctl.current?.abort(), []);

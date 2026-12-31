@@ -21,17 +21,34 @@ import { nowIso } from "../fsutil.ts";
 import { LedgerError, ledgerBackupExists, listRecords, saveLedgerBackup, type LedgerIssue, type LedgerRecord } from "../ledger.ts";
 import { ServiceError, ledgerCheck, ledgerInsertMany, ledgerList, ledgerRemove, ledgerSnapshot, ledgerUpsert, runTool, type ServiceContext } from "../service.ts";
 import { SCHEDULE_TZ } from "./schedule.ts";
-import { COST_METHODS, replayOrder, replayTrades, tradeOf, tradeProblem, type CostMethod, type ReplayResult, type Trade } from "./holdings.ts";
+import {
+  COST_METHODS, accountCash, accountOf, realDay, replayAccounts, replayOrder, replayTrades, tradeOf, tradeProblem,
+  type CostMethod, type ReplayResult, type Trade,
+} from "./holdings.ts";
 
 export const BACKUP_PREFIX = "持仓迁移备份";
 export const IMPORT_BACKUP_PREFIX = "持仓导入备份";
+/** 投资账号 / 交易流水编辑与删除前的备份前缀(与迁移 / 导入备份分开,便于区分) */
+export const EDIT_BACKUP_PREFIX = "持仓数据备份";
 /** 一次最多导入多少行:再多请分几份(也防请求体过大) */
 export const IMPORT_MAX = 1000;
+/** 一次最多删除多少笔交易流水 */
+export const DELETE_MAX = 500;
 /** 导入只收这些字段(含交割单的来源字段 account/broker/source_ref/fee_detail);其余(id、时间戳、migrated_from 等)一律丢掉 */
 const IMPORT_FIELDS = ["symbol", "name", "account", "type", "date", "shares", "price", "fee", "amount", "ratio", "note", "broker", "source_ref", "fee_detail"] as const;
 const MIGRATED_NOTE = "从旧持有记录迁移";
 const UNDATED_NOTE = "旧记录没写建立日期,按迁移当天记";
 const NOTE_MAX = 1000;
+
+function bad(msg: string): never { throw new ServiceError("bad_request", msg); }
+const ACCOUNT_NAME_MAX = 40;
+const RATE_KEYS = ["commission_rate", "stamp_tax_rate", "transfer_fee_rate", "regulatory_rate"] as const;
+const ACCOUNT_LABELS: Record<string, string> = {
+  name: "账号名称", broker: "券商", initial_cash: "初始金额", cash_anchor_date: "现金锚定日", cash_anchor_amount: "锚定日现金余额",
+  commission_rate: "佣金费率", commission_min: "单笔佣金最低", stamp_tax_rate: "印花税", transfer_fee_rate: "过户费", regulatory_rate: "规费费率", note: "备注",
+};
+const DERIVE_FIELDS = ["broker", "cash_anchor_date", "cash_anchor_amount", ...RATE_KEYS, "commission_min"] as const;
+const DERIVE_SET = new Set<string>(DERIVE_FIELDS);
 
 export type LegacyState = "pending" | "stale" | "conflict" | "skipped";
 export interface LegacyPosition {
@@ -40,6 +57,31 @@ export interface LegacyPosition {
   state: LegacyState; why: string;
   /** 已经按它转过的那笔期初持仓(之后旧记录又改了)。确认转换时会**替换**这笔,不是再补一笔 */
   migrated_trade: string | null;
+}
+export interface AccountFeeRates {
+  commission_rate: number | null;
+  commission_min: number | null;
+  stamp_tax_rate: number | null;
+  transfer_fee_rate: number | null;
+  regulatory_rate: number | null;
+}
+export interface AccountCashAnchor { date: string; amount: number }
+/** 单个投资账号的持仓视图(汇总视图里的一个账号) */
+export interface AccountView extends ReplayResult {
+  name: string;
+  broker: string;
+  /** 没有对应的 investment_account 记录(只从流水 / 旧持有记录里出现) */
+  virtual: boolean;
+  record_id: string | null;
+  note: string;
+  fee_rates: AccountFeeRates;
+  initial_cash: number | null;
+  cash_anchor: AccountCashAnchor | null;
+  /** 现金余额;null = 初始金额 / 现金锚定都没设,不是 0 */
+  cash: number | null;
+  trade_count: number;
+  first_date: string | null;
+  last_date: string | null;
 }
 export interface HoldingsView extends ReplayResult {
   method_label: string;
@@ -50,6 +92,8 @@ export interface HoldingsView extends ReplayResult {
   /** 自动迁移能处理的条数(pending + stale);> 0 时界面调一次 migrate */
   migration_pending: number;
   today: string;
+  /** 各投资账号(已设记录按名字在前,虚拟账号按名字在后);顶层持仓等字段是全部账号的汇总 */
+  accounts: AccountView[];
 }
 export interface MigrationResult {
   backup: string | null;
@@ -72,7 +116,7 @@ export interface ImportPreviewRow {
 }
 /** 导入预览:逐行结果 + 已记的流水里会因为这批新流水变成算不了的(写进去之前能算、写进去以后不能算) */
 export interface ImportPreview { rows: ImportPreviewRow[]; existing_issues: { id: string; symbol: string; date: string; type: string; why: string }[] }
-export interface ImportResult { backup: string; imported: number; ids: string[]; skipped_duplicates: number }
+export interface ImportResult { backup: string; imported: number; ids: string[]; skipped_duplicates: number; account?: string }
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -132,17 +176,95 @@ export async function holdingsView(ctx: ServiceContext, query: Record<string, st
   return buildView(ctx, methodOf(query.method), now);
 }
 
+function newestRecord(a: LedgerRecord, b: LedgerRecord): boolean {
+  return a.updated_at !== b.updated_at ? a.updated_at > b.updated_at : a.id > b.id;
+}
+
+/** 有效(合台账规则)投资账号记录按名字索引;同名多条(手改)取最后修改的 */
+function accountRecordsByName(snap: ReturnType<typeof ledgerSnapshot>): Map<string, LedgerRecord> {
+  const badIds = new Set((snap.issues.investment_account ?? []).map((i) => i.id));
+  const out = new Map<string, LedgerRecord>();
+  for (const r of snap.records.investment_account ?? []) {
+    if (badIds.has(r.id)) continue;
+    const name = str(r.name);
+    if (!name) continue;
+    const prev = out.get(name);
+    if (!prev || newestRecord(r, prev)) out.set(name, r);
+  }
+  return out;
+}
+
+function buildAccounts(
+  snap: ReturnType<typeof ledgerSnapshot>, all: readonly Trade[], bad: ReadonlyMap<string, string>, usable: readonly Trade[], method: CostMethod,
+): AccountView[] {
+  const recByName = accountRecordsByName(snap);
+  const names = new Set<string>();
+  for (const name of recByName.keys()) names.add(name);
+  for (const t of all) names.add(accountOf(t));
+  for (const p of snap.records.position ?? []) names.add(accountOf({ account: p.account }));
+  const ordered = [
+    ...[...names].filter((n) => recByName.has(n)).sort(),
+    ...[...names].filter((n) => !recByName.has(n)).sort(),
+  ];
+  const ledgerIssues = (name: string) => {
+    const out: ReplayResult["issues"] = [];
+    for (const t of all) {
+      if (!bad.has(t.id) || accountOf(t) !== name) continue;
+      out.push({ id: t.id, symbol: t.symbol, date: t.date, type: t.type, why: `字段不合台账规则:${bad.get(t.id)}` });
+    }
+    return out;
+  };
+  return ordered.map((name) => {
+    const rec = recByName.get(name) ?? null;
+    const trades = usable.filter((t) => accountOf(t) === name);
+    const replay = replayTrades(trades, method);
+    const initialCash = rec ? num(rec.initial_cash) : null;
+    const anchorDate = rec ? str(rec.cash_anchor_date) : "";
+    const anchorAmount = rec ? num(rec.cash_anchor_amount) : null;
+    const cashAnchor = realDay(anchorDate) && anchorAmount !== null ? { date: anchorDate, amount: anchorAmount } : null;
+    const cash = accountCash({ name, initial_cash: initialCash, cash_anchor_date: anchorDate, cash_anchor_amount: anchorAmount }, trades);
+    const dates = trades.map((t) => t.date).filter((d) => realDay(d)).sort();
+    return {
+      name,
+      broker: rec ? str(rec.broker) : "",
+      virtual: rec === null,
+      record_id: rec?.id ?? null,
+      note: rec ? str(rec.note) : "",
+      fee_rates: {
+        commission_rate: rec ? num(rec.commission_rate) : null,
+        commission_min: rec ? num(rec.commission_min) : null,
+        stamp_tax_rate: rec ? num(rec.stamp_tax_rate) : null,
+        transfer_fee_rate: rec ? num(rec.transfer_fee_rate) : null,
+        regulatory_rate: rec ? num(rec.regulatory_rate) : null,
+      },
+      initial_cash: initialCash,
+      cash_anchor: cashAnchor,
+      cash,
+      ...replay,
+      issues: [...replay.issues, ...ledgerIssues(name)],
+      trade_count: trades.length,
+      first_date: dates[0] ?? null,
+      last_date: dates[dates.length - 1] ?? null,
+    };
+  });
+}
+
 function buildView(ctx: ServiceContext, method: CostMethod, now: Date): HoldingsView {
   const snap = ledgerSnapshot(ctx);
   const tradeRecs = snap.records.trade ?? [];
   const bad = new Map((snap.issues.trade ?? []).map((i) => [i.id, i.why]));
   const all = tradeRecs.map(tradeOf);
-  const result = replayTrades(all.filter((t) => !bad.has(t.id)), method);
+  const usable = all.filter((t) => !bad.has(t.id));
+  // 按账号分别重放再合并:不同账号同代码的成本 / 持仓互不影响
+  const { merged } = replayAccounts(usable, method);
+  const issues = [...merged.issues];
   // 字段不合台账规则的流水(手改了文件)同样逐条说原因、不参与计算
-  for (const t of all) if (bad.has(t.id)) result.issues.push({ id: t.id, symbol: t.symbol, date: t.date, type: t.type, why: `字段不合台账规则:${bad.get(t.id)}` });
+  for (const t of all) if (bad.has(t.id)) issues.push({ id: t.id, symbol: t.symbol, date: t.date, type: t.type, why: `字段不合台账规则:${bad.get(t.id)}` });
   const legacy = classifyLegacy(snap.records.position ?? [], snap.issues.position ?? [], tradeRecs);
   return {
-    ...result,
+    ...merged,
+    issues,
+    accounts: buildAccounts(snap, all, bad, usable, method),
     method_label: COST_METHODS[method],
     methods: (Object.keys(COST_METHODS) as CostMethod[]).map((id) => ({ id, label: COST_METHODS[id] })),
     trades: [...all].sort(replayOrder),
@@ -158,10 +280,12 @@ function buildView(ctx: ServiceContext, method: CostMethod, now: Date): Holdings
  * 🔴 流水在服务端读,不经界面转发:与持仓明细是同一份数据;流水多了也不会撞上请求体上限。
  * 🔴 字段不合台账规则的流水不送去算(持仓明细里已经逐条列了原因);还没迁移的旧持有记录没有交易日期,也不算。
  */
-export async function holdingsPerf(ctx: ServiceContext, _query: Record<string, string>, signal?: AbortSignal): Promise<unknown> {
+export async function holdingsPerf(ctx: ServiceContext, query: Record<string, string>, signal?: AbortSignal): Promise<unknown> {
   const snap = ledgerSnapshot(ctx);
   const bad = new Set((snap.issues.trade ?? []).map((i) => i.id));
+  const account = str(query.account);
   const trades = (snap.records.trade ?? []).filter((r) => !bad.has(r.id)).map(tradeOf)
+    .filter((t) => !account || accountOf(t) === account)
     .map(({ id, symbol, name, type, date, shares, price, fee, amount, ratio, created_at }) => ({ id, symbol, name, type, date, shares, price, fee, amount, ratio, created_at }));
   return runTool(ctx, "perf", { trades, charts: true }, signal);
 }
@@ -197,6 +321,7 @@ function backup(ctx: ServiceContext, now: Date, why: string, prefix = BACKUP_PRE
     const payload: Record<string, LedgerRecord[]> = {
       position: listRecords(ctx.dataRoot, "position"),
       trade: listRecords(ctx.dataRoot, "trade"),
+      investment_account: listRecords(ctx.dataRoot, "investment_account"),
     };
     saveLedgerBackup(ctx.dataRoot, { id, reason: why, createdAt: nowIso(now), payload });
   } catch (e) {
@@ -305,6 +430,250 @@ export function discardLegacy(ctx: ServiceContext, id: unknown, now = new Date()
   return out;
 }
 
+/* ---------------- 投资账号与交易流水编辑 ---------------- */
+
+function textField(raw: unknown, label: string, max: number): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") bad(`${label}要是文字`);
+  const t = raw.trim();
+  if (t.length > max) bad(`${label}最多 ${max} 字(现在 ${t.length} 字)`);
+  return t || undefined;
+}
+
+function numField(raw: unknown, label: string, opts: { min?: number; max?: number } = {}): number | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) bad(`${label}要是数字`);
+  const v = raw as number;
+  if (opts.min !== undefined && v < opts.min) bad(`${label}不能小于 ${opts.min}`);
+  if (opts.max !== undefined && v > opts.max) bad(`${label}不能大于 ${opts.max}`);
+  return v;
+}
+
+function accountNameOf(raw: unknown): string {
+  if (typeof raw !== "string") bad("账号名称要是文字");
+  const name = raw.trim();
+  if (!name) bad("账号名称不能为空");
+  if (name.length > ACCOUNT_NAME_MAX) bad(`账号名称最多 ${ACCOUNT_NAME_MAX} 字(现在 ${name.length} 字)`);
+  return name;
+}
+
+/** `account` 参数:非空、trim 后 1..40 */
+function accountParam(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") bad("account 要是文字");
+  const t = raw.trim();
+  if (!t) bad("account 不能为空");
+  if (t.length > ACCOUNT_NAME_MAX) bad(`account 最多 ${ACCOUNT_NAME_MAX} 字(现在 ${t.length} 字)`);
+  return t;
+}
+
+/** 保存投资账号的请求体 → 台账记录(字段省略 / null 表示清空;name 必填) */
+function accountRecordOf(body: Record<string, unknown>, name: string): Record<string, unknown> {
+  const rec: Record<string, unknown> = { name };
+  const broker = textField(body.broker, ACCOUNT_LABELS.broker!, 40);
+  if (broker) rec.broker = broker;
+  const note = textField(body.note, ACCOUNT_LABELS.note!, 1000);
+  if (note) rec.note = note;
+  const initial = numField(body.initial_cash, ACCOUNT_LABELS.initial_cash!, { min: 0 });
+  if (initial !== undefined) rec.initial_cash = initial;
+  const dateRaw = body.cash_anchor_date;
+  const amountRaw = body.cash_anchor_amount;
+  const hasDate = dateRaw !== undefined && dateRaw !== null && dateRaw !== "";
+  const hasAmount = amountRaw !== undefined && amountRaw !== null && amountRaw !== "";
+  if (hasDate !== hasAmount) bad("现金锚定日和锚定日现金余额要成对填写(或都清空)");
+  if (hasDate) {
+    if (typeof dateRaw !== "string" || !realDay(dateRaw.trim())) bad("现金锚定日要是有效日期(YYYY-MM-DD)");
+    if (typeof amountRaw !== "number" || !Number.isFinite(amountRaw)) bad(`${ACCOUNT_LABELS.cash_anchor_amount}要是数字`);
+    rec.cash_anchor_date = dateRaw.trim();
+    rec.cash_anchor_amount = amountRaw;
+  }
+  for (const k of RATE_KEYS) {
+    const v = numField(body[k], ACCOUNT_LABELS[k]!, { min: 0, max: 1 });
+    if (v !== undefined) rec[k] = v;
+  }
+  const min = numField(body.commission_min, ACCOUNT_LABELS.commission_min!, { min: 0 });
+  if (min !== undefined) rec.commission_min = min;
+  return rec;
+}
+
+function checkAccountRecord(ctx: ServiceContext, rec: Record<string, unknown>): void {
+  const why = ledgerCheck(ctx, "investment_account", rec);
+  if (why) bad(`投资账号写不进去:${why}`);
+}
+
+/**
+ * 新建或修改投资账号。
+ * 请求体是扁平字段 + `record_id?`:name、broker、initial_cash、cash_anchor_date、cash_anchor_amount、
+ * commission_rate、commission_min、stamp_tax_rate、transfer_fee_rate、regulatory_rate、note。
+ * 整条保存:没传 / null 的可选字段会清空;更新时 name 不传沿用原名。
+ * 改名会连带把该账号名下所有交易流水的 `account` 改成新名(默认账号连带空账户名);
+ * 新名已经是另一个有交易的虚拟账号、旧账号也有交易时拒绝合并。
+ */
+function actAccountSave(ctx: ServiceContext, body: Record<string, unknown>, now: Date): { account: LedgerRecord; backup: string; renamed_trades: number } {
+  const snap = ledgerSnapshot(ctx);
+  const recs = snap.records.investment_account ?? [];
+  const rawId = body.record_id;
+  let recordId: string | null = null;
+  if (rawId !== undefined && rawId !== null && rawId !== "") {
+    if (typeof rawId !== "string") bad("record_id 要是文字");
+    recordId = rawId.trim();
+    if (!recordId) bad("record_id 要是文字");
+  }
+  const prev = recordId ? recs.find((r) => r.id === recordId) ?? null : null;
+  if (recordId && !prev) throw new ServiceError("not_found", `没找到这个投资账号(record_id=${recordId}),可能已经删了`);
+  const name = body.name !== undefined && body.name !== null && body.name !== ""
+    ? accountNameOf(body.name)
+    : prev ? accountNameOf(prev.name) : bad("账号名称不能为空");
+  if (recs.some((r) => r.id !== recordId && str(r.name) === name)) bad(`已经有同名的投资账号「${name}」`);
+  const record = accountRecordOf(body, name);
+  checkAccountRecord(ctx, record);
+
+  const oldKey = prev && str(prev.name) ? accountOf(str(prev.name)) : null;
+  const trades = snap.records.trade ?? [];
+  let renameTargets: LedgerRecord[] = [];
+  if (oldKey && oldKey !== name) {
+    const oldTrades = trades.filter((r) => accountOf(r) === oldKey);
+    const newTrades = trades.filter((r) => accountOf(r) === name);
+    if (oldTrades.length > 0 && newTrades.length > 0) {
+      bad(`「${name}」名下已经有 ${newTrades.length} 笔交易,「${oldKey}」名下也有 ${oldTrades.length} 笔:改名会把两个账号合成一个,请先处理其中一边的交易`);
+    }
+    for (const r of oldTrades) {
+      const why = ledgerCheck(ctx, "trade", { ...r, account: name });
+      if (why) bad(`交易流水 ${r.id} 字段不合台账规则(${why}),不能随账号改名;请先在台账里修好`);
+    }
+    renameTargets = oldTrades;
+  }
+  const backupId = backup(ctx, now, prev
+    ? (oldKey && oldKey !== name ? `投资账号改名 ${oldKey} → ${name}` : `修改投资账号 ${name}`)
+    : `新建投资账号 ${name}`, EDIT_BACKUP_PREFIX);
+  let renamed = 0;
+  for (const r of renameTargets) {
+    ledgerUpsert(ctx, { kind: "trade", record: { ...r, account: name } });
+    renamed += 1;
+  }
+  const saved = ledgerUpsert(ctx, { kind: "investment_account", record: prev ? { ...record, id: prev.id } : record });
+  return { account: saved, backup: backupId, renamed_trades: renamed };
+}
+
+/**
+ * 删除投资账号(可连带删交易)。请求体:`record_id` 或 `name`,可选 `delete_trades: true`。
+ * 没有 delete_trades 时,账号下还有交易就拒绝并说明还有几笔(不删任何东西)。
+ * 虚拟账号(没有 investment_account 记录,只有流水)也支持。
+ */
+function actAccountDelete(ctx: ServiceContext, body: Record<string, unknown>, now: Date): { removed_accounts: number; removed_trades: number; backup: string } {
+  const snap = ledgerSnapshot(ctx);
+  const recs = snap.records.investment_account ?? [];
+  const rawId = body.record_id;
+  let rec: LedgerRecord | null = null;
+  let name = "";
+  if (rawId !== undefined && rawId !== null && rawId !== "") {
+    if (typeof rawId !== "string") bad("record_id 要是文字");
+    const id = rawId.trim();
+    if (!id) bad("record_id 要是文字");
+    rec = recs.find((r) => r.id === id) ?? null;
+    if (!rec) throw new ServiceError("not_found", `没找到这个投资账号(record_id=${id}),可能已经删了`);
+    name = str(rec.name);
+    if (!name) bad("这个投资账号记录没有账号名(台账里可能被改坏了),请先在台账里修好");
+  } else {
+    if (typeof body.name !== "string") bad("要给出投资账号的名称或 record_id");
+    name = accountNameOf(body.name);
+    const matches = recs.filter((r) => str(r.name) === name);
+    rec = matches.sort((a, b) => (newestRecord(a, b) ? -1 : 1))[0] ?? null;
+  }
+  if (body.delete_trades !== undefined && typeof body.delete_trades !== "boolean") bad("delete_trades 要是 true / false");
+  const trades = (snap.records.trade ?? []).filter((r) => accountOf(r) === name);
+  if (trades.length > 0 && body.delete_trades !== true) {
+    bad(`投资账号「${name}」下还有 ${trades.length} 笔交易,不删交易不能删账号;要一起删请传 delete_trades: true`);
+  }
+  if (!rec && trades.length === 0) throw new ServiceError("not_found", `没有这个投资账号:${name}`);
+  const backupId = backup(ctx, now, `删除投资账号 ${name}(${trades.length ? `连带 ${trades.length} 笔交易流水` : "无交易"})`, EDIT_BACKUP_PREFIX);
+  let removedTrades = 0;
+  for (const t of trades) if (ledgerRemove(ctx, { kind: "trade", id: t.id }).removed) removedTrades += 1;
+  let removedAccounts = 0;
+  if (rec && ledgerRemove(ctx, { kind: "investment_account", id: rec.id }).removed) removedAccounts += 1;
+  return { removed_accounts: removedAccounts, removed_trades: removedTrades, backup: backupId };
+}
+
+/** trade_add / trade_update 可写的字段白名单(与导入一致,含 account);其余键一律拒收而不是静默丢掉 */
+const TRADE_FIELDS = IMPORT_FIELDS;
+const TRADE_FIELD_SET = new Set<string>(TRADE_FIELDS);
+
+function tradeRecordOf(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) bad("record 必须是一笔交易流水对象");
+  const src = raw as Record<string, unknown>;
+  const unknown = Object.keys(src).filter((k) => !TRADE_FIELD_SET.has(k));
+  if (unknown.length) bad(`不认识的字段:${unknown.map((k) => JSON.stringify(k)).join("、")}(可写的只有 ${TRADE_FIELDS.join(" / ")})`);
+  const out: Record<string, unknown> = {};
+  for (const k of TRADE_FIELDS) if (src[k] !== undefined) out[k] = src[k];
+  return out;
+}
+
+function checkTradeForWrite(ctx: ServiceContext, rec: Record<string, unknown>, id: string, createdAt: string, updatedAt: string): void {
+  const why = ledgerCheck(ctx, "trade", rec);
+  if (why) bad(`交易流水写不进去:${why}`);
+  const t = tradeOf({ ...rec, id, kind: "trade", created_at: createdAt, updated_at: updatedAt } as LedgerRecord);
+  const problem = tradeProblem(t);
+  if (problem) bad(`交易流水算不了:${problem}`);
+}
+
+/** 新增一笔交易流水(不要求投资账号记录已存在;没有记录时页面上显示为虚拟账号) */
+function actTradeAdd(ctx: ServiceContext, body: Record<string, unknown>): { trade: LedgerRecord } {
+  const rec = tradeRecordOf(body.record);
+  checkTradeForWrite(ctx, rec, "new:trade", "", "");
+  const saved = ledgerUpsert(ctx, { kind: "trade", record: rec });
+  return { trade: saved };
+}
+
+/** 修改一笔交易流水:整条替换白名单字段,保留原 created_at / migrated_from 与来源指纹(broker / source_ref / fee_detail) */
+function actTradeUpdate(ctx: ServiceContext, body: Record<string, unknown>, now: Date): { trade: LedgerRecord; backup: string } {
+  const id = typeof body.id === "string" ? body.id.trim() : "";
+  if (!id) bad("要给出交易流水的 id");
+  const snap = ledgerSnapshot(ctx);
+  const prev = (snap.records.trade ?? []).find((r) => r.id === id);
+  if (!prev) throw new ServiceError("not_found", `没有这笔交易流水:${id}(可能已经删了)`);
+  const rec = tradeRecordOf(body.record);
+  for (const k of ["broker", "source_ref", "fee_detail"] as const) {
+    const v = rec[k];
+    if (v === undefined || v === null || v === "") {
+      if (str(prev[k])) rec[k] = str(prev[k]);
+      else delete rec[k];
+    }
+  }
+  if (str(prev.migrated_from)) rec.migrated_from = str(prev.migrated_from);
+  checkTradeForWrite(ctx, rec, prev.id, prev.created_at, prev.updated_at);
+  const backupId = backup(ctx, now, `修改交易流水 ${prev.id}`, EDIT_BACKUP_PREFIX);
+  const saved = ledgerUpsert(ctx, { kind: "trade", record: { ...rec, id: prev.id } });
+  return { trade: saved, backup: backupId };
+}
+
+/** 删除一笔或多笔交易流水(按 id 逐个删;不存在的 id 不报错,计入 not_found) */
+function actTradeDelete(
+  ctx: ServiceContext, body: Record<string, unknown>, now: Date,
+): { removed: number; removed_ids: string[]; not_found: number; not_found_ids: string[]; backup: string | null } {
+  const rawIds = body.ids !== undefined ? body.ids : body.id !== undefined ? [body.id] : undefined;
+  if (!Array.isArray(rawIds) || rawIds.length === 0) bad("要给出要删除的交易流水 id(ids 数组,1..500 条)");
+  if (rawIds.length > DELETE_MAX) bad(`一次最多删除 ${DELETE_MAX} 笔交易流水,这次有 ${rawIds.length} 条`);
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const [i, v] of rawIds.entries()) {
+    if (typeof v !== "string" || !v.trim()) bad(`第 ${i + 1} 个 id 要是非空字符串`);
+    const id = v.trim();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  const snap = ledgerSnapshot(ctx);
+  const existing = new Set((snap.records.trade ?? []).map((r) => r.id));
+  const found = ids.filter((id) => existing.has(id));
+  if (!found.length) return { removed: 0, removed_ids: [], not_found: ids.length, not_found_ids: ids, backup: null };
+  const backupId = backup(ctx, now, `删除 ${found.length} 笔交易流水`, EDIT_BACKUP_PREFIX);
+  const removedIds: string[] = [];
+  for (const id of found) if (ledgerRemove(ctx, { kind: "trade", id }).removed) removedIds.push(id);
+  const removedSet = new Set(removedIds);
+  const notFoundIds = ids.filter((id) => !removedSet.has(id));
+  return { removed: removedIds.length, removed_ids: removedIds, not_found: notFoundIds.length, not_found_ids: notFoundIds, backup: backupId };
+}
+
 /* ---------------- 从表格导入 ---------------- */
 
 /** 传进来的行 → 只留导入字段的记录。不是对象、行数不对直接拒 */
@@ -391,12 +760,19 @@ function previewArgs(rawSelected: unknown, rawMethod: unknown, rawPrior: unknown
 }
 
 export function previewImport(
-  ctx: ServiceContext, rawRows: unknown, rawSelected?: unknown, rawMethod?: unknown, rawPrior?: unknown,
+  ctx: ServiceContext, rawRows: unknown, rawSelected?: unknown, rawMethod?: unknown, rawPrior?: unknown, rawAccount?: unknown,
 ): ImportPreview {
+  const account = accountParam(rawAccount);
   const rows = importRows(rawRows);
+  if (account !== undefined) for (const rec of rows) rec.account = account;
   const { selected: selRaw, method: methodRaw, prior } = previewArgs(rawSelected, rawMethod, rawPrior);
   const method = methodOf(methodRaw);
   const priorTrades = priorTradesOf(prior);
+  // 导入到指定账号 / 所有行同一个账号时,跨分片前缀也属于同一个账号
+  // (否则按账号重放会把前缀和导入行拆成两个账号,误报卖出超过持有)
+  const target = targetAccountOf(account, rows);
+  if (account !== undefined) for (const t of priorTrades) t.account = account;
+  else if (target) for (const t of priorTrades) if (!t.account) t.account = target;
   const snap = ledgerSnapshot(ctx);
   const bad = new Set((snap.issues.trade ?? []).map((i) => i.id));
   const existing = (snap.records.trade ?? []).map(tradeOf);
@@ -439,24 +815,121 @@ export function previewImport(
     : out.map((r) => r.problem === null && r.duplicate !== "existing");
   const chosen = trades.filter((_, i) => sel[i] && out[i]!.problem === null);
   const usable = existing.filter((t) => !bad.has(t.id));
-  const replay = replayTrades([...usable, ...priorTrades, ...chosen], method);
+  const replay = replayAccounts([...usable, ...priorTrades, ...chosen], method).merged;
   const why = new Map(replay.issues.map((x) => [x.id, x.why]));
   trades.forEach((t, i) => { if (sel[i] && out[i]!.problem === null) out[i]!.skip_reason = why.get(t.id) ?? null; });
   // 已记的流水:写进去之前能算、写进去以后不能算的,单独列出来(本来就算不了的不重复说)
-  const baseline = replayTrades([...usable, ...priorTrades], method);
+  const baseline = replayAccounts([...usable, ...priorTrades], method).merged;
   const already = new Set(baseline.issues.map((x) => x.id));
   const existingIds = new Set(usable.map((t) => t.id));
   const existing_issues = replay.issues.filter((x) => existingIds.has(x.id) && !already.has(x.id));
   return { rows: out, existing_issues };
 }
 
+export interface ImportOptions {
+  /** 覆盖所有导入行的账号名(1..40 字) */
+  account?: unknown;
+  /** 交割单推导:券商、现金锚定、费率;只补账号记录里未设置的字段 */
+  derive?: unknown;
+}
+
+interface ImportDerive {
+  broker?: string;
+  cash_anchor_date?: string;
+  cash_anchor_amount?: number;
+  commission_rate?: number;
+  commission_min?: number;
+  stamp_tax_rate?: number;
+  transfer_fee_rate?: number;
+  regulatory_rate?: number;
+}
+
+function deriveOf(raw: unknown): ImportDerive | null {
+  if (raw === undefined || raw === null) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) bad("derive 格式不对:要是对象");
+  const src = raw as Record<string, unknown>;
+  const unknownKeys = Object.keys(src).filter((k) => !DERIVE_SET.has(k));
+  if (unknownKeys.length) bad(`derive 里有不认识的字段:${unknownKeys.map((k) => JSON.stringify(k)).join("、")}`);
+  const out: ImportDerive = {};
+  const broker = textField(src.broker, "券商", 40);
+  if (broker) out.broker = broker;
+  if (src.cash_anchor_date !== undefined && src.cash_anchor_date !== null && src.cash_anchor_date !== "") {
+    if (typeof src.cash_anchor_date !== "string" || !realDay(src.cash_anchor_date.trim())) bad("现金锚定日要是有效日期(YYYY-MM-DD)");
+    out.cash_anchor_date = src.cash_anchor_date.trim();
+  }
+  if (src.cash_anchor_amount !== undefined && src.cash_anchor_amount !== null && src.cash_anchor_amount !== "") {
+    if (typeof src.cash_anchor_amount !== "number" || !Number.isFinite(src.cash_anchor_amount)) bad("锚定日现金余额要是数字");
+    out.cash_anchor_amount = src.cash_anchor_amount;
+  }
+  for (const k of RATE_KEYS) {
+    const v = numField(src[k], ACCOUNT_LABELS[k]!, { min: 0, max: 1 });
+    if (v !== undefined) out[k] = v;
+  }
+  const min = numField(src.commission_min, ACCOUNT_LABELS.commission_min!, { min: 0 });
+  if (min !== undefined) out.commission_min = min;
+  return out;
+}
+
+/** 导入的目标账号:优先 body.account;否则所有行同一个非空 account 时取它;混合则不定 */
+function targetAccountOf(account: string | undefined, rows: readonly Record<string, unknown>[]): string | null {
+  if (account !== undefined) return account;
+  const names = new Set(rows.map((r) => str(r.account)));
+  if (names.size !== 1) return null;
+  const only = [...names][0] ?? "";
+  return only || null;
+}
+
+interface AccountImportPlan { recordId: string | null; record: Record<string, unknown>; changed: boolean }
+
+/**
+ * 导入后对投资账号记录的处理(纯计划,调用方校验完再写):
+ * 没有记录就新建一条(认领虚拟账号),有记录则只补当前未设置的字段(不覆盖已设的初始金额 / 费率 / 现金锚定)。
+ */
+function planImportAccount(ctx: ServiceContext, target: string, derive: ImportDerive | null, rows: readonly Record<string, unknown>[]): AccountImportPlan {
+  const recs = ledgerList(ctx, "investment_account").investment_account ?? [];
+  const prev = recs.filter((r) => str(r.name) === target).sort((a, b) => (newestRecord(a, b) ? -1 : 1))[0] ?? null;
+  const broker = derive?.broker ?? rows.map((r) => str(r.broker)).find(Boolean) ?? "";
+  const anchor = derive?.cash_anchor_date !== undefined && derive?.cash_anchor_amount !== undefined
+    ? { date: derive.cash_anchor_date, amount: derive.cash_anchor_amount } : null;
+  if (!prev) {
+    const rec: Record<string, unknown> = { name: target };
+    if (broker) rec.broker = broker;
+    if (derive) {
+      for (const k of RATE_KEYS) if (derive[k] !== undefined) rec[k] = derive[k];
+      if (derive.commission_min !== undefined) rec.commission_min = derive.commission_min;
+    }
+    if (anchor) { rec.cash_anchor_date = anchor.date; rec.cash_anchor_amount = anchor.amount; }
+    checkAccountRecord(ctx, rec);
+    return { recordId: null, record: rec, changed: true };
+  }
+  const next: Record<string, unknown> = { ...prev };
+  const missing = (v: unknown) => v === undefined || v === null || v === "";
+  let changed = false;
+  if (broker && missing(prev.broker)) { next.broker = broker; changed = true; }
+  if (derive) {
+    for (const k of RATE_KEYS) if (derive[k] !== undefined && missing(prev[k])) { next[k] = derive[k]; changed = true; }
+    if (derive.commission_min !== undefined && missing(prev.commission_min)) { next.commission_min = derive.commission_min; changed = true; }
+  }
+  if (anchor && missing(prev.cash_anchor_date) && missing(prev.cash_anchor_amount)) {
+    next.cash_anchor_date = anchor.date;
+    next.cash_anchor_amount = anchor.amount;
+    changed = true;
+  }
+  if (changed) checkAccountRecord(ctx, next);
+  return { recordId: prev.id, record: next, changed };
+}
+
 /** 把这些行一次写进台账(先备份)。有一行不对就整批不写,报出第几条 */
-export function importTrades(ctx: ServiceContext, rawRows: unknown, now = new Date()): ImportResult {
+export function importTrades(ctx: ServiceContext, rawRows: unknown, now = new Date(), opts: ImportOptions = {}): ImportResult {
+  const account = accountParam(opts.account);
   const rows = importRows(rawRows);
+  if (account !== undefined) for (const rec of rows) rec.account = account;
+  const derive = deriveOf(opts.derive);
   const problems = rows.map((rec, i) => rowProblem(ctx, rec, importTrade(rec, i))).map((p, i) => (p ? `第 ${i + 1} 条:${p}` : "")).filter(Boolean);
   if (problems.length) {
     throw new ServiceError("bad_request", `有 ${problems.length} 条数据不对,这次一条都没写:${problems.slice(0, 5).join(";")}${problems.length > 5 ? " …" : ""}`);
   }
+  const target = targetAccountOf(account, rows);
   // 服务端 source_ref 幂等保护:同一条来源指纹已在台账里(或同批重复出现)时跳过,不重复写。
   // 没有 source_ref 的旧 CSV / 手动导入行为完全不变。
   const existingRefs = new Set<string>();
@@ -473,10 +946,19 @@ export function importTrades(ctx: ServiceContext, rawRows: unknown, now = new Da
     if (ref) seenNew.add(ref);
     toWrite.push(rec);
   }
-  if (!toWrite.length) return { backup: "", imported: 0, ids: [], skipped_duplicates: skippedDuplicates };
+  if (!toWrite.length) {
+    return { backup: "", imported: 0, ids: [], skipped_duplicates: skippedDuplicates, ...(target ? { account: target } : {}) };
+  }
+  const plan = target ? planImportAccount(ctx, target, derive, rows) : null;
   const dir = backup(ctx, now, `从表格导入 ${toWrite.length} 笔交易流水`, IMPORT_BACKUP_PREFIX);
   const added = ledgerInsertMany(ctx, { kind: "trade", records: toWrite });
-  return { backup: dir, imported: added.length, ids: added.map((r) => r.id), skipped_duplicates: skippedDuplicates };
+  if (plan && (plan.recordId === null || plan.changed)) {
+    ledgerUpsert(ctx, { kind: "investment_account", record: plan.recordId ? { ...plan.record, id: plan.recordId } : plan.record });
+  }
+  return {
+    backup: dir, imported: added.length, ids: added.map((r) => r.id), skipped_duplicates: skippedDuplicates,
+    ...(target ? { account: target } : {}),
+  };
 }
 
 /** 旧持有记录的三个动作:migrate / adopt / discard */
@@ -486,20 +968,28 @@ export async function legacyAct(ctx: ServiceContext, body: Record<string, unknow
   const result = action === "migrate" ? migrateLegacy(ctx, now)
     : action === "adopt" ? adoptLegacy(ctx, body.id, now)
     : action === "discard" ? discardLegacy(ctx, body.id, now)
-    : (() => { throw new ServiceError("bad_request", `不认识的动作 ${JSON.stringify(action)}(只有 migrate / adopt / discard / import_preview / import)`); })();
+    : (() => { throw new ServiceError("bad_request", `不认识的动作 ${JSON.stringify(action)}(只有 migrate / adopt / discard / import_preview / import / account_save / account_delete / trade_add / trade_update / trade_delete / trade_delete_many)`); })();
   return { result, view: buildView(ctx, method, now) };
 }
 
-/** `POST /view/holdings` 的入口:导入两个动作在这里,其余交给 legacyAct */
+/** `POST /view/holdings` 的入口:导入、投资账号与交易流水动作在这里,旧持有记录动作交给 legacyAct */
 export async function holdingsAct(ctx: ServiceContext, body: Record<string, unknown>, signal?: AbortSignal, now = new Date()): Promise<unknown> {
-  if (body.action === "import_preview") {
-    const p = previewImport(ctx, body.rows, body.selected, body.method, body.prior);
+  const action = body.action;
+  if (action === "import_preview") {
+    const p = previewImport(ctx, body.rows, body.selected, body.method, body.prior, body.account);
     return { preview: p.rows, existing_issues: p.existing_issues };
   }
-  if (body.action === "import") {
-    const method = methodOf(body.method);
-    const imported = importTrades(ctx, body.rows, now);
+  const method = methodOf(body.method);
+  if (action === "import") {
+    const imported = importTrades(ctx, body.rows, now, { account: body.account, derive: body.derive });
     return { imported, view: buildView(ctx, method, now) };
+  }
+  if (action === "account_save") return { result: actAccountSave(ctx, body, now), view: buildView(ctx, method, now) };
+  if (action === "account_delete") return { result: actAccountDelete(ctx, body, now), view: buildView(ctx, method, now) };
+  if (action === "trade_add") return { result: actTradeAdd(ctx, body), view: buildView(ctx, method, now) };
+  if (action === "trade_update") return { result: actTradeUpdate(ctx, body, now), view: buildView(ctx, method, now) };
+  if (action === "trade_delete" || action === "trade_delete_many") {
+    return { result: actTradeDelete(ctx, body, now), view: buildView(ctx, method, now) };
   }
   return legacyAct(ctx, body, signal, now);
 }

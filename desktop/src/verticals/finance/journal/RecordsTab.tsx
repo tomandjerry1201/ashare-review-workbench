@@ -8,7 +8,7 @@ import { paginate } from "@/lib/pagination";
 import { cn } from "@/lib/utils";
 import { hideIf } from "@/lib/privacy";
 import {
-  boardText, money, moneySigned, pctSigned, ratePct, rowState, sharesText, tone,
+  DEFAULT_ACCOUNT, accountLabel, boardText, money, moneySigned, pctSigned, ratePct, rowState, sharesText, tone,
   type EnvRow, type EnvView, type JournalRow, type JournalView,
 } from "@/lib/journal";
 import { BTN_GHOST, GroupTable, Notes, Panel, Slot, Tile } from "./bits";
@@ -82,7 +82,7 @@ function Problems({ v, act }: { v: Ready; act: Act }) {
         {v.invalid_cards > 0 && <p className="text-warning">⚠️ {v.invalid_cards} 张模式卡不合台账规则,没参与统计(可能在台账里被改过)。</p>}
         {msg && <p role="status" className="text-destructive">{msg}</p>}
       </div>
-      <Link to="/my-stocks?tab=hold" className="mt-2 inline-block text-[12px] text-primary hover:underline">去「我的股票」看交易流水</Link>
+      <Link to="/portfolio" className="mt-2 inline-block text-[12px] text-primary hover:underline">去「持仓」看交易流水</Link>
     </Panel>
   );
 }
@@ -147,7 +147,7 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
       <div className="glass py-8">
         <EmptyState icon={NotebookPen} title="还没有记录。记第一笔试试:入场那天的情绪和板位会自动对上。"
           detail={<>
-            <span className="block">有券商交割单?<Link to="/my-stocks?tab=hold&import=1" className="text-primary hover:underline">从交割单导入</Link></span>
+            <span className="block">有券商交割单?<Link to="/portfolio?import=1" className="text-primary hover:underline">从交割单导入</Link></span>
             <span className="mt-1 block">用过旧版 Ashare Review Workbench?到<Link to="/settings" className="text-primary hover:underline">「设置」</Link>「数据源与工具」里的「从旧版导入」把以前的记录搬过来。</span>
           </>} />
       </div>
@@ -155,13 +155,13 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
   }
   return (
     <Panel title={`逐笔(${v.rows.length} 笔)`}
-      actions={<Link to="/my-stocks?tab=hold" className="text-[12px] text-primary hover:underline">去改成交流水</Link>}>
+      actions={<Link to="/portfolio" className="text-[12px] text-primary hover:underline">去「持仓」改流水</Link>}>
       {msg && <p role="status" className="mb-2 text-[12px] text-destructive">{msg}</p>}
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[880px] text-[12px] tabular-nums">
+        <table className="w-full min-w-[960px] text-[12px] tabular-nums">
           <thead>
             <tr className="border-b border-border text-[11px] text-muted-foreground">
-              {["入场日", "标的", "打法", "盈亏", "金额 / 持有", "当时情绪", "当时板位", "备注", ""].map((h, i) => (
+              {["入场日", "标的", "账号", "打法", "盈亏", "金额 / 持有", "当时情绪", "当时板位", "备注", ""].map((h, i) => (
                 <th key={i} className="px-2 py-2 text-left font-normal">{h}</th>
               ))}
             </tr>
@@ -177,6 +177,9 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
                     <td className="whitespace-nowrap px-2 py-2">{r.date}</td>
                     <td className="whitespace-nowrap px-2 py-2">
                       <b>{r.name || r.symbol}</b>{r.name && r.name !== r.symbol && <span className="ml-1 text-[10px] text-muted-foreground">{r.symbol}</span>}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-2 text-muted-foreground">
+                      {r.kind === "manual" ? <span className="text-muted-foreground/60">—</span> : accountLabel(r.account)}
                     </td>
                     <td className="whitespace-nowrap px-2 py-2">
                       {r.playbook ? <span className="rounded bg-muted px-1.5 py-0.5 text-[11px]">{r.playbook}</span> : <span className="text-muted-foreground/60">—</span>}
@@ -213,7 +216,7 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
                   </tr>
                   {open && (
                     <tr className="border-b border-border/40 bg-muted/20">
-                      <td colSpan={9} className="px-2 py-3">
+                      <td colSpan={10} className="px-2 py-3">
                         {open === "tag" ? <TagEditor row={r} playbooks={v.playbooks} hide={hide} act={act} onDone={() => setEditing(null)} />
                           : open === "manual" ? <ManualEditor row={r} playbooks={v.playbooks} act={act} onDone={() => setEditing(null)} />
                           : <AppendFill row={r} today={v.today} hide={hide} act={act} onDone={() => setEditing(null)} />}
@@ -242,13 +245,14 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
 export function RecordsTab({ v, env, envRetry, envBusy, hide, act }: { v: Ready; env: Load<EnvView>; envRetry?: () => void; envBusy?: boolean; hide: boolean; act: Act }) {
   const openBy = useMemo(() => {
     const m = new Map<string, number>();
-    for (const e of v.episodes) if (!e.closed) m.set(e.symbol, e.open_shares);
+    for (const e of v.episodes) if (!e.closed) m.set(`${accountLabel(e.account)}\0${e.symbol}`, e.open_shares);
     return m;
   }, [v.episodes]);
   return (
     <div className="space-y-4">
-      <Panel title="记一笔" actions={<Link to="/my-stocks?tab=hold&import=1" className="text-[12px] text-primary hover:underline">从交割单导入</Link>}>
-        <RecordForm today={v.today} playbooks={v.playbooks} hide={hide} act={act} openShares={(s) => openBy.get(s)} />
+      <Panel title="记一笔" actions={<Link to="/portfolio?import=1" className="text-[12px] text-primary hover:underline">从交割单导入</Link>}>
+        <RecordForm today={v.today} playbooks={v.playbooks} accounts={v.accounts ?? [DEFAULT_ACCOUNT]} hide={hide} act={act}
+          openShares={(s, account) => openBy.get(`${accountLabel(account)}\0${s}`)} />
       </Panel>
       <Problems v={v} act={act} />
       <Overview v={v} hide={hide} />

@@ -263,7 +263,7 @@ test("合成 GB18030 多文件样本:摘要计数完整;计划映射、默认勾
 
 const emptyView = (): HoldingsView => ({
   method: "fifo", method_label: "先进先出", methods: [], holdings: [], closed: [], realized: [], dividends: [],
-  issues: [], trades: [], legacy: [], migration_pending: 0, today: "2026-12-24",
+  issues: [], trades: [], legacy: [], migration_pending: 0, today: "2026-12-24", accounts: [],
 });
 
 test("分片导入:按分片顺序整批写入;全部成功才回调 onDone(备份标识合并);中途失败停后续不谎称完成", async () => {
@@ -608,25 +608,26 @@ test("持仓页:有流水时首屏仍可见「导入交割单」入口;深链/�
   });
 });
 
-test("MyStocks:?tab=hold&import=1 和 #import 深链直接进持仓页并展开交割单导入", async () => {
+test("持仓页:?import=1 和 #import 深链直接展开交割单导入", async () => {
   await withRenderer(async (r) => {
-    const { MyStocks } = await r.load("/src/verticals/finance/pages/MyStocks.tsx");
+    const { Portfolio } = await r.load("/src/verticals/finance/pages/Portfolio.tsx");
     const { MemoryRouter } = await r.load("react-router-dom");
     const { AiPageProvider } = await r.load("/src/core/ai/pageContext.tsx");
-    for (const entry of ["/my-stocks?tab=hold&import=1", "/my-stocks#import"]) {
+    for (const entry of ["/portfolio?import=1", "/portfolio#import"]) {
       const html = r.html(
-        () => createElement(AiPageProvider, null, createElement(MemoryRouter, { initialEntries: [entry] }, createElement(MyStocks))),
+        () => createElement(AiPageProvider, null, createElement(MemoryRouter, { initialEntries: [entry] }, createElement(Portfolio))),
         {},
       );
       const t = textOf(html);
-      assert.match(t, /我的持仓/, entry);
+      assert.match(t, /持仓/, entry);
       assert.match(t, /世纪证券交割单导入/, entry);
       assert.doesNotMatch(html, /<div id="broker-import-entry" hidden=""/, entry);
+      assert.match(html, /aria-label="选择世纪证券交割单文件"/, entry);
     }
   });
 });
 
-test("交易日志空态/入口:有「从交割单导入」链接指向 /my-stocks?tab=hold&import=1", async () => {
+test("交易日志空态/入口:有「从交割单导入」链接指向 /portfolio?import=1", async () => {
   const fs = await import("node:fs");
   const VIEW = JSON.parse(fs.readFileSync(new URL("./fixtures/journal-view.json", import.meta.url), "utf8")) as Record<string, unknown>;
   await withRenderer(async (r) => {
@@ -640,7 +641,7 @@ test("交易日志空态/入口:有「从交割单导入」链接指向 /my-stoc
     );
     const t = textOf(html);
     assert.match(t, /从交割单导入/);
-    assert.match(html, /href="\/my-stocks\?tab=hold&amp;import=1"/);
+    assert.match(html, /href="\/portfolio\?import=1"/);
     // 原有「从旧版导入」提示仍在
     assert.match(t, /用过旧版 Ashare Review Workbench/);
   });
@@ -674,5 +675,72 @@ test("跨分片前缀:只带已选前片同代码买卖;默认成本法无前缀
       brokerPreviewPayload(undefined, "average", ["000001|2026-03-04|b|100"]),
       { selected: undefined, method: "average", prior: ["000001|2026-03-04|b|100"] },
     );
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 7. 投资账号目标 / 交割单推导摘要                                      */
+/* ------------------------------------------------------------------ */
+
+test("交割单导入:全部账户视图可选导入到账号(默认世纪证券),选中单账号时只读显示;推导摘要与隐私遮罩", async () => {
+  await withRenderer(async (r) => {
+    const { BrokerStatementImport, BrokerDerivationSummary } = await r.load("/src/verticals/finance/components/BrokerStatementImport.tsx");
+    const open = r.html(BrokerStatementImport, { method: "fifo", hide: false, onDone: () => {}, accounts: ["华泰"] });
+    const openText = textOf(open);
+    assert.match(openText, /导入到账号/);
+    assert.match(open, /<select[^>]*aria-label="导入到账号"/);
+    assert.match(open, /<option value="华泰">华泰<\/option>/);
+    assert.match(open, /<option value="世纪证券"[^>]*>新建账号：世纪证券<\/option>/);
+
+    const fixed = r.html(BrokerStatementImport, { method: "fifo", hide: false, onDone: () => {}, account: "华泰", accounts: ["华泰"] });
+    const fixedText = textOf(fixed);
+    assert.match(fixedText, /导入到账号\s*华泰/);
+    assert.doesNotMatch(fixed, /<select[^>]*aria-label="导入到账号"/);
+
+    const derivation = {
+      broker: "世纪证券",
+      cash_anchor: { date: "2026-03-06", amount: 23000.24 },
+      fee_rates: { commission_rate: 0.00025, commission_min: 5, stamp_tax_rate: 0.0005, transfer_fee_rate: 0.00001, regulatory_rate: 0.00002 },
+      trade_count: 3,
+      last_trade_date: "2026-03-05",
+      totals: { buy_amount: 1000, sell_amount: 2000, commission: 10, regulatory: 1, stamp: 1, transfer: 0, settlement: 0, surcharge: 0 },
+    };
+    const summary = textOf(r.html(BrokerDerivationSummary, { derivation, hide: false, useDerive: true, onToggle: () => {} }));
+    assert.match(summary, /交割单推导的账号设置/);
+    assert.match(summary, /现金基准：余额 ¥23,000\.24\s*（截至 2026-03-06）/);
+    assert.match(summary, /佣金：0\.025%（万2\.5）/);
+    assert.match(summary, /最低佣金：¥5/);
+    assert.match(summary, /印花税：0\.05%/);
+    assert.match(summary, /过户费：0\.001%/);
+    assert.match(summary, /规费：0\.002%/);
+    assert.match(summary, /可导入交易 3 笔（最后一笔 2026-03-05）/);
+    assert.match(summary, /导入后把推导值补进账号（仅补未设置的初始资金 \/ 费率 \/ 现金基准，不覆盖已有设置）/);
+
+    const masked = textOf(r.html(BrokerDerivationSummary, { derivation, hide: true, useDerive: true, onToggle: () => {} }));
+    assert.match(masked, /现金基准：余额 ¥••••\s*（截至 2026-03-06）/);
+    assert.match(masked, /最低佣金：¥••••/);
+    assert.match(masked, /佣金：0\.025%（万2\.5）/, "百分比可显示");
+    assert.equal(masked.includes("23,000.24"), false);
+    assert.equal(masked.includes("¥5"), false);
+
+    const existing = {
+      name: "华泰",
+      cash_anchor: { date: "2026-01-01", amount: 100 },
+      fee_rates: { commission_rate: 0.0003, commission_min: null, stamp_tax_rate: null, transfer_fee_rate: null, regulatory_rate: null },
+    } as never;
+    const existingText = textOf(r.html(BrokerDerivationSummary, { derivation, hide: false, existing, useDerive: true, onToggle: () => {} }));
+    assert.match(existingText, /目标账号已有现金基准和费率设置：导入时只补未设置的项，不覆盖已有设置/);
+
+    const emptyDerivation = {
+      broker: "世纪证券", cash_anchor: null,
+      fee_rates: { commission_rate: null, commission_min: null, stamp_tax_rate: null, transfer_fee_rate: null, regulatory_rate: null },
+      trade_count: 0, last_trade_date: null,
+      totals: { buy_amount: 0, sell_amount: 0, commission: 0, regulatory: 0, stamp: 0, transfer: 0, settlement: 0, surcharge: 0 },
+    };
+    const emptyText = textOf(r.html(BrokerDerivationSummary, { derivation: emptyDerivation, hide: false, useDerive: true, onToggle: () => {} }));
+    assert.match(emptyText, /现金基准：交割单里没有可用的剩余金额，未推导/);
+    assert.match(emptyText, /佣金：未推导/);
+    assert.match(emptyText, /这份交割单没有推导出现金基准或费率，不会补这些设置/);
+    assert.doesNotMatch(emptyText, /导入后把推导值补进账号/);
   });
 });

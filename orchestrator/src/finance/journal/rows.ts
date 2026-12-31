@@ -46,6 +46,8 @@ export interface JournalRow {
   /** 一轮 = 开这一轮的流水 id;补记 = 标注 id */
   key: string;
   kind: "episode" | "manual";
+  /** 这一轮所属投资账号(补记没有账号字段,不写) */
+  account?: string;
   symbol: string;
   name: string;
   /** 入场日:一轮 = 第一笔买入(或期初持仓)那天;补记 = 用户填的日期 */
@@ -126,7 +128,7 @@ export function buildRows(
     const t = winner.get(ep.id) ?? null;
     const planDay = t && (t.planned_stop !== null || t.planned_target !== null) ? cnDay(t.planned_at) : null;
     return {
-      key: ep.id, kind: "episode", symbol: ep.symbol, name: ep.name || t?.name || "", date: ep.first_buy, created_at: ep.created_at, episode: ep,
+      key: ep.id, kind: "episode", account: ep.account, symbol: ep.symbol, name: ep.name || t?.name || "", date: ep.first_buy, created_at: ep.created_at, episode: ep,
       tag_id: t?.id ?? null, playbook: t?.playbook ?? null, as_planned: t?.as_planned ?? null,
       planned_stop: t?.planned_stop ?? null, planned_target: t?.planned_target ?? null,
       // 没记标注时间(旧数据)不算事后:不知道就不指控

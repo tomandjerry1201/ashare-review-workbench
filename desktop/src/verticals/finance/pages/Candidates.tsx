@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 const BTN = "inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50";
 const INPUT = "w-full min-w-0 rounded-lg border border-border bg-background/60 px-2.5 py-1.5 text-sm tabular-nums";
 const FORM_KEY = "vr-candidates-form";
-const LEDGER_LINK: Record<string, { to: string; label: string }> = { watch: { to: "/my-stocks?tab=watch", label: "自选股" }, position: { to: "/my-stocks?tab=hold", label: "我的持仓" } };
+const LEDGER_LINK: Record<string, { to: string; label: string }> = { watch: { to: "/watchlist", label: "自选股" }, position: { to: "/portfolio", label: "我的持仓" } };
 
 function StateIcon({ state }: { state: CheckState }) {
   const Icon = state === "met" ? Check : state === "unmet" ? X : Minus;

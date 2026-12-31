@@ -23,6 +23,8 @@ export interface ChartDataTable {
   rows: Array<Array<string | number | null | undefined>>;
 }
 
+export type EChartInstance = ReturnType<typeof echarts.init>;
+
 interface Props {
   option: echarts.EChartsCoreOption;
   height?: number;
@@ -32,6 +34,8 @@ interface Props {
   description?: string;
   /** 可选：可展开的数据表，给读屏用户一条不依赖 canvas 的等价数据路径 */
   dataTable?: ChartDataTable;
+  /** 图表实例就绪 / 销毁时回调（用于缩放按钮、监听 dataZoom 等受控交互） */
+  onReady?: (chart: EChartInstance | null) => void;
 }
 
 const cellText = (v: string | number | null | undefined) => (v === null || v === undefined || v === "" ? "—" : String(v));
@@ -41,9 +45,11 @@ const cellText = (v: string | number | null | undefined) => (v === null || v ===
 // 要么像回测图表那样读 CSS 颜色令牌、主题切换时重算 option。
 // 可访问性：canvas 对读屏不可见，容器提供 role=img + 中文 aria-label + 描述，
 // 需要精确数值的图表由调用方传 dataTable 展开成语义化 <table>。
-export function EChart({ option, height = 300, ariaLabel, description, dataTable }: Props) {
+export function EChart({ option, height = 300, ariaLabel, description, dataTable, onReady }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const inst = useRef<echarts.ECharts | null>(null);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
   const [failed, setFailed] = useState(false);
   const descId = useId();
   const label = chartAriaLabel(option, ariaLabel);
@@ -51,13 +57,16 @@ export function EChart({ option, height = 300, ariaLabel, description, dataTable
 
   useEffect(() => {
     if (!ref.current) return;
-    inst.current = echarts.init(ref.current);
+    const chart = echarts.init(ref.current);
+    inst.current = chart;
+    onReadyRef.current?.(chart);
     // ResizeObserver 而非 window.resize：侧栏收起/展开改变容器宽度时
     // 并不触发窗口 resize 事件，只监听 window 会让图表保持旧尺寸被裁切
     const ro = new ResizeObserver(() => inst.current?.resize());
     ro.observe(ref.current);
     return () => {
       ro.disconnect();
+      onReadyRef.current?.(null);
       inst.current?.dispose();
       inst.current = null;
     };

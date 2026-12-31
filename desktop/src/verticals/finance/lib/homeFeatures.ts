@@ -13,8 +13,10 @@ export const HOME_FEATURE_GROUPS = [
     { to: "/stock-linkage", title: "分时联动", detail: "涨停/炸板/跌停池分钟收益相关、领先滞后、同步异动与跷跷板 AI 解读" },
     { to: "/daily-review", title: "每日复盘", detail: "盘面表现、资金、连板与涨停分档" },
   ] },
-  { title: "交易日志", detail: "自己的单子对上当时的情绪", features: [
-    { to: "/journal", title: "交易日志", detail: "按情绪环境、板位、打法分组看自己的胜率，在险资金、纪律与模式卡" },
+  { title: "交易日志", detail: "自己的股票、账号与每一笔单子", features: [
+    { to: "/watchlist", title: "自选", detail: "自选总览、实时行情与 K 线" },
+    { to: "/portfolio", title: "持仓", detail: "投资账号、持仓台账、交割单导入与收益" },
+    { to: "/journal", title: "交易记录", detail: "按情绪环境、板位、打法分组看自己的胜率，在险资金、纪律与模式卡" },
   ] },
   { title: "新闻热榜", detail: "快讯与跨平台公开关注度", features: [
     { to: "/news-flash", title: "新闻快讯", detail: "东财 7x24 快讯，按交易时段自适应刷新，可收藏与筛选" },
@@ -31,9 +33,10 @@ export const HOME_FEATURE_GROUPS = [
     { to: "/my-reports", title: "我的研报", detail: "导入、查阅和分析研究资料" },
     { to: "/notes", title: "研究记录", detail: "沉淀观点、问题与研究笔记" },
   ] },
-  { title: "我的股票", detail: "自选、持仓和它们的事件", features: [
-    { to: "/my-stocks", title: "自选与持仓", detail: "自选总览、持仓台账与收益" },
-    { to: "/calendar", title: "事件日历", detail: "自选和持仓未来 30 天的事件" },
+  { title: "事件日历", detail: "宏观、公司与自己的日程", features: [
+    { to: "/calendar", title: "事件日历", detail: "月历视图，选中日期看事件时间轴（按北京时间）" },
+  ] },
+  { title: "提醒", detail: "定时任务与推送", features: [
     { to: "/inbox", title: "提醒", detail: "盘前提醒、收盘摘要、自选变化与推送" },
   ] },
 ] as const;

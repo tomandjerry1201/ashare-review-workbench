@@ -9,8 +9,8 @@ import "../src/finance/register_tasks.ts";
 import { getLedgerBackup, listLedgerBackups, type LedgerRecord } from "../src/ledger.ts";
 import { ServiceError, ledgerList, ledgerUpsert, type ServiceContext } from "../src/service.ts";
 import { eventCalendar } from "../src/finance/events.ts";
-import { heldFromLedger, replayTrades, tradeOf, type CostMethod, type Trade } from "../src/finance/holdings.ts";
-import { convertOne, holdingsAct, holdingsPerf, holdingsView, legacyAct } from "../src/finance/holdings_view.ts";
+import { DEFAULT_ACCOUNT, accountCash, accountOf, cashFlow, groupTradesByAccount, heldFromLedger, replayAccounts, replayTrades, tradeOf, type CostMethod, type Trade } from "../src/finance/holdings.ts";
+import { convertOne, holdingsAct, holdingsPerf, holdingsView, legacyAct, type HoldingsView } from "../src/finance/holdings_view.ts";
 import { createApiServer } from "../src/api.ts";
 import { cleanupDataRoot, resetStorage, seedLedger, updateLedgerRecord } from "./helpers/storage.ts";
 
@@ -255,7 +255,7 @@ test("迁移:旧持有记录转成期初持仓流水;先备份原样文件;数�
   const { result, view } = await legacyAct(ctx, { action: "migrate" }, sig, NOW);
   assert.equal(result.backup, "ledger/持仓迁移备份-2026-10-09");
   const bk = getLedgerBackup(ctx.dataRoot, result.backup!)!;
-  assert.deepEqual(Object.keys(bk.payload).sort(), ["position", "trade"]);
+  assert.deepEqual(Object.keys(bk.payload).sort(), ["investment_account", "position", "trade"]);
   assert.deepEqual(bk.payload.position, posBefore, "备份是迁移前的持有记录快照");
   assert.deepEqual(bk.payload.trade, tradeBefore, "备份是迁移前的流水快照");
   assert.match(bk.reason, /持仓改成按交易流水计算/);
@@ -588,4 +588,314 @@ test("🔴 替换时新那笔写不进去:原来那笔期初不能先被删掉(�
   assert.equal(r.result.migrated.length, 0);
   assert.match(r.result.failed[0]?.why ?? "", /写入流水失败/);
   assert.deepEqual(ledgerList(ctx, "trade").trade!.map((t) => [t.id, t.migrated_from]), [[opening.id, longId]], "原来那笔期初还在");
+}));
+
+/* ---------------- 投资账号(多账号持仓) ---------------- */
+
+const badRequest = (re: RegExp) => (e: unknown) => e instanceof ServiceError && e.code === "bad_request" && re.test(e.message);
+
+test("投资账号:账号名归一、现金计算(初始金额 / 现金锚定 / 未设置)、两账号同代码独立重放与合并", () => {
+  assert.equal(accountOf(""), DEFAULT_ACCOUNT);
+  assert.equal(accountOf("   "), DEFAULT_ACCOUNT);
+  assert.equal(accountOf(" 华泰 "), "华泰");
+  assert.equal(accountOf({ account: " 华泰 " }), "华泰");
+  assert.equal(accountOf({ account: "" }), DEFAULT_ACCOUNT);
+  assert.equal(accountOf(null), DEFAULT_ACCOUNT);
+
+  assert.equal(cashFlow({ type: "buy", shares: 100, price: 10, fee: 5 }), -1005);
+  assert.equal(cashFlow({ type: "sell", shares: 100, price: 12, fee: 3.5 }), 1196.5);
+  assert.equal(cashFlow({ type: "dividend", amount: 30 }), 30);
+  assert.equal(cashFlow({ type: "opening", shares: 100, price: 10 }), 0);
+  assert.equal(cashFlow({ type: "split", ratio: 2 }), 0);
+  assert.equal(cashFlow({ type: "buy", shares: null, price: 10 }), 0);
+  assert.equal(cashFlow({ type: "dividend", amount: null }), 0);
+
+  const flows = [
+    tr({ account: "A", type: "opening", date: "2025-01-01", shares: 100, price: 10 }),
+    tr({ account: "A", type: "buy", date: "2025-01-02", shares: 100, price: 10, fee: 5 }),
+    tr({ account: "A", type: "sell", date: "2025-01-03", shares: 50, price: 12, fee: 3 }),
+    tr({ account: "A", type: "dividend", date: "2025-01-04", amount: 10 }),
+    tr({ account: "A", type: "split", date: "2025-01-05", ratio: 2 }),
+    tr({ account: "B", type: "buy", date: "2025-01-02", shares: 10, price: 20, fee: 1 }),
+  ];
+  // A 的净现金流 = -1005 + 597 + 10 = -398
+  close(accountCash({ name: "A", initial_cash: 10000 }, flows)!, 9602);
+  // 现金锚定:只算严格晚于锚定日的流水(锚定日当天及之前已含在余额里)
+  close(accountCash({ name: "A", initial_cash: 999, cash_anchor_date: "2025-01-03", cash_anchor_amount: 5000 }, flows)!, 5010);
+  close(accountCash({ name: "A", cash_anchor_date: "2025-01-02", cash_anchor_amount: 5000 }, flows)!, 5607);
+  close(accountCash({ name: "A", cash_anchor_date: "2025-01-03", cash_anchor_amount: 0 }, flows)!, 10);
+  // 锚定日非法 / 缺金额时不走锚定,退回初始金额
+  close(accountCash({ name: "A", initial_cash: 100, cash_anchor_date: "2025-02-31", cash_anchor_amount: 5000 }, flows)!, -298);
+  close(accountCash({ name: "A", initial_cash: 100, cash_anchor_date: "2025-01-03" }, flows)!, -298);
+  // 未设置返回 null(不是 0);另一个没有流水的账号有初始金额就是初始金额
+  assert.equal(accountCash({ name: "A" }, flows), null);
+  assert.equal(accountCash({ name: "C" }, flows), null);
+  assert.equal(accountCash({ name: "C", initial_cash: 0 }, flows), 0);
+
+  assert.deepEqual([...groupTradesByAccount(flows).keys()], ["A", "B"]);
+  const trades = [
+    tr({ account: "A", type: "buy", date: "2025-01-02", shares: 100, price: 10, fee: 5 }),
+    tr({ account: "A", type: "sell", date: "2025-02-02", shares: 100, price: 12, fee: 3 }),
+    tr({ account: "B", type: "buy", date: "2025-01-03", shares: 200, price: 20, fee: 6 }),
+  ];
+  const { accounts, merged } = replayAccounts(trades, "average");
+  const a = accounts.find((x) => x.account === "A")!;
+  const b = accounts.find((x) => x.account === "B")!;
+  assert.equal(a.holdings.length, 0);
+  assert.deepEqual(a.realized.map((r) => r.symbol), ["600519"]);
+  close(a.realized[0]!.pnl, 192);
+  close(a.closed[0]!.realized_pnl, 192);
+  assert.equal(b.holdings.length, 1);
+  assert.equal(b.holdings[0]!.shares, 200);
+  close(b.holdings[0]!.cost_total, 4006);
+  close(merged.holdings[0]!.shares, 200);
+  close(merged.holdings[0]!.cost_total, 4006);
+  assert.equal(merged.closed.length, 1);
+  assert.equal(merged.realized.length, 1);
+
+  // 跨账号不串账:A 账号卖超不会吃掉 B 账号的持仓
+  const cross = [
+    tr({ account: "B", type: "buy", date: "2025-01-02", shares: 100, price: 10 }),
+    tr({ account: "A", type: "sell", date: "2025-01-03", shares: 100, price: 12 }),
+  ];
+  const r = replayAccounts(cross, "average");
+  assert.equal(r.accounts.find((x) => x.account === "B")!.holdings[0]!.shares, 100);
+  assert.match(r.accounts.find((x) => x.account === "A")!.issues[0]!.why, /超过当时持有/);
+  assert.equal(r.merged.holdings[0]!.shares, 100);
+  const led = [
+    rec({ symbol: "600519", account: "B", type: "buy", date: "2025-01-02", shares: 100, price: 10 }),
+    rec({ symbol: "600519", account: "A", type: "sell", date: "2025-01-03", shares: 100, price: 12 }),
+  ];
+  assert.deepEqual(heldFromLedger({ trade: led }).map((h) => h.symbol), ["600519"]);
+});
+
+test("投资账号:保存/校验/唯一性/改名连带改写流水/视图 accounts 与虚拟账号", withRoot(async (ctx) => {
+  type SaveResp = { result: { account: LedgerRecord; backup: string; renamed_trades: number }; view: HoldingsView };
+  const created = (await holdingsAct(ctx, {
+    action: "account_save", name: " 华泰 ", broker: "华泰证券", initial_cash: 10000,
+    commission_rate: 0.00025, commission_min: 5, stamp_tax_rate: 0.0005, transfer_fee_rate: 0.00001, regulatory_rate: 0.00002, note: "主账户",
+  }, sig, NOW)) as SaveResp;
+  const acc = created.result.account;
+  assert.deepEqual([acc.name, acc.broker, acc.initial_cash, acc.note], ["华泰", "华泰证券", 10000, "主账户"]);
+  assert.deepEqual([acc.commission_rate, acc.commission_min, acc.stamp_tax_rate, acc.transfer_fee_rate, acc.regulatory_rate], [0.00025, 5, 0.0005, 0.00001, 0.00002]);
+  assert.ok(created.result.backup.startsWith("ledger/持仓数据备份-"));
+  assert.equal(created.result.renamed_trades, 0);
+  const first = created.view.accounts[0]!;
+  assert.deepEqual([first.name, first.broker, first.virtual, first.record_id, first.note, first.initial_cash, first.cash, first.trade_count, first.first_date, first.last_date],
+    ["华泰", "华泰证券", false, acc.id, "主账户", 10000, 10000, 0, null, null]);
+  assert.deepEqual(first.fee_rates, { commission_rate: 0.00025, commission_min: 5, stamp_tax_rate: 0.0005, transfer_fee_rate: 0.00001, regulatory_rate: 0.00002 });
+  assert.equal(first.cash_anchor, null);
+
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "华泰" }, sig, NOW), badRequest(/同名/));
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "   " }, sig, NOW), badRequest(/不能为空/));
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "x".repeat(41) }, sig, NOW), badRequest(/最多 40/));
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "坏", commission_rate: 1.2 }, sig, NOW), badRequest(/不能大于 1/));
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "坏", stamp_tax_rate: -0.1 }, sig, NOW), badRequest(/不能小于 0/));
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "坏", initial_cash: -1 }, sig, NOW), badRequest(/不能小于 0/));
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "坏", commission_min: -1 }, sig, NOW), badRequest(/不能小于 0/));
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "坏", cash_anchor_date: "2025-01-02" }, sig, NOW), badRequest(/成对/));
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "坏", cash_anchor_date: "2025-02-31", cash_anchor_amount: 10 }, sig, NOW), badRequest(/有效日期/));
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "坏", note: "x".repeat(1001) }, sig, NOW), badRequest(/最多 1000/));
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", name: "坏", broker: "x".repeat(41) }, sig, NOW), badRequest(/最多 40/));
+  assert.equal(ledgerList(ctx, "investment_account").investment_account!.length, 1, "拒绝的保存不落账");
+
+  const added = (await holdingsAct(ctx, {
+    action: "trade_add", record: { symbol: "600519", name: "贵州茅台", type: "buy", date: "2025-01-02", shares: 100, price: 10, fee: 5, account: "华泰" },
+  }, sig, NOW)) as { result: { trade: LedgerRecord }; view: HoldingsView };
+  assert.equal(added.result.trade.account, "华泰");
+  const hc = added.view.accounts.find((a) => a.name === "华泰")!;
+  assert.equal(hc.cash, 8995);
+  assert.deepEqual([hc.trade_count, hc.first_date, hc.last_date], [1, "2025-01-02", "2025-01-02"]);
+  assert.deepEqual(hc.holdings.map((h) => [h.symbol, h.shares]), [["600519", 100]]);
+  await assert.rejects(holdingsAct(ctx, { action: "trade_add", record: { symbol: "600519", type: "buy", date: "2025-01-02", shares: 1, price: 1, id: "偷塞" } }, sig, NOW), badRequest(/不认识/));
+  await assert.rejects(holdingsAct(ctx, { action: "trade_add", record: { symbol: "600519", type: "buy", date: "2025-01-02", shares: 0, price: 1 } }, sig, NOW), badRequest(/写不进去/));
+
+  const virtualAdd = (await holdingsAct(ctx, {
+    action: "trade_add", record: { symbol: "000001", type: "buy", date: "2025-01-03", shares: 10, price: 5, account: "虚拟账号" },
+  }, sig, NOW)) as { result: { trade: LedgerRecord }; view: HoldingsView };
+  assert.deepEqual(virtualAdd.view.accounts.map((a) => [a.name, a.virtual, a.record_id, a.cash]), [["华泰", false, acc.id, 8995], ["虚拟账号", true, null, null]]);
+  assert.equal(virtualAdd.view.accounts[1]!.holdings[0]!.shares, 10);
+
+  // 改名:保留 id,连带把该账号名下的流水改为新名;没传的可选字段(费率)清空
+  const renamed = (await holdingsAct(ctx, {
+    action: "account_save", record_id: acc.id, name: "华泰新", broker: "华泰证券", initial_cash: 9000,
+    cash_anchor_date: "2025-01-01", cash_anchor_amount: 8000,
+  }, sig, NOW)) as SaveResp;
+  assert.equal(renamed.result.account.id, acc.id);
+  assert.equal(renamed.result.renamed_trades, 1);
+  assert.equal(renamed.result.account.commission_rate, undefined);
+  const tradeAfter = ledgerList(ctx, "trade").trade!.find((t) => t.id === added.result.trade.id)!;
+  assert.equal(tradeAfter.account, "华泰新");
+  assert.equal(tradeAfter.created_at, added.result.trade.created_at);
+  const hcn = renamed.view.accounts.find((a) => a.name === "华泰新")!;
+  assert.equal(hcn.record_id, acc.id);
+  assert.equal(hcn.cash, 6995, "锚定日余额 8000 + 锚定日之后的那笔买入 -1005");
+  assert.deepEqual(renamed.view.accounts.map((a) => a.name), ["华泰新", "虚拟账号"], "配置账号排前、虚拟账号排后");
+
+  // 新名已经是另一个有交易的虚拟账号、旧账号也有交易 ⇒ 拒绝合并
+  const other = (await holdingsAct(ctx, { action: "account_save", name: "冲突甲" }, sig, NOW)) as SaveResp;
+  await holdingsAct(ctx, { action: "trade_add", record: { symbol: "600000", type: "buy", date: "2025-02-01", shares: 10, price: 10, account: "冲突甲" } }, sig, NOW);
+  await assert.rejects(holdingsAct(ctx, { action: "account_save", record_id: other.result.account.id, name: "虚拟账号" }, sig, NOW), badRequest(/合成一个/));
+  assert.equal(ledgerList(ctx, "trade").trade!.find((t) => t.symbol === "600000")!.account, "冲突甲");
+
+  // 默认账号(存储为空字符串)改名也一并处理
+  const defTrade = (await holdingsAct(ctx, { action: "trade_add", record: { symbol: "000002", type: "buy", date: "2025-03-01", shares: 5, price: 5 } }, sig, NOW)) as { result: { trade: LedgerRecord }; view: HoldingsView };
+  assert.equal(defTrade.view.accounts.find((a) => a.name === DEFAULT_ACCOUNT)!.virtual, true);
+  const defAcc = (await holdingsAct(ctx, { action: "account_save", name: DEFAULT_ACCOUNT }, sig, NOW)) as SaveResp;
+  const renamedDef = (await holdingsAct(ctx, { action: "account_save", record_id: defAcc.result.account.id, name: "主账户" }, sig, NOW)) as SaveResp;
+  assert.equal(renamedDef.result.renamed_trades, 1);
+  assert.equal(ledgerList(ctx, "trade").trade!.find((t) => t.id === defTrade.result.trade.id)!.account, "主账户");
+  assert.equal(renamedDef.view.accounts.some((a) => a.name === DEFAULT_ACCOUNT), false);
+  assert.equal(renamedDef.view.accounts.find((a) => a.name === "主账户")!.virtual, false);
+}));
+
+test("投资账号:删除无 delete_trades 时拒绝并保留;delete_trades 先备份再删;虚拟账号也支持", withRoot(async (ctx) => {
+  type DelResp = { result: { removed_accounts: number; removed_trades: number; backup: string }; view: HoldingsView };
+  const acc = (await holdingsAct(ctx, { action: "account_save", name: "甲", broker: "某券商", initial_cash: 5000 }, sig, NOW)) as { result: { account: LedgerRecord; backup: string; renamed_trades: number }; view: HoldingsView };
+  assert.equal(acc.view.accounts[0]!.cash, 5000);
+  const t1 = (await holdingsAct(ctx, { action: "trade_add", record: { symbol: "600519", type: "buy", date: "2025-01-02", shares: 100, price: 10, account: "甲" } }, sig, NOW)) as { result: { trade: LedgerRecord }; view: HoldingsView };
+  const before = ledgerList(ctx, "trade").trade!;
+  const editBackups = () => listLedgerBackups(ctx.dataRoot, "ledger/持仓数据备份").length;
+  const bkBefore = editBackups();
+  await assert.rejects(holdingsAct(ctx, { action: "account_delete", name: "甲" }, sig, NOW), badRequest(/还有 1 笔交易/));
+  assert.equal(ledgerList(ctx, "trade").trade!.length, before.length);
+  assert.equal(ledgerList(ctx, "investment_account").investment_account!.length, 1);
+  assert.equal(editBackups(), bkBefore, "拒绝时不备份");
+  await assert.rejects(holdingsAct(ctx, { action: "account_delete", name: "甲", delete_trades: "yes" }, sig, NOW), badRequest(/true \/ false/));
+  const del = (await holdingsAct(ctx, { action: "account_delete", name: "甲", delete_trades: true }, sig, NOW)) as DelResp;
+  assert.deepEqual([del.result.removed_accounts, del.result.removed_trades], [1, 1]);
+  assert.ok(del.result.backup.startsWith("ledger/持仓数据备份-"));
+  const bk = getLedgerBackup(ctx.dataRoot, del.result.backup)!;
+  assert.equal(bk.payload.trade!.length, before.length);
+  assert.equal(bk.payload.investment_account!.length, 1);
+  assert.equal(ledgerList(ctx, "investment_account").investment_account!.length, 0);
+  assert.equal(ledgerList(ctx, "trade").trade!.length, 0);
+  assert.deepEqual(del.view.accounts, []);
+
+  // 虚拟账号:没有账号记录,只有流水,也能连带删
+  const v = (await holdingsAct(ctx, { action: "trade_add", record: { symbol: "000001", type: "buy", date: "2025-01-02", shares: 10, price: 5, account: "乙" } }, sig, NOW)) as { result: { trade: LedgerRecord }; view: HoldingsView };
+  assert.equal(v.view.accounts.find((a) => a.name === "乙")!.virtual, true);
+  const dv = (await holdingsAct(ctx, { action: "account_delete", name: "乙", delete_trades: true }, sig, NOW)) as DelResp;
+  assert.deepEqual([dv.result.removed_accounts, dv.result.removed_trades], [0, 1]);
+  assert.deepEqual(dv.view.accounts, []);
+  assert.equal(t1.result.trade.id !== undefined, true);
+  await assert.rejects(holdingsAct(ctx, { action: "account_delete", name: "乙" }, sig, NOW), (e: unknown) => e instanceof ServiceError && e.code === "not_found");
+}));
+
+test("流水编辑:trade_update 保留 created_at/migrated_from/来源指纹并改账号生效;批量删除先备份、不存在计入 not_found", withRoot(async (ctx) => {
+  const t1 = ledgerUpsert(ctx, {
+    kind: "trade",
+    record: {
+      symbol: "600519", name: "贵州茅台", type: "buy", date: "2025-01-02", shares: 100, price: 10, fee: 5, account: "甲",
+      broker: "世纪证券", source_ref: "sjzq1:abc", fee_detail: "{\"commission\":1}", migrated_from: "position-old",
+    },
+  });
+  const t2 = ledgerUpsert(ctx, { kind: "trade", record: { symbol: "000858", type: "buy", date: "2025-01-03", shares: 10, price: 100, account: "甲" } });
+  const t3 = ledgerUpsert(ctx, { kind: "trade", record: { symbol: "000001", type: "buy", date: "2025-01-04", shares: 10, price: 5, account: "乙" } });
+  const upd = (await holdingsAct(ctx, {
+    action: "trade_update", id: t1.id,
+    record: { symbol: "600519", name: "贵州茅台", type: "buy", date: "2025-01-02", shares: 120, price: 11, fee: 6, account: "乙", note: "改过" },
+  }, sig, NOW)) as { result: { trade: LedgerRecord; backup: string }; view: HoldingsView };
+  assert.equal(upd.result.trade.id, t1.id);
+  assert.equal(upd.result.trade.created_at, t1.created_at);
+  assert.deepEqual([upd.result.trade.account, upd.result.trade.shares, upd.result.trade.price, upd.result.trade.note], ["乙", 120, 11, "改过"]);
+  assert.deepEqual([upd.result.trade.broker, upd.result.trade.source_ref, upd.result.trade.fee_detail, upd.result.trade.migrated_from],
+    ["世纪证券", "sjzq1:abc", "{\"commission\":1}", "position-old"]);
+  assert.ok(upd.result.backup.startsWith("ledger/持仓数据备份-"));
+  assert.deepEqual(upd.view.accounts.find((a) => a.name === "甲")!.holdings.map((h) => [h.symbol, h.shares]), [["000858", 10]]);
+  assert.equal(upd.view.accounts.find((a) => a.name === "乙")!.holdings.find((h) => h.symbol === "600519")!.shares, 120);
+  await assert.rejects(holdingsAct(ctx, { action: "trade_update", id: t1.id, record: { symbol: "600519", type: "buy", date: "2025-01-02", shares: 1, price: 1, foo: 1 } }, sig, NOW), badRequest(/不认识/));
+  await assert.rejects(holdingsAct(ctx, { action: "trade_update", id: t1.id, record: { symbol: "600519", type: "buy", date: "2025-02-31", shares: 1, price: 1 } }, sig, NOW), badRequest(/写不进去/));
+  await assert.rejects(holdingsAct(ctx, { action: "trade_update", id: "trade-nope", record: { symbol: "600519", type: "buy", date: "2025-01-02", shares: 1, price: 1 } }, sig, NOW),
+    (e: unknown) => e instanceof ServiceError && e.code === "not_found");
+
+  const before = ledgerList(ctx, "trade").trade!;
+  const del = (await holdingsAct(ctx, { action: "trade_delete_many", ids: [t1.id, t2.id, "trade-missing"] }, sig, NOW)) as {
+    result: { removed: number; removed_ids: string[]; not_found: number; not_found_ids: string[]; backup: string }; view: HoldingsView;
+  };
+  assert.deepEqual([del.result.removed, del.result.not_found], [2, 1]);
+  assert.deepEqual(del.result.removed_ids, [t1.id, t2.id]);
+  assert.deepEqual(del.result.not_found_ids, ["trade-missing"]);
+  assert.ok(del.result.backup.startsWith("ledger/持仓数据备份-"));
+  const bk = getLedgerBackup(ctx.dataRoot, del.result.backup)!;
+  assert.deepEqual(bk.payload.trade!.map((t) => t.id), before.map((t) => t.id));
+  assert.deepEqual(ledgerList(ctx, "trade").trade!.map((t) => t.id), [t3.id]);
+  assert.deepEqual(del.view.accounts.map((a) => a.name), ["乙"]);
+
+  const single = (await holdingsAct(ctx, { action: "trade_delete", id: t3.id }, sig, NOW)) as { result: { removed: number; backup: string }; view: HoldingsView };
+  assert.equal(single.result.removed, 1);
+  assert.equal(ledgerList(ctx, "trade").trade!.length, 0);
+  await assert.rejects(holdingsAct(ctx, { action: "trade_delete_many", ids: [] }, sig, NOW), badRequest(/1\.\.500/));
+  await assert.rejects(holdingsAct(ctx, { action: "trade_delete_many", ids: Array.from({ length: 501 }, (_, i) => `x${i}`) }, sig, NOW), badRequest(/最多删除 500/));
+}));
+
+test("导入带账号与交割单推导:新建账号记录、只补空缺不覆盖已有、derive 与 account 校验", withRoot(async (ctx) => {
+  type ImpResp = { imported: { backup: string; imported: number; ids: string[]; skipped_duplicates: number; account?: string }; view: HoldingsView };
+  const rows = [
+    { symbol: "600519", type: "buy", date: "2025-01-03", shares: 100, price: 10, fee: 5, broker: "世纪证券", source_ref: "sjzq1:aa" },
+    { symbol: "600519", type: "sell", date: "2025-01-04", shares: 40, price: 12, fee: 3, broker: "世纪证券", source_ref: "sjzq1:ab" },
+  ];
+  const out = (await holdingsAct(ctx, {
+    action: "import", account: "世纪账户", rows,
+    derive: {
+      broker: "世纪证券", cash_anchor_date: "2025-01-02", cash_anchor_amount: 5000,
+      commission_rate: 0.0003, commission_min: 1, stamp_tax_rate: 0.0005, transfer_fee_rate: 0.00001, regulatory_rate: 0.00002,
+    },
+  }, sig, NOW)) as ImpResp;
+  assert.equal(out.imported.imported, 2);
+  assert.equal(out.imported.account, "世纪账户");
+  assert.equal(out.imported.backup, "ledger/持仓导入备份-2026-10-09");
+  assert.ok(ledgerList(ctx, "trade").trade!.every((t) => t.account === "世纪账户"), "body.account 覆盖所有导入行");
+  const acc = out.view.accounts.find((a) => a.name === "世纪账户")!;
+  assert.equal(acc.virtual, false);
+  assert.equal(acc.record_id !== null, true);
+  assert.equal(acc.broker, "世纪证券");
+  assert.deepEqual(acc.cash_anchor, { date: "2025-01-02", amount: 5000 });
+  assert.equal(acc.initial_cash, null);
+  assert.deepEqual(acc.fee_rates, { commission_rate: 0.0003, commission_min: 1, stamp_tax_rate: 0.0005, transfer_fee_rate: 0.00001, regulatory_rate: 0.00002 });
+  assert.equal(acc.cash, 5000 - 1005 + 477, "锚定余额 + 买入 -1005 + 卖出 480-3");
+  assert.deepEqual([acc.trade_count, acc.first_date, acc.last_date], [2, "2025-01-03", "2025-01-04"]);
+  assert.equal(acc.holdings[0]!.shares, 60);
+  const bk = getLedgerBackup(ctx.dataRoot, out.imported.backup)!;
+  assert.deepEqual(bk.payload.investment_account, [], "导入前的投资账号快照");
+  assert.deepEqual(bk.payload.trade, [], "导入前的流水快照");
+
+  // 已有账号记录:只补未设置的字段,不覆盖 initial_cash / 费率 / 现金锚定 / 券商
+  const old = ledgerUpsert(ctx, {
+    kind: "investment_account",
+    record: {
+      name: "老账号", initial_cash: 8000, commission_rate: 0.00025, cash_anchor_date: "2025-01-01", cash_anchor_amount: 7000, broker: "旧券商",
+    },
+  });
+  const rows2 = [{ symbol: "000001", type: "buy", date: "2025-02-02", shares: 100, price: 5, fee: 1, account: "老账号", source_ref: "sjzq1:ba" }];
+  const imp2 = (await holdingsAct(ctx, {
+    action: "import", rows: rows2, account: "老账号",
+    derive: { broker: "新券商", cash_anchor_date: "2025-02-01", cash_anchor_amount: 9999, commission_rate: 0.0009, commission_min: 2, stamp_tax_rate: 0.001 },
+  }, sig, NOW)) as ImpResp;
+  assert.equal(imp2.imported.account, "老账号");
+  const rec = ledgerList(ctx, "investment_account").investment_account!.find((r) => r.name === "老账号")!;
+  assert.equal(rec.id, old.id);
+  assert.deepEqual([rec.initial_cash, rec.commission_rate, rec.cash_anchor_date, rec.cash_anchor_amount, rec.broker],
+    [8000, 0.00025, "2025-01-01", 7000, "旧券商"]);
+  assert.deepEqual([rec.commission_min, rec.stamp_tax_rate, rec.transfer_fee_rate], [2, 0.001, undefined]);
+  const oldView = imp2.view.accounts.find((a) => a.name === "老账号")!;
+  assert.equal(oldView.cash, 7000 - 501, "现金锚定日 2025-01-01 之后的买入 -501");
+  assert.equal(oldView.initial_cash, 8000);
+
+  // 没传 body.account、但所有行同一个 account:也认领/创建账号记录,broker 取自表格行
+  const rows3 = [{ symbol: "600000", type: "buy", date: "2025-03-03", shares: 10, price: 10, account: "统一账号", broker: "某券商", source_ref: "sjzq1:ca" }];
+  const imp3 = (await holdingsAct(ctx, { action: "import", rows: rows3 }, sig, NOW)) as ImpResp;
+  assert.equal(imp3.imported.account, "统一账号");
+  const uni = ledgerList(ctx, "investment_account").investment_account!.find((r) => r.name === "统一账号")!;
+  assert.equal(uni.broker, "某券商");
+  assert.equal(imp3.view.accounts.find((a) => a.name === "统一账号")!.virtual, false);
+
+  // 非法参数:不写任何东西
+  const beforeTrades = ledgerList(ctx, "trade").trade!.length;
+  const beforeBackups = importBackups(ctx).length;
+  await assert.rejects(holdingsAct(ctx, { action: "import", account: "  ", rows: [{ ...rows3[0], source_ref: "sjzq1:cb" }] }, sig, NOW), badRequest(/account 不能为空/));
+  await assert.rejects(holdingsAct(ctx, { action: "import", account: "坏", rows: [{ ...rows3[0], source_ref: "sjzq1:cc" }], derive: { commission_rate: 2 } }, sig, NOW), badRequest(/不能大于 1/));
+  await assert.rejects(holdingsAct(ctx, { action: "import", account: "坏", rows: [{ ...rows3[0], source_ref: "sjzq1:cd" }], derive: { nope: 1 } }, sig, NOW), badRequest(/不认识的字段/));
+  assert.equal(ledgerList(ctx, "trade").trade!.length, beforeTrades);
+  assert.equal(importBackups(ctx).length, beforeBackups);
 }));

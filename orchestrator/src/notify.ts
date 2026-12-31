@@ -32,7 +32,7 @@ import { logEvent, recordSchedulerRun } from "./observability.ts";
 export interface NotifyMessage {
   title: string;
   lines: string[];
-  /** 界面内路径(如 `/my-stocks?tab=watch`);推送时前面拼上本机地址 */
+  /** 界面内路径(如 `/watchlist`);推送时前面拼上本机地址 */
   link?: string;
   /** 同一条内容的稳定键:24 小时内同键只推一次(收件箱照写) */
   dedupeKey: string;

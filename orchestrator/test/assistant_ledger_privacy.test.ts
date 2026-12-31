@@ -13,7 +13,7 @@ import { FINANCE_LEDGER_KINDS } from "../src/finance/ledger_kinds.ts";
 import "../src/finance/register.ts";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const HIDDEN = ["closed_position", "trade", "position", "journal_tag", "journal_settings", "mode_card"];
+const HIDDEN = ["closed_position", "trade", "position", "investment_account", "journal_tag", "journal_settings", "mode_card"];
 
 test("read_ledger 不返回成交、持仓和交易日志,只说明哪些没给", async () => {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "va-ledger-ai-"));
@@ -23,6 +23,7 @@ test("read_ledger 不返回成交、持仓和交易日志,只说明哪些没给"
     ledgerUpsert(ctx, { kind: "note", record: { title: "研究笔记NOTE" } });
     ledgerUpsert(ctx, { kind: "trade", record: { symbol: "300308", type: "buy", date: "2026-10-09", shares: 1234, price: 98.76, note: "成交备注TRADE" } });
     ledgerUpsert(ctx, { kind: "position", record: { symbol: "000001", shares: 4321, cost: 11.11, note: "持有备注POS" } });
+    ledgerUpsert(ctx, { kind: "investment_account", record: { name: "华泰账户SECRET", broker: "华泰", initial_cash: 98765, note: "账号备注ACC" } });
     ledgerUpsert(ctx, { kind: "closed_position", record: { symbol: "000002", closed_at: "2026-10-08", price: 7.77, shares: 500, cost: 8.88, note: "清仓备注CLOSED" } });
 
     const tool = assistantTools(ctx, { provider: "cli-claude", model: "", apiKey: "" }).find((t) => t.name === "read_ledger")!;
@@ -31,7 +32,7 @@ test("read_ledger 不返回成交、持仓和交易日志,只说明哪些没给"
     assert.equal(out.records.watch?.length, 1);
     assert.equal(out.records.note?.length, 1);
     for (const k of HIDDEN) assert.equal(k in out.records, false, `${k} 不该给模型`);
-    for (const secret of ["300308", "1234", "98.76", "TRADE", "000001", "4321", "11.11", "POS", "000002", "CLOSED", "8.88"]) {
+    for (const secret of ["300308", "1234", "98.76", "TRADE", "000001", "4321", "11.11", "POS", "000002", "CLOSED", "8.88", "SECRET", "98765", "ACC", "华泰账户"]) {
       assert.equal(text.includes(secret), false, `返回里不该出现 ${secret}`);
     }
     assert.deepEqual([...out.withheld].sort(), HIDDEN.map((k) => FINANCE_LEDGER_KINDS[k]!.label).sort());

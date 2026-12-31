@@ -65,7 +65,7 @@ const AUCTION_OK = { covered: true, last_date: "2026-10-09", note: "" };
 const AUCTION_MISSING = { covered: false, last_date: "2026-10-08", note: "本地集合竞价表只到 10-08" };
 
 const dataFor = (pool: string, rows: unknown[], extra: Record<string, unknown> = {}) => ({
-  date: "2026-10-09", prev_date: "2026-10-08", pool, filter: "all",
+  date: "2026-10-09", prev_date: "2026-10-08", pool, filter: "all", include_st: false,
   page: 1, page_size: 50, total: 120, total_pages: 3,
   counts: COUNTS, rows, auction: AUCTION_OK, source: "东财 / 本地行情库", gaps: ["有一项缺口说明"], generated_at: "2026-10-10T10:00:00Z",
   ...extra,
@@ -163,6 +163,28 @@ test("个股复盘表格：四个池页签与计数、列顺序参考情绪复�
     const lastPrev = lastHtml.split("<button").find((x) => x.includes('aria-label="上一页"'))!;
     assert.match(lastNext, /disabled=""/, "最后一页禁用下一页");
     assert.doesNotMatch(lastPrev, /disabled=""/);
+  });
+});
+
+test("ST 开关：默认剔除 ST（按钮未选中），选中后才显示 ST；计数与表格同口径由后端给", async () => {
+  await withRenderer(async (r) => {
+    const { StockReviewPanel, STOCK_REVIEW_CALIBER } = await r.load(STOCK_TABLE);
+    assert.match(STOCK_REVIEW_CALIBER, /ST 股默认剔除/);
+    assert.match(STOCK_REVIEW_CALIBER, /显示 ST/);
+    const base = {
+      data: dataFor("zt", [ROW_ZT]), pool: "zt", filter: "all", pageSize: 50, sort: null,
+      onPoolChange: noop, onFilterChange: noop, onSort: noop, onPageChange: noop, onPageSizeChange: noop, onSelect: noop,
+    };
+    const off = r.html(StockReviewPanel, { ...base, includeSt: false, onIncludeStChange: noop });
+    const offBtn = off.split("<button").find((x) => x.includes("显示 ST"))!;
+    assert.ok(offBtn, "渲染了显示 ST 按钮");
+    assert.match(offBtn, /aria-pressed="false"/);
+    assert.match(offBtn, /title="默认剔除 ST 股；选中后显示 ST 股（页签计数、筛选与分页同步包含 ST）"/);
+
+    const on = r.html(StockReviewPanel, { ...base, includeSt: true, onIncludeStChange: noop });
+    const onBtn = on.split("<button").find((x) => x.includes("显示 ST"))!;
+    assert.match(onBtn, /aria-pressed="true"/);
+    assert.match(onBtn, /border-warning/);
   });
 });
 
@@ -488,7 +510,9 @@ test("历史日期：表格 / 图表 / 分时联动三个 GET 接口都把 date 
     await backend.stockReview({ date: "2026-10-08", pool: "zt", filter: "all", page: 2, page_size: 20, sort: "pct_chg", order: "desc" });
     await backend.stockReviewChart({ date: "2026-10-08", code: "000001", mode: "m1" });
     await backend.stockReviewLinkage({ date: "2026-10-08", pool: "zb" });
-    assert.equal(urls.length, 3);
+    await backend.stockReview({ date: "2026-10-08", pool: "zt", include_st: true });
+    await backend.stockReview({ date: "2026-10-08", pool: "zt", include_st: false });
+    assert.equal(urls.length, 5);
     assert.match(urls[0]!, /\/view\/stock_review\?/);
     assert.match(urls[0]!, /date=2026-10-08/);
     assert.match(urls[0]!, /pool=zt/);
@@ -504,11 +528,14 @@ test("历史日期：表格 / 图表 / 分时联动三个 GET 接口都把 date 
     assert.match(urls[2]!, /\/view\/stock_review_linkage\?/);
     assert.match(urls[2]!, /date=2026-10-08/);
     assert.match(urls[2]!, /pool=zb/);
+    assert.match(urls[3]!, /\/view\/stock_review\?/);
+    assert.match(urls[3]!, /include_st=1/);
+    assert.match(urls[4]!, /include_st=0/);
     // 不给 date 时前端不传 date，让后端解析默认复盘日
     await backend.stockReviewLinkage({ pool: "zt" });
-    assert.equal(urls.length, 4);
-    assert.match(urls[3]!, /\/view\/stock_review_linkage\?pool=zt$/);
-    assert.doesNotMatch(urls[3]!, /date=/);
+    assert.equal(urls.length, 6);
+    assert.match(urls[5]!, /\/view\/stock_review_linkage\?pool=zt$/);
+    assert.doesNotMatch(urls[5]!, /date=/);
   } finally {
     globalThis.fetch = prev;
   }
@@ -595,5 +622,205 @@ test("分时联动页纯展示：三池切换（无全市场）、口径说明�
     assert.match(ctx, /分时联动 2026-10-08 · 涨停池/);
     assert.match(ctx, /不代表因果/);
     assert.match(ctx, /当前分析摘要：2026-10-08 涨停池分时联动/);
+  });
+});
+
+
+test("指标计算：MA/EMA/MACD/BOLL/KDJ/RSI 与 calc 口径一致，缺失不填 0", async () => {
+  await withRenderer(async (r) => {
+    const { sma, ema, macd, boll, kdj, rsi } = await r.load("/src/verticals/finance/stockReview/indicators.ts");
+    const approx = (a: number | null, b: number, eps = 1e-9, msg = "") => {
+      assert.ok(a !== null && Math.abs(a - b) < eps, `${msg} got ${a} expected ${b}`);
+    };
+    assert.deepEqual(sma([1, 2, 3, 4, 5], 2), [null, 1.5, 2.5, 3.5, 4.5]);
+    assert.equal(sma([1, null, 3], 2)[2], null, "窗口内有缺失 → null");
+    const e2 = ema([10, 11, 12], 2);
+    approx(e2[0], 10);
+    approx(e2[1], 10 + 2 / 3);
+    approx(e2[2], (10 + 2 / 3) * 1 / 3 + 12 * 2 / 3);
+    assert.equal(ema([10, 11], 0)[0], null);
+
+    const closes = Array.from({ length: 40 }, (_, i) => i + 1);
+    const m = macd(closes, 12, 26, 9);
+    const e12 = ema(closes, 12), e26 = ema(closes, 26);
+    approx(m.dif[39], e12[39] - e26[39]);
+    approx(m.dea[39], ema(m.dif, 9)[39]);
+    approx(m.hist[39], (m.dif[39] - m.dea[39]) * 2);
+    assert.ok(m.dif.every((v: number | null) => v !== null), "EMA 以首值为种子，MACD 全程有值");
+    assert.ok(m.hist[39] > 0, "单边上涨 DIF > DEA");
+
+    const b = boll([1, 2, 3, 4, 5], 3, 2);
+    assert.equal(b.middle[1], null, "不足周期给 null");
+    approx(b.middle[4], 4);
+    approx(b.upper[4], 4 + 2 * Math.sqrt(2 / 3));
+    approx(b.lower[4], 4 - 2 * Math.sqrt(2 / 3));
+
+    const k = kdj([1.5, 2.5, 3.5, 4.5], [0.5, 1.5, 2.5, 3.5], [1, 2, 3, 4], 3, 3, 3);
+    assert.equal(k.k[1], null, "KDJ 前 n-1 根为 null");
+    // i=2 窗口 0..2: high=3.5 low=0.5 close=3 → RSV=83.3333，K = 50*2/3 + RSV/3
+    const rsv = (3 - 0.5) / (3.5 - 0.5) * 100;
+    const k2 = 50 * 2 / 3 + rsv / 3;
+    const d2 = 50 * 2 / 3 + k2 / 3;
+    approx(k.k[2], k2);
+    approx(k.d[2], d2);
+    approx(k.j[2], 3 * k2 - 2 * d2);
+    const flat = kdj([10, 10], [10, 10], [10, 10], 2, 3, 3);
+    approx(flat.k[1], 50);
+    approx(flat.d[1], 50);
+    approx(flat.j[1], 50);
+
+    const upR = rsi([1, 2, 3, 4, 5, 6, 7], 3);
+    assert.equal(upR[2], null, "RSI 不足 period 个变动为 null");
+    approx(upR[6], 100, 1e-9, "只涨不跌 RSI=100");
+    const downR = rsi([7, 6, 5, 4, 3, 2, 1], 3);
+    approx(downR[6], 0, 1e-9, "只跌不涨 RSI=0");
+  });
+});
+
+test("图表 option：布林线 / MACD / KDJ / RSI / 均线可配置，dataZoom 支持滚轮缩放与拖拽平移", async () => {
+  await withRenderer(async (r) => {
+    const mod = await r.load(STOCK_CHART);
+    const { stockChartOption, defaultChartSettings, sanitizeChartSettings, computeIndicators, intradayTickIndices } = mod;
+    const palette = { text: "#000", grid: "#111", axis: "#222", strong: "#333", primary: "#f00", benchmark: "#999", rise: "#e00", fall: "#0a0", neutral: "#eee", tooltipBg: "#fff", tooltipText: "#000" };
+    const bars = Array.from({ length: 40 }, (_, i) => ({
+      t: `2026-10-0${(i % 9) + 1}`,
+      o: 10 + i * 0.1, h: 10.2 + i * 0.1, l: 9.9 + i * 0.1, c: 10.1 + i * 0.1,
+      v: 1_000_000 + i * 1000, amount: 10_000_000 + i * 1000, avg: 10 + i * 0.05,
+    }));
+    const data = { ...CHART_DAY, bars };
+    const def = defaultChartSettings("day");
+    assert.equal(def.ma, true);
+    assert.equal(def.boll, false);
+    assert.equal(def.volume, true);
+    assert.equal(def.sub, "macd");
+
+    const opt = stockChartOption(data, palette, { ...def, boll: true, ma: true, sub: "macd" }, { start: 20, end: 80 });
+    const series = opt.series as Array<{ name?: string; type?: string; markLine?: unknown; xAxisIndex?: number }>;
+    assert.ok(series.some((s) => s.name === "K 线"));
+    assert.ok(series.some((s) => s.name === "MA5"));
+    assert.ok(series.some((s) => s.name === "MA60"));
+    assert.ok(series.some((s) => s.name === "BOLL(20,2) 上轨"));
+    assert.ok(series.some((s) => s.name === "BOLL(20,2) 下轨"));
+    assert.ok(series.some((s) => s.name === "成交量"));
+    assert.ok(series.some((s) => s.name === "MACD DIF"));
+    assert.ok(series.some((s) => s.name === "MACD DEA"));
+    assert.ok(series.some((s) => s.name === "MACD 柱" && s.type === "bar"));
+    assert.equal((opt.grid as unknown[]).length, 3, "主图 + 成交量 + 副图");
+    const dz = opt.dataZoom as Array<Record<string, unknown>>;
+    assert.equal(dz[0]!.type, "inside");
+    assert.equal(dz[0]!.zoomOnMouseWheel, true, "滚轮缩放");
+    assert.equal(dz[0]!.moveOnMouseMove, true, "拖拽平移");
+    assert.equal(dz[0]!.start, 20);
+    assert.equal(dz[0]!.end, 80);
+    assert.equal(dz[1]!.type, "slider");
+
+    const kdjOpt = stockChartOption(data, palette, { ...def, boll: false, sub: "kdj" });
+    const kdjSeries = kdjOpt.series as Array<{ name?: string }>;
+    assert.ok(kdjSeries.some((s) => s.name === "KDJ K"));
+    assert.ok(kdjSeries.some((s) => s.name === "KDJ D"));
+    assert.ok(kdjSeries.some((s) => s.name === "KDJ J"));
+    assert.equal((kdjOpt.grid as unknown[]).length, 3);
+
+    const rsiOpt = stockChartOption(data, palette, { ...def, sub: "rsi" });
+    const rsiSeries = rsiOpt.series as Array<{ name?: string }>;
+    assert.ok(rsiSeries.some((s) => s.name === "RSI6"));
+    assert.ok(rsiSeries.some((s) => s.name === "RSI24"));
+
+    const noVolNoSub = stockChartOption(data, palette, { ...def, volume: false, sub: "none" });
+    assert.equal((noVolNoSub.grid as unknown[]).length, 1, "关掉成交量和副图只留主图");
+    assert.ok(!(noVolNoSub.series as Array<{ name?: string }>).some((s) => s.name === "成交量"));
+
+    // 分时默认不带 MA / 副图，符合传统分时；打开后也可叠加 BOLL / MACD
+    const intradayDef = defaultChartSettings("intraday");
+    assert.equal(intradayDef.ma, false);
+    assert.equal(intradayDef.sub, "none");
+    const intradayOpt = stockChartOption(CHART_INTRADAY, palette, intradayDef);
+    const iSeries = intradayOpt.series as Array<{ name?: string }>;
+    assert.deepEqual(iSeries.slice(0, 3).map((s) => s.name), ["价格", "均价", "成交量"]);
+    assert.equal((intradayOpt.grid as unknown[]).length, 2);
+    const intradayWithInd = stockChartOption(CHART_INTRADAY, palette, { ...intradayDef, ma: true, boll: true, sub: "macd" });
+    const iAll = intradayWithInd.series as Array<{ name?: string }>;
+    assert.ok(iAll.some((s) => s.name === "MA5"));
+    assert.ok(iAll.some((s) => s.name === "BOLL(20,2) 上轨"));
+    assert.ok(iAll.some((s) => s.name === "MACD DIF"));
+
+    // 指标计算：数据不足返回 null，不造 0
+    const short = computeIndicators(CHART_INTRADAY, { ...def, boll: true, sub: "rsi" });
+    assert.equal(short.boll!.middle[3], null, "4 根数据不够 BOLL(20)");
+    assert.ok(short.sub!.series.every((s: { values: Array<number | null> }) => s.values.every((v) => v === null)), "4 根数据不够 RSI(6)");
+
+    // 配置清洗：越界参数夹紧，非法枚举回退
+    const cleaned = sanitizeChartSettings({ ma: false, maPeriods: [-1, 5, 5, 999], boll: true, bollPeriod: 1, bollMult: 99, sub: "bogus", volume: false, macd: { fast: 0, slow: 300, signal: "x" }, kdj: { n: 0, k: 0, d: 0 }, rsiPeriods: [] }, def);
+    assert.equal(cleaned.ma, false);
+    assert.deepEqual(cleaned.maPeriods, [5], "越界周期丢弃，重复去重");
+    assert.equal(cleaned.bollPeriod, 2);
+    assert.equal(cleaned.bollMult, 5);
+    assert.equal(cleaned.sub, def.sub);
+    assert.equal(cleaned.volume, false);
+    assert.equal(cleaned.macd.fast, 1);
+    assert.equal(cleaned.macd.slow, 250);
+    assert.equal(cleaned.macd.signal, def.macd.signal);
+    assert.equal(cleaned.kdj.n, 1);
+    assert.deepEqual(cleaned.rsiPeriods, def.rsiPeriods);
+
+    // 分时关键刻度：09:30 / 10:30 / 11:30 / 13:00 / 14:00 / 15:00 附近
+    const ticks = intradayTickIndices(CHART_INTRADAY.bars);
+    assert.ok(ticks.size >= 2);
+  });
+});
+
+test("图表卡片：指标设置 / 缩放按钮 / 最新行情条 / 指标读数与设置面板字段", async () => {
+  await withRenderer(async (r) => {
+    const { StockChartCard, IndicatorSettingsPanel, defaultChartSettings } = await r.load(STOCK_CHART);
+    const html = r.html(StockChartCard, {
+      date: "2026-10-08", code: "000001", name: "测试股票", mode: "day", data: CHART_DAY,
+      loading: false, error: null, onModeChange: noop, onRetry: noop,
+    });
+    const t = textOf(html);
+    assert.match(t, /指标设置/);
+    assert.match(html, /aria-label="放大图表"/);
+    assert.match(html, /aria-label="缩小图表"/);
+    assert.match(html, /aria-label="重置缩放"/);
+    assert.match(t, /滚轮缩放 · 拖拽平移 · 双击复位/);
+    assert.match(t, /最新/);
+    assert.match(t, /MA5/);
+    assert.match(t, /MACD DIF/);
+    assert.match(t, /布林线 BOLL|副图 MACD/);
+    assert.match(t, /图表支持滚轮缩放、拖拽平移、底部滑条与双击复位/);
+
+    const settings = { ...defaultChartSettings("day"), boll: true, sub: "macd" };
+    const panel = r.html(IndicatorSettingsPanel, { settings, onChange: noop, onReset: noop, onClose: noop });
+    const pt = textOf(panel);
+    assert.match(panel, /role="group" aria-label="图表指标设置"/);
+    assert.match(pt, /均线 MA/);
+    assert.match(pt, /5 \/ 10 \/ 20 \/ 60/);
+    assert.match(pt, /布林线 BOLL/);
+    assert.match(pt, /周期/);
+    assert.match(pt, /倍数/);
+    assert.match(pt, /副图指标/);
+    assert.match(panel, /<option value="none">无<\/option>/);
+    assert.match(panel, /<option value="macd" selected="">MACD<\/option>/);
+    assert.match(panel, /<option value="kdj">KDJ<\/option>/);
+    assert.match(panel, /<option value="rsi">RSI<\/option>/);
+    assert.match(pt, /快线/);
+    assert.match(pt, /慢线/);
+    assert.match(pt, /信号/);
+    assert.match(pt, /成交量/);
+    assert.match(pt, /恢复默认/);
+    assert.match(panel, /aria-label="关闭指标设置"/);
+
+    const kdjPanel = textOf(r.html(IndicatorSettingsPanel, {
+      settings: { ...defaultChartSettings("day"), sub: "kdj" }, onChange: noop,
+    }));
+    assert.match(kdjPanel, /N/);
+    assert.match(kdjPanel, /K 平滑/);
+    assert.match(kdjPanel, /D 平滑/);
+    assert.doesNotMatch(kdjPanel, /快线/);
+
+    const rsiPanel = textOf(r.html(IndicatorSettingsPanel, {
+      settings: { ...defaultChartSettings("day"), sub: "rsi" }, onChange: noop,
+    }));
+    assert.match(rsiPanel, /RSI1/);
+    assert.match(rsiPanel, /RSI3/);
   });
 });

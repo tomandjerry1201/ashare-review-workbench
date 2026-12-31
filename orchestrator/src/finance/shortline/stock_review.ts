@@ -83,6 +83,25 @@ export function normCode(v: unknown): string {
   return /^\d{1,6}$/.test(s) ? s.padStart(6, "0") : s;
 }
 
+/** 名称 / 原因里的 ST 兜底:ST、*ST、S*ST 都命中;原因里的「ST板块」也算 */
+export function inferStFromText(name: unknown, reason: unknown, theme?: unknown): boolean {
+  if (/ST/i.test(String(name ?? ""))) return true;
+  const txt = `${String(reason ?? "")} ${String(theme ?? "")}`.toUpperCase();
+  return txt.includes("ST板块");
+}
+
+/** ST 判定优先用当日 daily.is_st(缺失时池表是否ST / ref 已写入 row.is_st);没有权威值时用名称 / 原因兜底 */
+export function isStRow(row: Pick<StockReviewRow, "is_st" | "name" | "reason" | "reason_detail" | "theme">): boolean {
+  if (row.is_st !== null && row.is_st !== undefined) return row.is_st;
+  return inferStFromText(row.name, `${row.reason ?? ""} ${row.reason_detail ?? ""}`, row.theme);
+}
+
+/** include_st:默认 false(剔除 ST);只接受 1/true/yes */
+export function parseIncludeSt(v: string | undefined): boolean {
+  const s = (v ?? "").trim().toLowerCase();
+  return s === "1" || s === "true" || s === "yes";
+}
+
 /** 封板 / 开板时间统一成 HH:MM:SS:接受 HH:MM:SS、HH:MM、HHMMSS(含前导 0 丢失的数字);无效给 null */
 export function normalizeSealTime(v: unknown): string | null {
   if (v === null || v === undefined) return null;
@@ -572,6 +591,7 @@ async function loadAllMarketRows(date: string, signal?: AbortSignal): Promise<Ro
     const fm = resolveFloatMv({ dtPoolMv: null, ref: undefined, daily: d, close: d.close, volume: d.volume, turnover: d.turnover_rate });
     row.float_mv = fm.value;
     row.float_mv_source = fm.source;
+    if (row.is_st === null && isStRow(row)) row.is_st = true;
     if (fm.source === "derived_turnover") derivedCount++;
     out.push(row);
   }
@@ -685,6 +705,7 @@ async function loadPoolRows(
     });
     row.float_mv = fm.value;
     row.float_mv_source = fm.source;
+    if (row.is_st === null && isStRow(row)) row.is_st = true;
     if (fm.source === "derived_turnover") derivedCount++;
     out.push(row);
   }
@@ -759,28 +780,46 @@ export async function buildStockReviewRows(
 // ---------------------------------------------------------------- 计数
 export interface StockReviewCounts { zt: number; zb: number; dt: number; all: number; up: number; down: number }
 
-export async function loadStockReviewCounts(date: string, signal?: AbortSignal): Promise<StockReviewCounts> {
+export async function loadStockReviewCounts(
+  ctx: ServiceContext,
+  date: string,
+  includeSt = false,
+  prevDate: string | null = null,
+  signal?: AbortSignal,
+): Promise<StockReviewCounts> {
   const gen0 = duckDbGeneration();
-  const hit = countsCache.get(date);
+  const cacheKey = `${date}|${includeSt ? 1 : 0}|${prevDate ?? ""}`;
+  const hit = countsCache.get(cacheKey);
   if (hit && hit.gen === gen0) return { ...hit.value };
-  const counts = await loadCountsUncached(date, signal);
-  cacheSet(countsCache, date, duckDbGeneration(), counts);
+  const counts = await loadCountsUncached(ctx, date, includeSt, prevDate, signal);
+  cacheSet(countsCache, cacheKey, duckDbGeneration(), counts);
   return { ...counts };
 }
 
-async function loadCountsUncached(date: string, signal?: AbortSignal): Promise<StockReviewCounts> {
+/** 计数与列表走同一套行加载 + ST 判定,保证「默认剔除 ST」时页签数量、筛选数量和表格行同口径 */
+async function loadCountsUncached(
+  ctx: ServiceContext,
+  date: string,
+  includeSt: boolean,
+  prevDate: string | null,
+  signal?: AbortSignal,
+): Promise<StockReviewCounts> {
   const counts: StockReviewCounts = { zt: 0, zb: 0, dt: 0, all: 0, up: 0, down: 0 };
-  for (const [key, table] of [["zt", "zt_pool"], ["zb", "zb_pool"], ["dt", "dt_pool"]] as const) {
-    if (!(await duckHasTable(table))) throw new ServiceError("no_data", `本地历史库缺少表 ${table}`);
-    const rows = await q(`SELECT count(*) AS n FROM ${table} WHERE date = ?`, [compactDate(date)], signal);
-    counts[key] = finiteNum(rows[0]?.n) ?? 0;
+  const keep = (r: StockReviewRow): boolean => includeSt || !isStRow(r);
+  for (const key of ["zt", "zb", "dt"] as const) {
+    const loaded = await buildStockReviewRows(ctx, date, key, "all", prevDate, signal);
+    counts[key] = loaded.rows.filter(keep).length;
   }
   if (!(await duckHasTable("daily"))) throw new ServiceError("no_data", "本地历史库缺少 daily 日线表");
+  // 全市场计数直接在 daily 上聚合(与 loadAllMarketRows + isStRow 同口径:is_st 有值以它为准,为 null 才看名称含 ST)
+  const stOk = includeSt
+    ? "TRUE"
+    : "((is_st IS NOT NULL AND CAST(is_st AS INTEGER) = 0) OR (is_st IS NULL AND UPPER(COALESCE(name, '')) NOT LIKE '%ST%'))";
   const rows = await q(
     `SELECT
-       count(*) FILTER (WHERE (pct_chg > ? OR pct_chg < ?)) AS all_cnt,
-       count(*) FILTER (WHERE pct_chg > ?) AS up_cnt,
-       count(*) FILTER (WHERE pct_chg < ?) AS down_cnt
+       count(*) FILTER (WHERE (pct_chg > ? OR pct_chg < ?) AND ${stOk}) AS all_cnt,
+       count(*) FILTER (WHERE pct_chg > ? AND ${stOk}) AS up_cnt,
+       count(*) FILTER (WHERE pct_chg < ? AND ${stOk}) AS down_cnt
      FROM daily
      WHERE trade_date = CAST(? AS DATE)
        AND COALESCE(is_suspended, 0) = 0
@@ -872,6 +911,8 @@ export interface StockReviewResult {
   prev_date: string | null;
   pool: StockReviewPool;
   filter: StockReviewFilter;
+  /** 是否包含 ST 股;默认 false(剔除 ST) */
+  include_st: boolean;
   page: number;
   page_size: number;
   total: number;
@@ -904,6 +945,7 @@ export async function stockReview(
 ): Promise<StockReviewResult> {
   const pool = parsePool(query.pool);
   const filter = parseFilter(query.filter);
+  const includeSt = parseIncludeSt(query.include_st);
   const requestedDate = query.date?.trim() || undefined;
   const { date, prev_date } = await resolveStockReviewDate(ctx, requestedDate, now, signal);
 
@@ -912,10 +954,11 @@ export async function stockReview(
   const sizeRaw = Number(query.page_size ?? String(STOCK_REVIEW_PAGE_SIZE));
   const page_size = Number.isFinite(sizeRaw) ? Math.min(STOCK_REVIEW_PAGE_SIZE_MAX, Math.max(1, Math.trunc(sizeRaw))) : STOCK_REVIEW_PAGE_SIZE;
 
-  const counts = await loadStockReviewCounts(date, signal);
+  const counts = await loadStockReviewCounts(ctx, date, includeSt, prev_date, signal);
   const effectiveFilter: StockReviewFilter = pool === "all" ? filter : "all";
   const loaded = await buildStockReviewRows(ctx, date, pool, effectiveFilter, prev_date, signal);
-  const sorted = sortStockReviewRows(loaded.rows, pool, query.sort, query.order);
+  const visibleRows = includeSt ? loaded.rows : loaded.rows.filter((r) => !isStRow(r));
+  const sorted = sortStockReviewRows(visibleRows, pool, query.sort, query.order);
   const total = sorted.length;
   const total_pages = Math.max(1, Math.ceil(total / page_size));
   const start = (page - 1) * page_size;
@@ -943,6 +986,7 @@ export async function stockReview(
     prev_date,
     pool,
     filter,
+    include_st: includeSt,
     page,
     page_size,
     total,

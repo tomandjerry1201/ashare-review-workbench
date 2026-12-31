@@ -446,3 +446,57 @@ test("设置:费率四项一起存或一起改回默认;规矩可以只改一项
   await act(ctx, { action: "settings", fees });
   assert.equal((await view(ctx)).available, true);
 }));
+
+/* ---------------- 多投资账号 ---------------- */
+
+test("多账号:同代码不同账号切轮分开;卖出 A 账号不影响 B 账号;不参与计算的问题带账号", () => {
+  const aBuy = tr({ id: "a-buy", account: "华泰", type: "buy", date: "2025-08-01", shares: 100, price: 10, fee: 5 });
+  const bBuy = tr({ id: "b-buy", account: "中信", type: "buy", date: "2025-08-01", shares: 200, price: 20, fee: 6 });
+  const aSell = tr({ id: "a-sell", account: "华泰", type: "sell", date: "2025-08-02", shares: 100, price: 11, fee: 5 });
+  const r = buildEpisodes([aBuy, bBuy, aSell], DEFAULT_FEES);
+  assert.deepEqual(r.issues, []);
+  assert.equal(r.episodes.length, 2);
+  const byAcc = Object.fromEntries(r.episodes.map((e) => [e.account, e]));
+  assert.equal(byAcc["华泰"]!.closed, true);
+  assert.equal(byAcc["华泰"]!.realized_pnl, 90);
+  assert.equal(byAcc["中信"]!.closed, false);
+  assert.equal(byAcc["中信"]!.open_shares, 200);
+  // A 账号没有持仓时卖出不能吃掉 B 账号的持仓
+  const badSell = tr({ account: "华泰", type: "sell", date: "2025-08-03", shares: 100, price: 11, fee: 5 });
+  const r2 = buildEpisodes([bBuy, badSell], DEFAULT_FEES);
+  assert.equal(r2.issues.length, 1);
+  assert.equal(r2.issues[0]!.account, "华泰");
+  assert.match(r2.issues[0]!.why, /超过当时持有/);
+  assert.equal(r2.episodes.find((e) => e.account === "中信")!.open_shares, 200);
+});
+
+test("交易日志账号:record 带 account 写入流水;同代码两账号分开;view.accounts 返回", withRoot(async (ctx) => {
+  const empty = (await view(ctx)) as Avail;
+  assert.deepEqual(empty.accounts, []);
+  ledgerUpsert(ctx, { kind: "investment_account", record: { name: "中信", broker: "中信证券" } });
+  await assert.rejects(act(ctx, { action: "record", symbol: "600519", account: "华".repeat(41), fills: [{ type: "buy", date: "2026-10-09", shares: 100, price: 10 }] }), bad(/账号名最多 40/));
+  await assert.rejects(act(ctx, { action: "record", symbol: "600519", account: "中信", fills: [{ type: "sell", date: "2026-10-09", shares: 100, price: 11, fee: 5 }] }), bad(/算不了/));
+  await act(ctx, { action: "record", symbol: "600519", account: "华泰", fills: [{ type: "buy", date: "2026-10-08", shares: 100, price: 10, fee: 5 }] });
+  const recB = await act(ctx, { action: "record", symbol: "600519", account: "中信", fills: [{ type: "buy", date: "2026-10-08", shares: 200, price: 20, fee: 6 }] });
+  assert.deepEqual(ledgerList(ctx, "trade").trade!.filter((t) => t.account === "中信").map((t) => [t.shares, t.price]), [[200, 20]]);
+  const recA = await act(ctx, { action: "record", symbol: "600519", account: "华泰", fills: [{ type: "sell", date: "2026-10-09", shares: 100, price: 11, fee: 5 }] });
+  const v = recA.view as Avail;
+  assert.deepEqual(v.accounts, ["中信", "华泰"]);
+  assert.equal(v.rows.length, 2);
+  const byAcc = new Map(v.rows.map((r) => [r.account, r]));
+  assert.equal(byAcc.get("华泰")!.episode!.closed, true);
+  assert.equal(byAcc.get("华泰")!.episode!.realized_pnl, 90);
+  assert.equal(byAcc.get("中信")!.episode!.open_shares, 200);
+  assert.equal(byAcc.get("华泰")!.episode!.account, "华泰");
+  assert.equal((recB.result as { trade_ids: string[] }).trade_ids.length, 1);
+  // 默认账号交易:没传 account 时不写 account 字段,实际归到默认账户并排在最前
+  await act(ctx, { action: "record", symbol: "000001", fills: [{ type: "buy", date: "2026-10-09", shares: 100, price: 5, fee: 1 }] });
+  const v2 = (await view(ctx)) as Avail;
+  assert.deepEqual(v2.accounts, ["默认账户", "中信", "华泰"]);
+  assert.equal(ledgerList(ctx, "trade").trade!.filter((t) => !t.account).length, 1);
+  assert.equal(v2.rows.find((r) => r.symbol === "000001")!.account, "默认账户");
+  // 仅指定账号名(还没有账号记录)也作为虚拟账号出现
+  await act(ctx, { action: "record", symbol: "000002", account: "虚拟户", fills: [{ type: "buy", date: "2026-10-09", shares: 100, price: 5 }] });
+  const v3 = (await view(ctx)) as Avail;
+  assert.deepEqual(v3.accounts, ["默认账户", "中信", "华泰", "虚拟户"]);
+}));

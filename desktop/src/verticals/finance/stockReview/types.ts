@@ -75,6 +75,8 @@ export interface StockReviewResult {
   prev_date: string | null;
   pool: PoolKey;
   filter: PoolFilter;
+  /** 是否包含 ST 股；默认 false（剔除 ST） */
+  include_st: boolean;
   page: number;
   page_size: number;
   total: number;

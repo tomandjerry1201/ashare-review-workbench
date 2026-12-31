@@ -223,7 +223,7 @@ export function watchMessage(
   }
   if (annFailed.length) lines.push(`公告没取到:${annFailed.slice(0, 8).map(label).join("、")}${annFailed.length > 8 ? ` 等 ${annFailed.length} 只` : ""}`);
   if (annSkipped) lines.push(`公告只查前 ${ANN_SYMBOLS_MAX} 只 A 股,另有 ${annSkipped} 只没查`);
-  return { title: `自选变化 ${day}`, lines, link: "/my-stocks?tab=watch", dedupeKey: `watch_changes:${day}` };
+  return { title: `自选变化 ${day}`, lines, link: "/watchlist", dedupeKey: `watch_changes:${day}` };
 }
 
 export async function pool<T, R>(items: T[], n: number, fn: (x: T) => Promise<R>): Promise<R[]> {

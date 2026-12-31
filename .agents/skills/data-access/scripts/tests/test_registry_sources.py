@@ -530,3 +530,41 @@ def test_eastmoney_datacenter_business_failure_raises_not_empty(monkeypatch):
     monkeypatch.setattr(eastmoney, "em_json", lambda *a, **k: replies["empty"])
     zero = mappers.em_block_trade(eastmoney.block_trade("600519"), _ctx(market="CN", symbol="600519"))
     assert zero["evidence"][0]["field"] == "block_trade_count" and zero["evidence"][0]["value"] == 0, "明确无数据才是 0 笔"
+
+
+def test_cls_calendar_source_and_mapper():
+    from sources import cls, mappers_cn
+    payload = {"code": 200, "data": [{"calendar_day": "2026-12-30", "items": [
+        {"id": 1, "calendar_time": "2026-12-30 09:30:00", "type": 1, "title": "PMI",
+         "economic": {"title": "PMI", "country": "中国", "star": 3, "front": "49.4", "consensus": "49.2", "actual": "--", "unit": "", "indicator_period": "12月"}},
+        {"id": 2, "calendar_time": "2026-12-30 00:00:00", "type": 2, "title": "峰会", "event": {"title": "峰会", "country": "中国", "star": 5}},
+        {"id": 3, "calendar_time": "2026-12-30 10:00:00", "type": 9, "title": "未知类型"},
+    ]}]}
+    orig = cls.http_json
+    try:
+        cls.http_json = lambda *a, **k: payload  # type: ignore[assignment]
+        rows = cls.calendar_list()
+        assert [(r["date"], r["time"], r["type"], r["title"]) for r in rows] == [
+            ("2026-12-30", "2026-12-30 09:30", 1, "PMI"), ("2026-12-30", "2026-12-30 00:00", 2, "峰会")]
+        assert rows[0]["forecast"] == "49.2" and rows[0]["previous"] == "49.4" and rows[0]["indicator_period"] == "12月"
+        ctx = _ctx(script="cls_calendar", symbol="MARKET", market="CN", source="cls")
+        got = mappers_cn.cls_calendar_map(rows, ctx)
+        assert got.get("status") is None and got["extra"]["rows"] == 2 and got["extra"]["econ"] == 1
+        f = {e["field"]: e for e in got["evidence"]}
+        assert f["cls_calendar_event_count"]["value"] == 2
+        assert (f["calendar_econ"]["period"], f["calendar_econ"]["value"], f["calendar_econ"]["record_key"]) == ("2026-12-30", "PMI", "cls:1")
+        assert f["calendar_econ"]["note"] == "time=2026-12-30 09:30;country=中国;star=3;previous=49.4;forecast=49.2;actual=--;period=12月"
+        assert f["calendar_event"]["note"] == "time=2026-12-30 00:00;country=中国;star=5"
+        empty = mappers_cn.cls_calendar_map([], ctx)
+        assert empty["status"] == "partial" and empty["evidence"][0]["value"] == 0 and "空" in empty["degraded"]
+        # 空 data 返回 [];结构变化抛
+        cls.http_json = lambda *a, **k: {"code": 200, "data": []}  # type: ignore[assignment]
+        assert cls.calendar_list() == []
+        cls.http_json = lambda *a, **k: {"code": 200, "data": {}}  # type: ignore[assignment]
+        with pytest.raises(RuntimeError):
+            cls.calendar_list()
+        cls.http_json = lambda *a, **k: {"code": 500, "data": []}  # type: ignore[assignment]
+        with pytest.raises(RuntimeError):
+            cls.calendar_list()
+    finally:
+        cls.http_json = orig  # type: ignore[assignment]

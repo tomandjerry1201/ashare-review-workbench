@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { FileUp, Loader2, Table2 } from "lucide-react";
 
 import { GlassCard } from "@/components/ui/GlassCard";
-import { portfolioFromHoldingsView, type PortfolioData } from "@/lib/api";
+import { portfolioFromHoldingsView, type AccountSummary, type PortfolioData } from "@/lib/api";
 import { backend } from "@/lib/backend";
 import {
   TRADE_TYPE_LABELS, tradeDetail,
@@ -23,6 +23,8 @@ import {
   parseBrokerStatementFiles,
   type BrokerSkipKind, type BrokerStatementResult, type BrokerStatementRow, type BrokerTradeRecord,
 } from "@/lib/brokerStatement";
+import { deriveAccountFromBrokerStatement, derivePayload, type BrokerAccountDerivation } from "@/lib/accountDerive";
+import { hasFeeRates, rateToPercentText, rateToWanText } from "@/lib/accountSummary";
 import { cn } from "@/lib/utils";
 
 /** 后端请求体上限 256KB,留点余量;与 CSV 导入同一档 */
@@ -95,7 +97,7 @@ export interface BrokerChunkImportOutcome {
 }
 
 export type BrokerImportOutcomeData =
-  | { kind: "done"; imported: number; backups: string[]; skipped?: number }
+  | { kind: "done"; imported: number; backups: string[]; skipped?: number; account?: string; derived?: boolean }
   | { kind: "partial"; imported: number; backups: string[]; error: string; remaining: number }
   | { kind: "failed"; imported: number; backups: string[]; error: string; remaining: number }
   | { kind: "refresh_failed"; imported: number; backups: string[]; error: string };
@@ -243,9 +245,10 @@ async function requestBrokerPreview(
   method: CostMethod,
   prior: readonly string[],
   signal?: AbortSignal,
+  account?: string,
 ): Promise<{ preview: ImportPreviewRow[]; existing_issues?: TradeIssue[] }> {
   const fitted = fitPrior(rows, selected, method, prior);
-  return backend.holdingsImportPreview(rows, brokerPreviewPayload(selected, method, fitted), signal);
+  return backend.holdingsImportPreview(rows, brokerPreviewPayload(selected, method, fitted), signal, account);
 }
 
 /** 默认勾选:后端预览没数据问题、且不和已记的一笔重复(同批重复默认勾上:同日同价分笔是常事) */
@@ -591,6 +594,12 @@ export function BrokerImportOutcomeView({ outcome, hide = false }: { outcome: Br
     return (
       <div role="status" className="mt-3 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs text-muted-foreground">
         <p>已从世纪证券交割单导入 {outcome.imported} 笔流水，持仓、收益率和交易日志会按新流水重算。{outcome.skipped ? `（另跳过 ${outcome.skipped} 笔已存在的重复记录）` : ""}</p>
+        {(outcome.account || outcome.derived) && (
+          <p className="mt-1">
+            {outcome.account ? `导入到账号「${outcome.account}」。` : ""}
+            {outcome.derived ? "交割单推导的现金基准 / 费率已补进账号（只补未设置的项，不覆盖已有设置）。" : ""}
+          </p>
+        )}
         {outcome.backups.length > 0 && (
           <p className="mt-1">导入前的数据已在本机数据库留备份（备份标识：<span className="font-mono">{backupText}</span>），需要回退时可按该备份标识从数据库导出恢复。</p>
         )}
@@ -622,6 +631,58 @@ export function BrokerImportOutcomeView({ outcome, hide = false }: { outcome: Br
 /* 组件                                                                */
 /* ------------------------------------------------------------------ */
 
+export const DEFAULT_IMPORT_ACCOUNT = "世纪证券";
+
+export interface BrokerDerivationSummaryProps {
+  derivation: BrokerAccountDerivation;
+  hide?: boolean;
+  /** 目标账号的现有设置(用于说明不会覆盖);没有传则只显示推导值 */
+  existing?: AccountSummary | null;
+  useDerive?: boolean;
+  onToggle?: (next: boolean) => void;
+}
+
+/** 交割单推导摘要(现金基准 + 费率 + 可导入笔数 + 是否补进账号);隐私模式下金额遮住、百分比照常显示 */
+export function BrokerDerivationSummary({ derivation, hide = false, existing, useDerive = true, onToggle }: BrokerDerivationSummaryProps) {
+  const d = derivation;
+  const rates = d.fee_rates;
+  const hasAny = !!d.cash_anchor || hasFeeRates(rates);
+  const existingAnchor = !!existing?.cash_anchor;
+  const existingRates = hasFeeRates(existing?.fee_rates);
+  const amount = (v: number) => hideIf(hide, v.toLocaleString("zh-CN", { maximumFractionDigits: 2 }));
+  const rateText = (label: string, rate: number | null, wan = false) => {
+    if (rate === null) return `${label}：未推导`;
+    return `${label}：${rateToPercentText(rate)}%${wan && rate > 0 ? `（${rateToWanText(rate)}）` : ""}`;
+  };
+  return (
+    <div className="mt-3 rounded-lg border border-border/60 bg-black/10 p-3 text-xs">
+      <p className="font-medium">交割单推导的账号设置</p>
+      <p className="mt-1 text-muted-foreground">
+        {d.cash_anchor
+          ? <>现金基准：余额 <b className="font-mono">¥{amount(d.cash_anchor.amount)}</b>（截至 {d.cash_anchor.date}）</>
+          : "现金基准：交割单里没有可用的剩余金额，未推导"}
+      </p>
+      <p className="mt-1 text-muted-foreground">
+        费率：{rateText("佣金", rates.commission_rate, true)} · {rates.commission_min === null ? "最低佣金：未推导" : `最低佣金：¥${amount(rates.commission_min)}`} · {rateText("印花税", rates.stamp_tax_rate)} · {rateText("过户费", rates.transfer_fee_rate)} · {rateText("规费", rates.regulatory_rate)}
+      </p>
+      <p className="mt-1 text-muted-foreground">可导入交易 {d.trade_count} 笔{d.last_trade_date ? `（最后一笔 ${d.last_trade_date}）` : ""}。</p>
+      {(existingAnchor || existingRates) && (
+        <p className="mt-1 text-warning">
+          目标账号已有{existingAnchor ? "现金基准" : ""}{existingAnchor && existingRates ? "和" : ""}{existingRates ? "费率" : ""}设置：导入时只补未设置的项，不覆盖已有设置。
+        </p>
+      )}
+      {hasAny ? (
+        <label className="mt-2 flex items-start gap-2 text-muted-foreground">
+          <input type="checkbox" checked={useDerive} onChange={(e) => onToggle?.(e.target.checked)} aria-label="导入后把推导值补进账号" className="mt-0.5" />
+          <span>导入后把推导值补进账号（仅补未设置的初始资金 / 费率 / 现金基准，不覆盖已有设置）</span>
+        </label>
+      ) : (
+        <p className="mt-2 text-muted-foreground">这份交割单没有推导出现金基准或费率，不会补这些设置。</p>
+      )}
+    </div>
+  );
+}
+
 const msg = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
 const baseName = (name: string) => name.split(/[\\/]/).pop()?.trim() || "交割单";
 const asPayload = (rows: readonly BrokerTradeRecord[]): Record<string, unknown>[] =>
@@ -640,7 +701,20 @@ export function brokerPlanFromFiles(
   }
 }
 
-export function BrokerStatementImport({ method, hide, onDone }: { method: CostMethod; hide: boolean; onDone: (data: PortfolioData, r: BrokerImportDone) => void }) {
+export interface BrokerStatementImportProps {
+  method: CostMethod;
+  hide: boolean;
+  onDone: (data: PortfolioData, r: BrokerImportDone) => void;
+  /** 固定导入到某个账号(如页面选中了单账号);不传则由组件内选择,默认「世纪证券」 */
+  account?: string;
+  /** 已有账号名(全部账户视图下给选择框用) */
+  accounts?: readonly string[];
+  /** 已有账号数据(用于说明已有现金基准 / 费率不会被覆盖) */
+  accountDetails?: readonly AccountSummary[];
+  onAccountChange?: (name: string) => void;
+}
+
+export function BrokerStatementImport({ method, hide, onDone, account, accounts, accountDetails, onAccountChange }: BrokerStatementImportProps) {
   const [plan, setPlan] = useState<BrokerStatementPlan | null>(null);
   const [selected, setSelected] = useState<boolean[]>([]);
   const [previews, setPreviews] = useState<(BrokerChunkPreview | null)[]>([]);
@@ -648,6 +722,14 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [outcome, setOutcome] = useState<BrokerImportOutcomeData | null>(null);
+  const [derivation, setDerivation] = useState<BrokerAccountDerivation | null>(null);
+  const [useDerive, setUseDerive] = useState(true);
+  const [pickedAccount, setPickedAccount] = useState(DEFAULT_IMPORT_ACCOUNT);
+  const fixedAccount = account !== undefined && account.trim() !== "";
+  const target = fixedAccount ? account!.trim() : (pickedAccount.trim() || DEFAULT_IMPORT_ACCOUNT);
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const targetDetail = (accountDetails ?? []).find((a) => a.name === target) ?? null;
   const fileRef = useRef<HTMLInputElement | null>(null);
   const ctl = useRef<AbortController | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -691,6 +773,7 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
     setPreviewsBoth([]);
     setPreviewing(false);
     setError("");
+    setDerivation(null);
   };
 
   /** 解析后首次预览:每片不传 selected,由后端按默认勾选(problem 为空且非 existing)算 skip_reason;后续片带上前面片已选前缀 */
@@ -709,7 +792,7 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
       for (let ci = 0; ci < p.chunks.length; ci++) {
         const ch = p.chunks[ci]!;
         const prior = brokerPriorPayload(p.records, defaults, ch.start, symbolsIn(ch.rows));
-        const r = await requestBrokerPreview(asPayload(ch.rows), undefined, method, prior, c.signal);
+        const r = await requestBrokerPreview(asPayload(ch.rows), undefined, method, prior, c.signal, targetRef.current);
         if (!alive.current || c.signal.aborted || mine !== seq.current) return;
         if (r.preview.length !== ch.rows.length) throw new Error(`第 ${ci + 1} 片预览返回 ${r.preview.length} 行，与记录数 ${ch.rows.length} 对不上`);
         const def = defaultBrokerSelection(r.preview);
@@ -745,7 +828,7 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
         const ch = p.chunks[ci]!;
         const chunkSel = sel.slice(ch.start, ch.end);
         const prior = brokerPriorPayload(p.records, sel, ch.start, symbolsIn(ch.rows));
-        const r = await requestBrokerPreview(asPayload(ch.rows), chunkSel, method, prior, c.signal);
+        const r = await requestBrokerPreview(asPayload(ch.rows), chunkSel, method, prior, c.signal, targetRef.current);
         if (!alive.current || c.signal.aborted || mine !== seq.current) return;
         if (r.preview.length !== ch.rows.length) throw new Error(`第 ${ci + 1} 片预览返回 ${r.preview.length} 行，与记录数 ${ch.rows.length} 对不上`);
         putChunkPreview(ci, { preview: r.preview, existing_issues: r.existing_issues ?? [], forSel: chunkSel.map(Boolean).join(",") });
@@ -757,6 +840,26 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
       setPreviewing(false);
       setError(msg(e, "预览失败，请重试"));
     }
+  };
+
+  const lastTarget = useRef(target);
+  useEffect(() => {
+    if (lastTarget.current === target) return;
+    lastTarget.current = target;
+    targetRef.current = target;
+    if (planRef.current && !busyRef.current) void runInitialPreview(planRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target]);
+  // 告诉页面当前选中的导入目标(导入成功后页面可切到该账号)
+  useEffect(() => {
+    onAccountChange?.(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target]);
+
+  const changeTarget = (next: string) => {
+    setPickedAccount(next);
+    targetRef.current = next;
+    onAccountChange?.(next);
   };
 
   const scheduleSelectionPreview = (next: boolean[]) => {
@@ -809,6 +912,8 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
         return;
       }
       setPlanBoth(parsedPlan.plan);
+      setDerivation(deriveAccountFromBrokerStatement(parsedPlan.plan.result));
+      setUseDerive(true);
       void runInitialPreview(parsedPlan.plan);
     } catch (e) {
       if (!alive.current) return;
@@ -833,13 +938,20 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
     setOutcome(null);
     abortWork();
     try {
+      const targetAccount = targetRef.current;
+      const derive = useDerive && derivation ? derivePayload(derivation) : undefined;
+      const derivedSettings = useDerive && !!derivation && (!!derivation.cash_anchor || hasFeeRates(derivation.fee_rates));
+      const opts = { account: targetAccount, ...(derive ? { derive } : {}) };
       const result = await performBrokerImport(
         p.chunks, sel.byChunk, method,
-        { importChunk: backend.holdingsImport, assemble: portfolioFromHoldingsView },
+        { importChunk: (rows, m) => backend.holdingsImport(rows, m, opts), assemble: portfolioFromHoldingsView },
         onDone,
       );
       if (!alive.current) return;
-      setOutcome(result);
+      const enriched: BrokerImportOutcomeData = result.kind === "done"
+        ? { ...result, account: targetAccount, ...(derivedSettings ? { derived: true } : {}) }
+        : result;
+      setOutcome(enriched);
       if (result.kind === "done" || result.kind === "refresh_failed") {
         resetPlan();
       } else if (result.imported > 0) {
@@ -864,6 +976,22 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
       <p className="mt-2 text-xs text-muted-foreground">
         支持世纪证券 .xls（GB18030 制表符）/ .txt / .tsv，可多选，单份不超过 2MB；费用与清算金额不符的行会拦下；银证转账、回购、利息、指定交易不进入交易流水。
       </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-muted-foreground">导入到账号</span>
+        {fixedAccount ? (
+          <span className="font-medium" aria-label="导入到账号">{account}</span>
+        ) : (
+          <select aria-label="导入到账号" value={target} onChange={(e) => changeTarget(e.target.value)} disabled={busy}
+            className="rounded-lg border border-border bg-black/20 px-2 py-1 text-xs outline-none focus:border-primary/50">
+            {[...new Set([...(accounts ?? []), DEFAULT_IMPORT_ACCOUNT, target])].map((n) => (
+              <option key={n} value={n}>
+                {n === DEFAULT_IMPORT_ACCOUNT && !(accounts ?? []).includes(DEFAULT_IMPORT_ACCOUNT) ? `新建账号：${n}` : n}
+              </option>
+            ))}
+          </select>
+        )}
+        {!fixedAccount && <span className="text-muted-foreground">交割单行内账号会统一归到这个账号</span>}
+      </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button type="button" onClick={() => fileRef.current?.click()} disabled={busy}
           className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
@@ -878,6 +1006,9 @@ export function BrokerStatementImport({ method, hide, onDone }: { method: CostMe
           onRetry={needsPreviewRetry ? () => { if (planRef.current) void runInitialPreview(planRef.current); } : undefined} />
       )}
       {outcome && <BrokerImportOutcomeView outcome={outcome} hide={hide} />}
+      {plan && derivation && (
+        <BrokerDerivationSummary derivation={derivation} hide={hide} existing={targetDetail} useDerive={useDerive} onToggle={setUseDerive} />
+      )}
       {plan && (
         <BrokerStatementPreviewView
           plan={plan} previews={previews} selected={selected} hide={hide}

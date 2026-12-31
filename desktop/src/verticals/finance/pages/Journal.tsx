@@ -46,7 +46,7 @@ export function Journal() {
   return (
     <div className="mx-auto max-w-7xl">
       <PageHeader
-        title="交易日志"
+        title="交易记录"
         actions={(
           <button type="button" onClick={reload} disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
@@ -59,7 +59,7 @@ export function Journal() {
       )}
       <PageTabs label="交易日志的分页" value={tab} onChange={pick} options={TABS} />
 
-      {st.state === "loading" ? <LoadingState label="交易日志" minH="min-h-[8rem]" rows={3} />
+      {st.state === "loading" ? <LoadingState label="交易记录" minH="min-h-[8rem]" rows={3} />
         : st.state === "failed" ? <div className="glass p-6"><EmptyState compact tone="warning" title="交易日志没读到" detail={st.why}
           action={<RetryButton onClick={reload} busy={busy} />} /></div>
         : !st.data.available ? (

@@ -54,11 +54,85 @@ export interface ReplayResult {
 /** 浮点余量:卖出 100 股、买入时是 33.333…×3 这类,差一点点不该报「卖超」 */
 const EPS = 1e-8;
 
+/** 没有写账户名(或空串)的流水归到默认账户;投资账号记录里没有对应记录时显示为虚拟账号 */
+export const DEFAULT_ACCOUNT = "默认账户";
+
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 // 🔴 先判 NaN:`2025-13-01` 这种月份不存在的,new Date 得到 Invalid Date,toISOString 会直接抛错(导入预览 500)
-const realDay = (s: string) => DAY.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
+export const realDay = (s: string) => DAY.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
+
+/** 流水 / 账号记录 / 字符串 → 账号名。空串或纯空白归到 `DEFAULT_ACCOUNT`,其余 trim 后原样 */
+export function accountOf(v: unknown): string {
+  const raw = typeof v === "string" ? v : v && typeof v === "object" ? (v as { account?: unknown }).account : "";
+  const s = typeof raw === "string" ? raw.trim() : "";
+  return s || DEFAULT_ACCOUNT;
+}
+
+/**
+ * 一笔流水对现金的影响:买入 = −(股数×成交价 + 费用);卖出 = +(股数×成交价 − 费用);
+ * 现金分红 = +到账金额;期初持仓 / 送转拆股 = 0(期初持仓不改变账户里的现金余额)。缺必要字段返回 0。
+ */
+export function cashFlow(t: { type: string; shares?: number | null; price?: number | null; fee?: number | null; amount?: number | null; ratio?: number | null }): number {
+  if (t.type === "buy" || t.type === "sell") {
+    const shares = num(t.shares), price = num(t.price);
+    if (shares === null || price === null) return 0;
+    const fee = num(t.fee) ?? 0;
+    return t.type === "buy" ? -(shares * price + fee) : shares * price - fee;
+  }
+  if (t.type === "dividend") {
+    const amount = num(t.amount);
+    return amount === null ? 0 : amount;
+  }
+  return 0;
+}
+
+export interface AccountCashConfig {
+  name?: unknown;
+  initial_cash?: unknown;
+  cash_anchor_date?: unknown;
+  cash_anchor_amount?: unknown;
+}
+
+/**
+ * 账号现金余额(纯函数,不猜也不补):
+ *   - 有合法 `cash_anchor_date` 且 `cash_anchor_amount` 是数字:锚定日余额 + **严格晚于**锚定日的流水净现金流
+ *     (锚定日当天及之前的流水已经包含在锚定余额里,不能再算一次);
+ *   - 否则有 `initial_cash` 数字:初始金额 + 该账号全部流水净现金流;
+ *   - 都没有返回 null(界面显示「未设置」,不能当成 0)。
+ * 传进来的 `usableTrades` 可以已经是某个账号的流水;带了 `account.name` 时也会按 `accountOf` 再过滤一遍。
+ */
+export function accountCash(account: AccountCashConfig | null | undefined, usableTrades: readonly Trade[]): number | null {
+  const name = account ? str(account.name) : "";
+  const list = name ? usableTrades.filter((t) => accountOf(t) === name) : usableTrades;
+  const anchorDate = account ? str(account.cash_anchor_date) : "";
+  const anchorAmount = account ? num(account.cash_anchor_amount) : null;
+  if (realDay(anchorDate) && anchorAmount !== null) {
+    let sum = anchorAmount;
+    for (const t of list) if (t.date > anchorDate) sum += cashFlow(t);
+    return sum;
+  }
+  const initial = account ? num(account.initial_cash) : null;
+  if (initial !== null) {
+    let sum = initial;
+    for (const t of list) sum += cashFlow(t);
+    return sum;
+  }
+  return null;
+}
+
+/** 按账号分组(账号名用 `accountOf` 归一化,空 = 默认账户);返回顺序按账号名排好,保证同一输入同结果 */
+export function groupTradesByAccount(trades: readonly Trade[]): Map<string, Trade[]> {
+  const out = new Map<string, Trade[]>();
+  for (const t of trades) {
+    const key = accountOf(t);
+    const list = out.get(key);
+    if (list) list.push(t);
+    else out.set(key, [t]);
+  }
+  return new Map([...out.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
 
 export function tradeOf(r: LedgerRecord): Trade {
   const out: Trade = {
@@ -198,6 +272,68 @@ export function replayTrades(trades: readonly Trade[], method: CostMethod): Repl
 
 const round = (v: number) => Math.round(v * 1e4) / 1e4;
 
+export interface AccountReplayResult extends ReplayResult {
+  account: string;
+}
+
+/**
+ * 按账号分别重放,再把各账号结果合并成总账视图。
+ * 🔴 不能把所有账号的流水混在一起重放:不同账号里的同一代码各算各的成本 / 持仓,卖出 A 账号不影响 B 账号。
+ * 合并规则:持仓按代码求和 shares / cost_total / realized_pnl / dividends / fees / trade_count,unit_cost = cost_total / shares;
+ * 清仓按代码求和盈亏 / 分红 / 费用,last_date 取最晚;realized / dividends / issues 直接拼起来(各账号流水 id 不重叠)。
+ */
+export function replayAccounts(trades: readonly Trade[], method: CostMethod): { merged: ReplayResult; accounts: AccountReplayResult[] } {
+  const accounts: AccountReplayResult[] = [];
+  for (const [account, list] of groupTradesByAccount(trades)) accounts.push({ account, ...replayTrades(list, method) });
+
+  const holdingsMap = new Map<string, HoldingRow>();
+  for (const a of accounts) {
+    for (const h of a.holdings) {
+      const prev = holdingsMap.get(h.symbol);
+      if (!prev) {
+        holdingsMap.set(h.symbol, { ...h, lots: h.lots.map((l) => ({ ...l })) });
+        continue;
+      }
+      prev.shares += h.shares;
+      prev.cost_total += h.cost_total;
+      prev.realized_pnl += h.realized_pnl;
+      prev.dividends += h.dividends;
+      prev.fees += h.fees;
+      prev.trade_count += h.trade_count;
+      if (h.opened_at && (!prev.opened_at || h.opened_at < prev.opened_at)) prev.opened_at = h.opened_at;
+      if (!prev.name && h.name) prev.name = h.name;
+      prev.lots.push(...h.lots.map((l) => ({ ...l })));
+    }
+  }
+  const holdings = [...holdingsMap.values()]
+    .map((h) => ({ ...h, unit_cost: h.shares > 0 ? h.cost_total / h.shares : 0 }))
+    .sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
+
+  const closedMap = new Map<string, ClosedRow>();
+  for (const a of accounts) {
+    for (const c of a.closed) {
+      const prev = closedMap.get(c.symbol);
+      if (!prev) { closedMap.set(c.symbol, { ...c }); continue; }
+      prev.realized_pnl += c.realized_pnl;
+      prev.dividends += c.dividends;
+      prev.fees += c.fees;
+      if (c.last_date && (!prev.last_date || c.last_date > prev.last_date)) prev.last_date = c.last_date;
+      if (!prev.name && c.name) prev.name = c.name;
+    }
+  }
+  const closed = [...closedMap.values()].sort((a, b) => (a.symbol < b.symbol ? -1 : a.symbol > b.symbol ? 1 : 0));
+
+  const merged: ReplayResult = {
+    method,
+    holdings,
+    closed,
+    realized: accounts.flatMap((a) => a.realized),
+    dividends: accounts.flatMap((a) => a.dividends),
+    issues: accounts.flatMap((a) => a.issues),
+  };
+  return { merged, accounts };
+}
+
 /**
  * 现在持有哪些代码(候选池「我的持仓」、事件日历、判据回看用):流水重放后数量 > 0 的,
  * 加上还没迁移成流水的旧持有记录(迁移冲突留着没处理的那些,用户眼里仍是持有)。
@@ -207,7 +343,13 @@ export function heldFromLedger(recs: Readonly<Record<string, readonly LedgerReco
   const trades = (recs.trade ?? []).map(tradeOf);
   const bad = new Set((issues.trade ?? []).map((i) => i.id));
   const out = new Map<string, string>();
-  for (const h of replayTrades(trades.filter((t) => !bad.has(t.id)), "average").holdings) out.set(h.symbol, h.name);
+  // 按账号分别重放后取并集:A 账号卖光不影响 B 账号同一代码的持有
+  for (const a of replayAccounts(trades.filter((t) => !bad.has(t.id)), "average").accounts) {
+    for (const h of a.holdings) {
+      if (!out.has(h.symbol)) out.set(h.symbol, h.name);
+      else if (!out.get(h.symbol) && h.name) out.set(h.symbol, h.name);
+    }
+  }
   const migrated = new Set(trades.map((t) => t.migrated_from).filter(Boolean));
   for (const r of recs.position ?? []) {
     const s = str(r.symbol);

@@ -34,8 +34,10 @@ export function importableRows(valid: CsvRow[], preview: ImportPreviewRow[] | nu
   return valid.filter((_, i) => selected[i] && preview[i]?.problem === null);
 }
 
-/** 从表格导入多笔流水:本机解析 → 后端预览(不写)→ 勾选 → 一次写进去(先备份) */
-export function TradeCsvImport({ method, hide, onDone }: { method: CostMethod; hide: boolean; onDone: (data: PortfolioData, r: TradeImportDone) => void }) {
+/** 从表格导入多笔流水:本机解析 → 后端预览(不写)→ 勾选 → 一次写进去(先备份);account = 导入到的账号(不传沿用行内 / 默认) */
+export function TradeCsvImport({ method, hide, onDone, account }: { method: CostMethod; hide: boolean; onDone: (data: PortfolioData, r: TradeImportDone) => void; account?: string }) {
+  const target = account?.trim() || "";
+  const withAccount = (rec: Record<string, unknown>): Record<string, unknown> => (target ? { ...rec, account: target } : rec);
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [parsed, setParsed] = useState<CsvParse | null>(null);
@@ -56,7 +58,7 @@ export function TradeCsvImport({ method, hide, onDone }: { method: CostMethod; h
   const show = (t: string) => (hide ? maskPrivateText(t) : t);
   // 能交给后端的行(本机检查通过的);预览、勾选都和它一一对应
   const valid: CsvRow[] = parsed?.ok ? parsed.rows.filter((r) => r.record !== null) : [];
-  const records = valid.map((r) => r.record!);
+  const records = valid.map((r) => withAccount(r.record!));
 
   const reset = () => {
     ctl.current?.abort(); if (timer.current) clearTimeout(timer.current);
@@ -69,7 +71,7 @@ export function TradeCsvImport({ method, hide, onDone }: { method: CostMethod; h
     const c = new AbortController();
     ctl.current = c;
     try {
-      const r = await backend.holdingsImportPreview(recs, sel, c.signal);
+      const r = await backend.holdingsImportPreview(recs, sel, c.signal, target || undefined);
       if (c.signal.aborted) return null;
       setPreview(r.preview);
       // 没给勾选时后端按默认勾(数据对、且不和已记的重复),和 check() 设的默认勾选一致
@@ -87,7 +89,7 @@ export function TradeCsvImport({ method, hide, onDone }: { method: CostMethod; h
     const r = parseTradeCsv(text);
     setParsed(r);
     if (!r.ok) return;
-    const recs = r.rows.flatMap((x) => (x.record ? [x.record] : []));
+    const recs = r.rows.flatMap((x) => (x.record ? [withAccount(x.record)] : []));
     if (!recs.length) return;
     // 预览也走同一个请求体上限:超了先说分几份,不让请求半路被拒
     if (tooBig({ action: "import_preview", rows: recs, selected: recs.map(() => true) })) { setError(TOO_BIG); return; }
@@ -120,12 +122,12 @@ export function TradeCsvImport({ method, hide, onDone }: { method: CostMethod; h
   const skipped = preview && !rechecking ? preview.filter((x, i) => selected[i] && x.problem === null && x.skip_reason).length : 0;
 
   const importNow = async () => {
-    const rows = chosen.map((r) => r.record!);
+    const rows = chosen.map((r) => withAccount(r.record!));
     if (!rows.length) return;
     if (tooBig({ action: "import", rows, method })) { setError(TOO_BIG); return; }
     setBusy(true); setError("");
     try {
-      const r = await api.importTrades(rows, method);
+      const r = await api.importTrades(rows, method, target ? { account: target } : undefined);
       onDone(r.data, r.imported);
       setText(""); reset(); setOpen(false);
     } catch (e) {

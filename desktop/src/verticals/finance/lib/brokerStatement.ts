@@ -193,6 +193,8 @@ export interface BrokerStatementRow {
   amount: number | null;
   /** 清算金额 */
   clearing_amount: number | null;
+  /** 该行成交后的剩余资金(交割单「剩余金额」列,用于推导账号现金基准) */
+  remain_amount: number | null;
   /** 按费用公式推导的应有清算金额(仅买卖行、费用可解析时) */
   clearing_expected: number | null;
   fee: number | null;
@@ -728,6 +730,7 @@ function buildRow(cells: readonly string[], unterminated: boolean, ctx: RowBuild
   const sharesRaw = at("shares");
   const amountRaw = at("amount");
   const clearingRaw = at("clearing");
+  const remainRaw = at("remainAmount");
   const dealNo = at("dealNo");
   // 股东代码只读取后丢弃:不写入 raw、不写入指纹、不进入任何输出字段。
   void (cells[map.idx.shareholder] ?? "");
@@ -738,6 +741,7 @@ function buildRow(cells: readonly string[], unterminated: boolean, ctx: RowBuild
   const shares = sharesNum === null ? null : cleanNumber(Math.abs(sharesNum));
   const amount = parseNumber(amountRaw);
   const clearing = parseNumber(clearingRaw);
+  const remainAmount = parseNumber(remainRaw);
   const feeParse = parseFees(cells, map);
   const feeDetail = feeParse.detail;
   const fee = feeDetail ? feeSum(feeDetail) : null;
@@ -791,6 +795,7 @@ function buildRow(cells: readonly string[], unterminated: boolean, ctx: RowBuild
     shares,
     amount,
     clearing_amount: clearing,
+    remain_amount: remainAmount,
     clearing_expected: null,
     fee,
     fee_detail: feeDetail,

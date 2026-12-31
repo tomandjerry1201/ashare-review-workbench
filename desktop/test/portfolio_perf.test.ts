@@ -84,7 +84,7 @@ test("收益率卡:金额都过隐私遮挡、百分比不遮;服务端读台账
   }
   assert.ok(!/v=\{money|v=\{moneySigned/.test(src), "金额不能不经 p() 直接显示");
   assert.ok(src.includes("v={pctSigned(g.twr)}") && src.includes("v={pctSigned(g.mwrPeriod)}"), "百分比不遮");
-  assert.ok(src.includes("backend.holdingsPerf(c.signal)"), "流水由服务端读台账,不经界面转发");
+  assert.ok(src.includes("backend.holdingsPerf(c.signal, account ?? undefined)"), "流水由服务端读台账,不经界面转发;传账号只看该账号");
   assert.ok(!src.includes("runTool("), "不从界面直接把流水塞给工具(会撞请求体上限)");
   // 备注、名称改了不重算;任何一个数改了要重算
   assert.match(src, /\[t\.id, t\.symbol, t\.type, t\.date, t\.shares, t\.price, t\.fee, t\.amount, t\.ratio\]/);

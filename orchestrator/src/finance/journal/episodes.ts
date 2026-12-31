@@ -20,7 +20,7 @@
  *
  * 纯函数:不读文件、不取行情。
  */
-import { replayOrder, replayTrades, type Trade } from "../holdings.ts";
+import { accountOf, replayAccounts, replayOrder, type Trade } from "../holdings.ts";
 import { estimateFee, type FeeConfig } from "./fees.ts";
 import { daysBetween, pyRound, sum } from "./num.ts";
 
@@ -51,6 +51,8 @@ export interface EpisodeFill {
 export interface Episode {
   /** 开这一轮的那笔流水的 id */
   id: string;
+  /** 所属投资账号(空账户名归到「默认账户」);不同账号的同一代码各算一轮,不混在一起 */
+  account: string;
   symbol: string;
   name: string;
   /** 这一轮里的全部流水(含分红、送转) */
@@ -83,7 +85,7 @@ export interface Episode {
   settlement_warning: string | null;
 }
 
-export interface EpisodeIssue { id: string; symbol: string; date: string; type: string; why: string }
+export interface EpisodeIssue { id: string; symbol: string; account?: string; date: string; type: string; why: string }
 
 export interface EpisodeResult {
   episodes: Episode[];
@@ -96,7 +98,7 @@ export interface EpisodeResult {
 }
 
 interface Builder {
-  id: string; symbol: string; name: string; created_at: string;
+  id: string; account: string; symbol: string; name: string; created_at: string;
   trade_ids: string[]; fills: EpisodeFill[];
   from_opening: boolean; has_split: boolean; dividends: number;
   peak: number;
@@ -124,7 +126,7 @@ function finalize(b: Builder, pos: number, cost: number): Episode {
     : b.rShares > 0 ? b.rCost / b.rShares
       : sum(buys.map((f) => f.price * f.shares)) / buyShares;
   const ep: Episode = {
-    id: b.id, symbol: b.symbol, name: b.name, trade_ids: b.trade_ids, fills: b.fills,
+    id: b.id, account: b.account, symbol: b.symbol, name: b.name, trade_ids: b.trade_ids, fills: b.fills,
     from_opening: b.from_opening, has_split: b.has_split, dividends: pyRound(b.dividends, 2),
     created_at: b.created_at, first_buy: buys[0]!.date,
     last_sell: sells.length ? sells[sells.length - 1]!.date : null,
@@ -161,13 +163,15 @@ export function buildEpisodes(trades: readonly Trade[], cfg: FeeConfig, ledgerIs
   const valid: Trade[] = [];
   for (const t of trades) {
     const why = bad.get(t.id);
-    if (why !== undefined) { issues.push({ id: t.id, symbol: t.symbol, date: t.date, type: t.type, why: `不合台账规则:${why}` }); continue; }
+    if (why !== undefined) { issues.push({ id: t.id, symbol: t.symbol, account: accountOf(t), date: t.date, type: t.type, why: `不合台账规则:${why}` }); continue; }
     if (!isJournalSymbol(t.symbol)) { if (t.symbol) nonA.add(t.symbol); continue; }
     valid.push(t);
   }
-  // 持仓页跳过哪几笔,这里就跳过哪几笔:被跳过的流水不改任何状态,所以先剔掉再走一遍,状态序列和持仓页完全相同
-  const rep = replayTrades(valid, "average");
-  issues.push(...rep.issues);
+  // 持仓页跳过哪几笔,这里就跳过哪几笔:被跳过的流水不改任何状态,所以先剔掉再走一遍,状态序列和持仓页完全相同。
+  // 按账号分别重放:不同账号的同一代码各自算持有,卖出 A 账号不影响 B 账号。
+  const rep = replayAccounts(valid, "average").merged;
+  const accountById = new Map(valid.map((t) => [t.id, accountOf(t)]));
+  issues.push(...rep.issues.map((i) => ({ ...i, account: accountById.get(i.id) })));
   const skip = new Set(rep.issues.map((i) => i.id));
 
   const books = new Map<string, Book>();
@@ -175,8 +179,10 @@ export function buildEpisodes(trades: readonly Trade[], cfg: FeeConfig, ledgerIs
   const done: Builder[] = [];
   let orphanDividends = 0;
   for (const t of valid.filter((x) => !skip.has(x.id)).sort(replayOrder)) {
-    let bk = books.get(t.symbol);
-    if (!bk) { bk = { cur: null, last: null, pos: 0, cost: 0, fee: 0, sellable: 0, day: "" }; books.set(t.symbol, bk); }
+    const account = accountOf(t);
+    const key = `${account}\0${t.symbol}`;
+    let bk = books.get(key);
+    if (!bk) { bk = { cur: null, last: null, pos: 0, cost: 0, fee: 0, sellable: 0, day: "" }; books.set(key, bk); }
     if (t.date !== bk.day) { bk.day = t.date; bk.sellable = bk.pos; }
 
     if (t.type === "split") {
@@ -198,7 +204,7 @@ export function buildEpisodes(trades: readonly Trade[], cfg: FeeConfig, ledgerIs
     if (t.type === "opening" || t.type === "buy") {
       if (!bk.cur || bk.pos <= EPS) {
         bk.cur = {
-          id: t.id, symbol: t.symbol, name: "", created_at: t.created_at, trade_ids: [], fills: [],
+          id: t.id, account, symbol: t.symbol, name: "", created_at: t.created_at, trade_ids: [], fills: [],
           from_opening: t.type === "opening", has_split: false, dividends: 0,
           peak: 0, gross: 0, rCost: 0, rShares: 0, rFee: 0, byDate: new Map(), unverified: false,
         };

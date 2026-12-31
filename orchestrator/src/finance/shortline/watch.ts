@@ -164,7 +164,7 @@ const failed = (env: unknown) => !env || typeof env !== "object" || (env as { st
 
 /**
  * 持仓的股数和总成本(流水按移动加权平均回放 + 还没迁成流水的旧持有记录;多个账户同一只合在一起),
- * 只用来算浮动盈亏的百分比 —— 股数和成本本身不进页面。口径与「自选与持仓」页一致。
+ * 只用来算浮动盈亏的百分比 —— 股数和成本本身不进页面。口径与「交易日志 → 持仓」页一致。
  */
 export function holdingCosts(records: Readonly<Record<string, readonly LedgerRecord[]>>, issues: Parameters<typeof heldFromLedger>[1] = {}): Map<string, { shares: number; cost_total: number }> {
   const out = new Map<string, { shares: number; cost_total: number }>();
@@ -204,7 +204,7 @@ async function loadLists(ctx: ServiceContext, cal: CalendarFacts | null, fetch: 
     const snap = ledgerSnapshot(ctx);
     ({ holdings, watch, costs } = myStocks(snap.records, snap.issues));
   } catch {
-    notes.push("持仓和自选没读出来(台账有问题,去「我的股票」看看)");
+    notes.push("持仓和自选没读出来(台账有问题,去「交易日志 → 持仓」看看)");
   }
   const quoteDay = cal?.last_trading_day ?? null;
   const grab = async (label: string, req: Parameters<Fetch>[1]) => {

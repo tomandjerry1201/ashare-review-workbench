@@ -186,7 +186,7 @@ export function LiveView({ v, threshold, scope, ladderTier, onThreshold, onScope
           <StockTable label="持仓" rows={v.holdings} cols={[NAME, PRICE, PCT, PNL]} empty="还没有 A 股持仓(B 股、港美股不在这里盯)。" />
         </Section>
         <Section icon={Wallet} title="自选">
-          <StockTable label="自选" rows={v.watchlist} cols={[NAME, PRICE, PCT, AMOUNT]} empty="自选里还没有 A 股。在「自选与持仓」页加。" />
+          <StockTable label="自选" rows={v.watchlist} cols={[NAME, PRICE, PCT, AMOUNT]} empty="自选里还没有 A 股。在「交易日志 → 自选」页加。" />
         </Section>
       </div>
 

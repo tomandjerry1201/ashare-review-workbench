@@ -9,7 +9,10 @@ import "../src/finance/register_tasks.ts";
 import { FINANCE_LEDGER_KINDS } from "../src/finance/ledger_kinds.ts";
 import {
   deriveFloatMv,
+  inferStFromText,
+  isStRow,
   normalizeSealTime,
+  parseIncludeSt,
   sortStockReviewRows,
   stockReview,
   type StockReviewRow,
@@ -108,6 +111,27 @@ function fixtureStatements(): string[] {
   stmts.push(
     daily({ code: "000001", date: "2023-12-29", name: "平安银行", pct: 6.0, close: 9.5 }),
   );
+  // 2024-01-02:ST 过滤专用夹具(默认剔除;include_st=1 才展示/统计)
+  stmts.push(
+    daily({ code: "600090", date: "2024-01-02", name: "ST日线", pct: 10.0, close: 11, is_st: 1 }),
+    daily({ code: "600091", date: "2024-01-02", name: "正常涨停", pct: 10.0, close: 11 }),
+    daily({ code: "600094", date: "2024-01-02", name: "ST异动", pct: 6.5, close: 10.65, is_st: 1 }),
+    daily({ code: "600095", date: "2024-01-02", name: "正常异动", pct: 6.2, close: 10.62 }),
+    daily({ code: "600096", date: "2024-01-02", name: "正常下跌", pct: -6.5, close: 9.35 }),
+    daily({ code: "600098", date: "2024-01-02", name: "ST炸板日线", pct: 7.0, close: 10.7, is_st: 1 }),
+  );
+  stmts.push(`INSERT INTO zt_pool VALUES
+    ('20240102','600090','ST日线','1',11,10000,'09:30:00','09:30:00',0,'ST板块反弹',1,'1天1板','换手板',100,10,0.5,100,'ST日线原因','x',11,10.0,'ok'),
+    ('20240102','600091','正常涨停','1',11,10000,'09:31:00','09:31:00',0,'芯片',1,'1天1板','换手板',100,10,0.5,100,'正常原因','x',11,10.0,'ok'),
+    ('20240102','600092','*ST名称股','1',5,5000,'09:32:00','09:32:00',0,'军工',1,'1天1板','换手板',50,5,0.5,50,'名称兜底','x',5,10.0,'ok'),
+    ('20240102','600093','正常无日线','1',8,8000,'09:33:00','09:33:00',0,'化工',1,'1天1板','换手板',80,8,0.5,80,'无日线正常','x',8,10.0,'ok'),
+    ('20240102','600097','原因含ST板块','1',6,6000,'09:34:00','09:34:00',0,'ST板块反弹',1,'1天1板','换手板',60,6,0.5,60,'原因兜底','x',6,10.0,'ok')`);
+  stmts.push(`INSERT INTO zb_pool VALUES
+    ('20240102','600098','ST炸板日线','1',10.7,'09:40:00','10:00:00',1,100,50,'炸板原因','x','src','x',10.7,7.0,NULL),
+    ('20240102','600099','正常炸板','0',9.8,'09:50:00','11:00:00',2,80,30,'正常炸板原因','x','src','x',9.8,5.5,NULL)`);
+  stmts.push(`INSERT INTO dt_pool VALUES
+    ('20240102','600100','跌停无日线ST','1','银行',1000,'09:30:00','09:30:00',0,'题材',1,'一字板',100,0.5,'跌停原因',1,5,-10,100000,1.0,NULL,'src','x'),
+    ('20240102','600101','普通跌停','1','银行',2000,'09:31:00','09:31:00',0,'题材',1,'换手板',200,0.5,'跌停原因',0,5,-10,200000,2.0,NULL,'src','x')`);
 
   stmts.push(`INSERT INTO zt_pool VALUES
     ('20260807','600004','丁涨停','1',40,50000,'09:35:00','09:35:00',0,'算力',3,'3天3板','换手板',300,50,0.5,1000,'丁原因','x',40,10.02,'ok'),
@@ -459,6 +483,70 @@ test("竞价覆盖:covered 按最后一个有 open_auction_amount 的交易日;�
   assert.equal(notCovered.auction.last_date, "2026-08-06");
   assert.ok(notCovered.rows.every((r) => r.open_auction_amount === null));
   assert.ok(notCovered.gaps.some((g) => /竞价金额/.test(g)));
+});
+
+test("ST 判定与 include_st 参数:默认剔除,include_st=1 才显示;名称 / 原因 / 是否ST 兜底", () => {
+  assert.equal(parseIncludeSt(undefined), false);
+  assert.equal(parseIncludeSt("0"), false);
+  assert.equal(parseIncludeSt("1"), true);
+  assert.equal(parseIncludeSt("true"), true);
+  assert.equal(inferStFromText("ST中安", null, null), true);
+  assert.equal(inferStFromText("*ST海投", null, null), true);
+  assert.equal(inferStFromText("普通股", "ST板块反弹", null), true);
+  assert.equal(inferStFromText("普通股", "芯片", null), false);
+  const base: StockReviewRow = {
+    code: "600000", name: "普通股", market: "SH", industry: null, pct_chg: null, close: null, open: null,
+    high: null, low: null, pre_close: null, avg_price: null, amplitude: null, turnover_rate: null, volume: null,
+    amount: null, volume_ratio: null, open_auction_amount: null, close_auction_amount: null, auction_amount_ratio: null,
+    float_mv: null, total_mv: null, float_mv_source: null, is_st: null, limit_rule: null, boards: null,
+    board_label: null, zt_stat: null, plate_type: null, first_seal: null, last_seal: null, open_times: null,
+    seal_fund: null, max_seal_fund: null, seal_ratio: null, seal_volume: null, limit_up_amount: null, reason: null,
+    reason_detail: null, theme: null, close_check: null, prev_boards: null, consecutive_down: null,
+  };
+  assert.equal(isStRow(base), false, "无依据不臆断 ST");
+  assert.equal(isStRow({ ...base, is_st: true, name: "普通股" }), true, "daily.is_st 优先");
+  assert.equal(isStRow({ ...base, is_st: false, name: "ST名称股" }), false, "daily 有权威值时不被名称覆盖");
+  assert.equal(isStRow({ ...base, name: "ST名称股" }), true, "无 daily 时名称兜底");
+  assert.equal(isStRow({ ...base, reason: "ST板块反弹" }), true, "无 daily 时原因兜底");
+});
+
+test("ST 过滤:默认剔除 ST 的行与计数;include_st=1 包含 ST;三池与全市场/筛选同口径", async () => {
+  const now = new Date("2026-08-07T08:00:00Z");
+  const zt = await stockReview(fake.ctx, { date: "2024-01-02", pool: "zt", page_size: "200" }, sig(), now);
+  assert.equal(zt.include_st, false);
+  assert.deepEqual(zt.rows.map((r) => r.code).sort(), ["600091", "600093"]);
+  assert.deepEqual(zt.counts, { zt: 2, zb: 1, dt: 1, all: 3, up: 2, down: 1 });
+  assert.equal(zt.total, 2);
+
+  const ztSt = await stockReview(fake.ctx, { date: "2024-01-02", pool: "zt", include_st: "1", page_size: "200" }, sig(), now);
+  assert.equal(ztSt.include_st, true);
+  assert.deepEqual(ztSt.rows.map((r) => r.code).sort(), ["600090", "600091", "600092", "600093", "600097"]);
+  assert.deepEqual(ztSt.counts, { zt: 5, zb: 2, dt: 2, all: 6, up: 5, down: 1 });
+  assert.equal(ztSt.rows.find((r) => r.code === "600092")!.is_st, true, "名称兜底把 is_st 标成 true");
+  assert.equal(ztSt.rows.find((r) => r.code === "600097")!.is_st, true, "原因兜底把 is_st 标成 true");
+
+  const zb = await stockReview(fake.ctx, { date: "2024-01-02", pool: "zb", page_size: "200" }, sig(), now);
+  assert.deepEqual(zb.rows.map((r) => r.code), ["600099"]);
+  const zbSt = await stockReview(fake.ctx, { date: "2024-01-02", pool: "zb", include_st: "true", page_size: "200" }, sig(), now);
+  assert.deepEqual(zbSt.rows.map((r) => r.code).sort(), ["600098", "600099"]);
+
+  const dt = await stockReview(fake.ctx, { date: "2024-01-02", pool: "dt", page_size: "200" }, sig(), now);
+  assert.deepEqual(dt.rows.map((r) => r.code), ["600101"], "dt_pool.是否ST 兜底剔除");
+  const dtSt = await stockReview(fake.ctx, { date: "2024-01-02", pool: "dt", include_st: "1", page_size: "200" }, sig(), now);
+  assert.deepEqual(dtSt.rows.map((r) => r.code).sort(), ["600100", "600101"]);
+
+  const all = await stockReview(fake.ctx, { date: "2024-01-02", pool: "all", page_size: "200" }, sig(), now);
+  assert.deepEqual(all.rows.map((r) => r.code).sort(), ["600091", "600095", "600096"]);
+  assert.deepEqual(all.counts, { zt: 2, zb: 1, dt: 1, all: 3, up: 2, down: 1 });
+  const up = await stockReview(fake.ctx, { date: "2024-01-02", pool: "all", filter: "up", page_size: "200" }, sig(), now);
+  assert.deepEqual(up.rows.map((r) => r.code).sort(), ["600091", "600095"]);
+  const down = await stockReview(fake.ctx, { date: "2024-01-02", pool: "all", filter: "down", page_size: "200" }, sig(), now);
+  assert.deepEqual(down.rows.map((r) => r.code), ["600096"]);
+  const allSt = await stockReview(fake.ctx, { date: "2024-01-02", pool: "all", include_st: "1", page_size: "200" }, sig(), now);
+  assert.deepEqual(allSt.rows.map((r) => r.code).sort(), ["600090", "600091", "600094", "600095", "600096", "600098"]);
+  assert.deepEqual(allSt.counts, { zt: 5, zb: 2, dt: 2, all: 6, up: 5, down: 1 });
+  const upSt = await stockReview(fake.ctx, { date: "2024-01-02", pool: "all", filter: "up", include_st: "1", page_size: "200" }, sig(), now);
+  assert.deepEqual(upSt.rows.map((r) => r.code).sort(), ["600090", "600091", "600094", "600095", "600098"]);
 });
 
 test("历史日期 2023-12-29:三池空集合法,不报错;gaps 说明三池历史从 2024-01-02 开始", async () => {

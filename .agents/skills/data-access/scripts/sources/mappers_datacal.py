@@ -55,3 +55,48 @@ def us_anchor_earnings_map(result: dict, ctx: dict) -> dict:
     status = "ok" if evs and not errors else "partial" if evs else "failed"
     return out(evs, extra={"source": "nasdaq", "errors": errors, "guard": CAL_GUARD},
                status=status, degraded=";".join(deg) if deg else None)
+
+
+FOMC_GUARD = "读法:美联储官方议息会议安排;决议日与时刻已折算为北京时间,不构成方向判断;具体以美联储公告为准"
+
+
+def _fomc_note_val(v: object) -> str:
+    return str(v or "").strip().replace(";", ",").replace("；", ",").replace("\n", " ")
+
+
+def fed_fomc_calendar_map(result: dict, ctx: dict) -> dict:
+    """FOMC 日历:每次会议一条 fomc_meeting 证据,period=北京时间决议日,note 带 time / title / source_time / note。"""
+    result = result or {}
+    meetings = result.get("meetings") or []
+    if not meetings:
+        return out([], status="failed", reason="没有解析到 FOMC 会议日期")
+    today = str(result.get("today") or "")
+    evs = []
+    for m in meetings:
+        date = str(m.get("date") or "").strip()
+        if not date:
+            continue
+        time_s = str(m.get("time") or "").strip()
+        note = ";".join([
+            f"time={time_s}",
+            f"title={_fomc_note_val(m.get('title') or 'FOMC Meeting')}",
+            f"source_time={_fomc_note_val(m.get('source_time'))}",
+            f"note={_fomc_note_val(m.get('note') or '决议时刻按美东 14:00 惯例折算北京时间，具体以美联储为准')}",
+        ])
+        evs.append(ev(ctx, "fomc_meeting", "美联储 FOMC 议息会议（决议日）", "text", date, currency="n/a",
+                      as_of=today or date, record_key=f"fomc:{date}:{time_s}", note=note, raw_ref=m.get("raw_ref")))
+    if not evs:
+        return out([], status="failed", reason="FOMC 会议日期解析结果为空")
+    errors = result.get("errors") or []
+    extra = {
+        "source": "federalreserve",
+        "sources": result.get("sources"),
+        "coverage": result.get("coverage"),
+        "json_meetings": result.get("json_meetings"),
+        "html_meetings": result.get("html_meetings"),
+        "guard": FOMC_GUARD,
+    }
+    if errors:
+        extra["errors"] = errors
+    degraded = ("部分来源失败:" + "; ".join(errors)[:200]) if errors else None
+    return out(evs, extra=extra, status="partial" if errors else "ok", degraded=degraded)
