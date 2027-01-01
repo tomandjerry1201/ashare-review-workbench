@@ -494,6 +494,21 @@ export const FINANCE_LEDGER_KINDS: Record<string, LedgerKindDef> = {
     required: ["name", "playbook", "versions"],
   },
 
+  /**
+   * 龙虎榜关注席位:用户自己盯的营业部/汇总通道(不是个人交易隐私,照常可给助手读)。
+   * `seat_id` 由后端按席位全名 sha1 推导,`seat_name` 保留完整席位名。
+   */
+  lhb_seat_watch: {
+    label: "龙虎榜关注席位",
+    properties: {
+      seat_id: NONEMPTY(40),
+      seat_name: NONEMPTY(240),
+      short_name: TEXT(80),
+      note: TEXT(200),
+    },
+    required: ["seat_id", "seat_name"],
+  },
+
   /** 行动:待办。可由判据到期生成,也可以自己写 */
   action: {
     label: "行动",
