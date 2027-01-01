@@ -786,12 +786,203 @@ def task_ref(task: dict) -> dict:
     }
 
 
+# ------------------------------------------------------------------ minute
+def task_minute(task: dict) -> dict:
+    """全市场 1 分钟线（同花顺 ths_kline m1，ST 回退腾讯 tx_kline m1）：并发取数，流式写 gzip JSONL。
+
+    - 全局限速（默认 0.12s/请求，ASTOCK_MINUTE_MIN_INTERVAL_SEC）避免 10jqka quota 端点 429；
+      429/5xx 时全局冷却 + 指数退避重试（最多 4 次），不因单只失败中止整批。
+    - 同花顺 fuyao 端点不返回 ST/风险警示股：回退腾讯 m1（近 ~320 根、当日完整；量按手×100 近似，
+      amount 按 close×volume 估算，source_id='tx_kline_approx'）；目标日不足 200 根视为缺失不写半日。
+    - 不落原始 HTTP 响应（5200+ 只/日会膨胀到 GB 级）；缺失代码写 missing 样本，由阶段层记 gap。
+    """
+    import gzip
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from sources.astock_defaults import ths_kline
+    from sources.astock_ported import tencent_kline
+
+    args = task.get("args") or {}
+    day = iso(task.get("date") or args.get("date"))
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise ValueError("minute 任务需要 YYYY-MM-DD 日期")
+    specs = args.get("codes") or []
+    try:
+        workers = int(args.get("workers") or 4)
+    except (TypeError, ValueError):
+        workers = 4
+    workers = max(1, min(8, workers))
+    raw_interval = args.get("min_interval_sec")
+    if raw_interval is None:
+        raw_interval = os.environ.get("ASTOCK_MINUTE_MIN_INTERVAL_SEC", "0.12")
+    try:
+        min_interval = float(raw_interval)
+    except (TypeError, ValueError):
+        min_interval = 0.12
+    min_interval = max(0.0, min(2.0, min_interval))
+    work_dir = Path(str(task.get("work_dir") or "."))
+    out_dir = work_dir / "minute"
+    out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    out_file = out_dir / f"minute-m1-{day}.jsonl.gz"
+    tmp_file = out_dir / f".minute-m1-{day}.{os.getpid()}.tmp"
+    fetched_at = now_cst()
+
+    rate_lock = threading.Lock()
+    rate_state = {"next": 0.0, "cooldown": 0.0}
+
+    def wait_slot() -> None:
+        while True:
+            with rate_lock:
+                now = time.monotonic()
+                target = max(rate_state["next"], rate_state["cooldown"])
+                if now >= target:
+                    rate_state["next"] = now + min_interval
+                    return
+                wait = target - now
+            time.sleep(min(0.5, max(0.01, wait)))
+
+    def cool_down(sec: float) -> None:
+        with rate_lock:
+            rate_state["cooldown"] = max(rate_state["cooldown"], time.monotonic() + sec)
+
+    def fetch_one(spec: Any) -> tuple[str, str, list[dict], str | None]:
+        if isinstance(spec, dict):
+            code = str(spec.get("code") or "").strip()
+            market = str(spec.get("market") or "").strip().upper()
+        else:
+            code = str(spec).strip()
+            market = ""
+        digits = re.sub(r"\D", "", code)[-6:]
+        if len(digits) != 6:
+            return digits, market, [], "非法代码"
+        if market not in ("SH", "SZ"):
+            market = "SH" if digits.startswith(("6", "9")) else "SZ"
+        last_err: str | None = None
+        for attempt in range(1, 5):
+            wait_slot()
+            try:
+                df = ths_kline(digits, period="m1", start=day, end=day)
+                recs = df.to_dict("records") if hasattr(df, "to_dict") else list(df)
+                bars = normalize_for(digits, recs, market, "ths_kline")
+                if not bars:
+                    raise ValueError(f"同花顺没有 {digits} 在 {day} 的 m1 目标日分钟线")
+                return digits, market, bars, None
+            except ValueError as e:
+                msg = str(e)
+                if "同花顺没有" in msg or "m1 目标日分钟线" in msg:
+                    # 同花顺对 ST/风险警示股无数据：回退腾讯 m1（只覆盖近 ~1 个交易日完整日）
+                    try:
+                        wait_slot()
+                        symbol = f"{market.lower()}{digits}"
+                        tdf = tencent_kline(symbol, period="m1", count=320)
+                        trecs = tdf.to_dict("records") if hasattr(tdf, "to_dict") else list(tdf)
+                        got_codes = {str(r.get("code") or "").lower() for r in trecs if r.get("code")}
+                        if got_codes and symbol not in got_codes:
+                            raise ValueError(f"腾讯返回代码 {sorted(got_codes)} 与请求 {symbol} 不一致")
+                        tb = normalize_for(digits, trecs, market, "tx_kline_approx")
+                        if len(tb) >= 200:
+                            return digits, market, tb, None
+                        last_err = f"同花顺无数据; 腾讯 m1 {day} 仅 {len(tb)} 根(<200)"
+                    except Exception as te2:  # noqa: BLE001
+                        last_err = f"同花顺无数据; 腾讯 m1 失败: {type(te2).__name__}: {te2}"
+                    break
+                last_err = f"{type(e).__name__}: {e}"
+                break
+            except Exception as e:  # noqa: BLE001
+                last_err = f"{type(e).__name__}: {e}"
+                emsg = str(e)
+                if any(x in emsg for x in ("429", "Too Many Requests", "限流")):
+                    cool_down(min(60.0, 8.0 * attempt))
+                    time.sleep(min(8.0, 2.0 * attempt))
+                    continue
+                if any(x in emsg for x in ("403", "503", "Forbidden", "封禁")):
+                    cool_down(min(30.0, 4.0 * attempt))
+                    time.sleep(min(8.0, 2.0 * attempt))
+                    continue
+                time.sleep(min(4.0, 0.8 * attempt))
+        return digits, market, [], redact(str(last_err or "unknown"))[:200]
+
+    def normalize_for(digits: str, recs: list[dict], market: str, source_id: str) -> list[dict]:
+        bars: list[dict] = []
+        for r in recs:
+            raw_ts = str(r.get("datetime") or "").strip()
+            if len(raw_ts) < 16 or raw_ts[:10] != day:
+                continue
+            ts = raw_ts[:16] + ":00" if len(raw_ts) == 16 else raw_ts[:19]
+            o, hi, lo, c = (num(r.get(k)) for k in ("open", "high", "low", "close"))
+            if o is None or hi is None or lo is None or c is None:
+                continue
+            if source_id == "tx_kline_approx":
+                v = num(r.get("volume"))
+                if v is None:
+                    continue
+                vol = int(round(v * 100))
+                amt = round(c * vol, 2)
+            else:
+                v, a = num(r.get("volume")), num(r.get("amount"))
+                if v is None or a is None:
+                    continue
+                vol = int(round(v))
+                amt = a
+            bars.append({
+                "code": digits, "market": market, "trade_date": day, "timestamp": ts,
+                "open": o, "high": hi, "low": lo, "close": c,
+                "volume": vol, "amount": amt, "source_id": source_id,
+            })
+        return bars
+
+    codes_requested = len(specs)
+    fetched = 0
+    rows_total = 0
+    missing: list[dict] = []
+    try:
+        with gzip.open(tmp_file, "wt", encoding="utf-8", compresslevel=3) as gz:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(fetch_one, s) for s in specs]
+                for fut in as_completed(futs):
+                    digits, market, bars, err = fut.result()
+                    if err is not None:
+                        missing.append({"code": digits, "error": err})
+                        continue
+                    fetched += 1
+                    for b in bars:
+                        gz.write(json.dumps(b, ensure_ascii=False, separators=(",", ":")) + "\n")
+                    rows_total += len(bars)
+        if rows_total <= 0:
+            raise RuntimeError("所有代码均未取到分钟线")
+        os.replace(tmp_file, out_file)
+    finally:
+        try:
+            if tmp_file.exists():
+                tmp_file.unlink()
+        except OSError:
+            pass
+    status = "ok" if not missing else ("partial" if fetched else "failed")
+    return {
+        "ok": fetched > 0,
+        "status": status,
+        "source": "ths_kline+tx_kline_approx",
+        "endpoint": "ths_kline",
+        "fetched_at": fetched_at,
+        "date": day,
+        "m1_file": str(out_file),
+        "codes_requested": codes_requested,
+        "codes_fetched": fetched,
+        "codes_missing": len(missing),
+        "rows": rows_total,
+        "workers": workers,
+        "min_interval_sec": min_interval,
+        "missing": missing[:100],
+    }
+
+
 TASKS = {
     "calendar": task_calendar,
     "daily": task_daily,
     "pools": task_pools,
     "index": task_index,
     "fund": task_fund,
+    "minute": task_minute,
     "lhb": task_lhb,
     "ref": task_ref,
 }

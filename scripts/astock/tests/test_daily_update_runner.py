@@ -653,7 +653,7 @@ def test_core_success_swaps_backup_retention_and_permissions(tmp_path: Path) -> 
     assert plan_call["lock_env"] is None
     assert update_call["dry_run"] is False
     assert update_call["db"] != str(h.db) and ".staging-" in update_call["db"]
-    assert update_call["stages"] == "calendar,daily,auction,pools,index,fund,derived,ref"
+    assert update_call["stages"] == "calendar,daily,auction,pools,index,fund,derived,minute,ref"
     assert update_call["no_backup"] is True
     assert update_call["max_window_days"] == "3"
     assert update_call["python"] == sys.executable

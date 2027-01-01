@@ -34,6 +34,7 @@ import {
   stageFund,
   stageIndex,
   stageLhb,
+  stageMinute,
   stagePools,
   stageRef,
   type StageCtx,
@@ -601,6 +602,7 @@ export async function runPipeline(
       index: stageIndex,
       fund: stageFund,
       derived: stageDerived,
+      minute: stageMinute,
       lhb: stageLhb,
       ref: stageRef,
     };

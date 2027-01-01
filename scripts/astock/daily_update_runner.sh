@@ -35,7 +35,7 @@ usage() {
 用法: scripts/astock/daily_update_runner.sh --mode core|lhb|all|dry-run|check [选项]
 
 模式:
-  core      核心阶段 daily_update（calendar,daily,auction,pools,index,fund,derived,ref）
+  core      核心阶段 daily_update（calendar,daily,auction,pools,index,fund,derived,minute,ref）
   lhb       龙虎榜阶段（先 calendar 判定交易日，再 --stages lhb；日历缺失时 staging 自行补取；17:05 前 not_ready 按约定退出 0）
   all       全部阶段（--stages all；含 lhb，建议 17:05 后手动执行）
   dry-run   只读演练：preflight + CLI --dry-run 计划，不写库、不复制、不停服务、不发请求
@@ -90,7 +90,7 @@ while [ $# -gt 0 ]; do
 done
 
 case "$MODE" in
-  core|dry-run|check) STAGES="calendar,daily,auction,pools,index,fund,derived,ref" ;;
+  core|dry-run|check) STAGES="calendar,daily,auction,pools,index,fund,derived,minute,ref" ;;
   lhb) STAGES="calendar,lhb" ;;
   all) STAGES="all" ;;
   *) printf '[daily_update_runner] 未知模式: %s\n' "$MODE" >&2; exit 2 ;;

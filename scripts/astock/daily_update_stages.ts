@@ -3,6 +3,8 @@
  * 所有写库都在事务内替换目标日；失败回滚保留旧数据，成功后再写表级完成水位(markTableComplete)。
  */
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 
 import { markTableComplete, normalizeIsoDate, type SchemaConn } from "./astock_schema.ts";
 import type { Fetcher, FetchEnvelope } from "./daily_update_fetch.ts";
@@ -2100,5 +2102,346 @@ export async function stageRef(ctx: StageCtx): Promise<StageResult> {
     daily_ref: "unavailable(endpoint_not_registered)",
   };
   r.notes = ["参考层不参与默认展示/主表完成；daily 参考端点未登记作为已知 gap 上报，不影响本阶段状态"];
+  return r;
+}
+
+// ================================================================ minute
+/**
+ * 全市场分钟线（同花顺 m1）+ 竞价回填：
+ * - 调用 helper minute 任务并发抓取当日全部非停牌沪深 A 股 m1，写
+ *   `<minuteDir>/min1/year=YYYY/part-ths-YYYYMMDD.parquet` 与按本地口径聚合的 min5；
+ * - 用 09:30 / 15:00 柱回填当日 auction 与 daily 的竞价字段（仅填空，不覆盖已有有效竞价）；
+ * - minute 不属于主表完成水位/校验必需表，抓取失败或部分缺口只记 gaps，不阻塞核心日更切换。
+ */
+export async function stageMinute(ctx: StageCtx): Promise<StageResult> {
+  const { conn, date } = ctx;
+  const compact = compactDate(date);
+  const year = date.slice(0, 4);
+  const minuteDir = path.resolve(
+    process.env.ASTOCK_MINUTE_DIR?.trim() || path.join(path.dirname(ctx.opts.dbPath), "minute"),
+  );
+  const min1Dir = path.join(minuteDir, "min1", `year=${year}`);
+  const min5Dir = path.join(minuteDir, "min5", `year=${year}`);
+  const min1File = path.join(min1Dir, `part-ths-${compact}.parquet`);
+  const min5File = path.join(min5Dir, `part-ths-${compact}.parquet`);
+
+  const dailyRows = await conn.query(
+    "SELECT code, market, is_suspended FROM daily WHERE trade_date = CAST(? AS DATE)",
+    [date],
+  );
+  if (!dailyRows.length) {
+    return skippedResult(date, "minute", "daily_missing", [
+      { code: "daily_missing", message: "daily 无目标日网格，minute 阶段跳过" },
+    ]);
+  }
+  const active = dailyRows
+    .filter((r) => Number(r.is_suspended ?? 0) !== 1)
+    .map((r) => ({ code: String(r.code), market: String(r.market) }));
+  if (!active.length) {
+    return skippedResult(date, "minute", "no_active_symbols", [], { daily_rows: dailyRows.length });
+  }
+  const filesReady = fs.existsSync(min1File) && fs.existsSync(min5File);
+  if (ctx.dryRun) {
+    if (!ctx.force && filesReady) {
+      return skippedResult(date, "minute", "already_present", [], { min1_file: min1File, min5_file: min5File });
+    }
+    return {
+      ...emptyResult(date, "minute", "planned"),
+      details: {
+        action: "fetch_ths_m1_write_parquet_and_fill_auction",
+        codes: active.length,
+        min1_file: min1File,
+        min5_file: min5File,
+      },
+    };
+  }
+
+  let fetchedNow = false;
+  let fetchInfo: Record<string, unknown> = {};
+  const gaps: StageGap[] = [];
+  if (!filesReady || ctx.force) {
+    if (!ctx.fetcher) {
+      return skippedResult(date, "minute", "fetcher_unavailable", [
+        { code: "minute_source_unavailable", message: "fetcher 不可用，跳过分钟线抓取" },
+      ]);
+    }
+    const workers = Math.max(1, Math.min(8, Number(process.env.ASTOCK_MINUTE_WORKERS ?? 4) || 4));
+    const env = await ctx.fetcher.run({ task: "minute", date, args: { codes: active, workers } });
+    if (env.ok === false || env.status === "failed" || !env.m1_file) {
+      const msg = String(env.error ?? "同花顺 m1 取数失败或无结果");
+      return skippedResult(
+        date,
+        "minute",
+        "source_unavailable",
+        [{ code: "minute_source_unavailable", message: msg.slice(0, 300) }],
+        { codes: active.length },
+      );
+    }
+    const srcFile = String(env.m1_file);
+    if (!fs.existsSync(srcFile)) {
+      return skippedResult(date, "minute", "source_unavailable", [
+        { code: "minute_source_unavailable", message: "取数 helper 返回的分钟文件中不存在" },
+      ]);
+    }
+    fetchedNow = true;
+    const fetchedAt = String(env.fetched_at ?? ctx.nowIso);
+    fetchInfo = {
+      codes_requested: Number(env.codes_requested ?? active.length),
+      codes_fetched: Number(env.codes_fetched ?? 0),
+      codes_missing: Number(env.codes_missing ?? 0),
+      fetch_rows: Number(env.rows ?? 0),
+    };
+    const writeTmp = async (): Promise<void> => {
+      fs.mkdirSync(min1Dir, { recursive: true, mode: 0o750 });
+      fs.mkdirSync(min5Dir, { recursive: true, mode: 0o750 });
+      const tmp1 = path.join(min1Dir, `.part-ths-${compact}.${process.pid}.tmp`);
+      const tmp5 = path.join(min5Dir, `.part-ths-${compact}.${process.pid}.tmp`);
+      try {
+        await conn.run(
+          `COPY (
+             SELECT code, market, CAST(trade_date AS DATE) AS trade_date, CAST(timestamp AS TIMESTAMP) AS timestamp,
+               CAST(open AS DOUBLE) AS open, CAST(high AS DOUBLE) AS high, CAST(low AS DOUBLE) AS low,
+               CAST(close AS DOUBLE) AS close, CAST(volume AS BIGINT) AS volume, CAST(amount AS DOUBLE) AS amount,
+               COALESCE(j.source_id, 'ths_kline') AS source_id, ${sqlLit(`ths_kline-${compact}`)} AS snapshot_id,
+               ${sqlLit(ctx.batchId)} AS batch_id, ${sqlLit(fetchedAt)} AS fetched_at,
+               '' AS missing_reason, CAST(${year} AS BIGINT) AS year
+             FROM read_json(${sqlLit(srcFile)}, format = 'newline_delimited', columns = {
+               'code': 'VARCHAR', 'market': 'VARCHAR', 'trade_date': 'VARCHAR', 'timestamp': 'VARCHAR',
+               'open': 'DOUBLE', 'high': 'DOUBLE', 'low': 'DOUBLE', 'close': 'DOUBLE',
+               'volume': 'BIGINT', 'amount': 'DOUBLE', 'source_id': 'VARCHAR'
+             }) AS j
+             WHERE j.trade_date = ${sqlLit(date)}
+           ) TO ${sqlLit(tmp1)} (FORMAT PARQUET, COMPRESSION ZSTD)`,
+        );
+        const check = await conn.query(
+          `SELECT COUNT(*) AS n, COUNT(DISTINCT code) AS codes FROM read_parquet(${sqlLit(tmp1)})`,
+        );
+        const n = Number(check[0]?.n ?? 0);
+        if (n <= 0) throw new Error("生成的 min1 Parquet 为空");
+        await conn.run(
+          `COPY (
+             WITH x AS (
+               SELECT *, CASE WHEN CAST(strftime(timestamp, '%H') AS INTEGER) < 12 THEN 1 ELSE 0 END AS am,
+                 CASE WHEN CAST(strftime(timestamp, '%H') AS INTEGER) < 12
+                   THEN CAST(floor((epoch(timestamp) - epoch(CAST(trade_date AS TIMESTAMP) + INTERVAL 9 HOUR + INTERVAL 30 MINUTE)) / 60) AS BIGINT)
+                   ELSE CAST(floor((epoch(timestamp) - epoch(CAST(trade_date AS TIMESTAMP) + INTERVAL 13 HOUR)) / 60) AS BIGINT)
+                 END AS off
+               FROM read_parquet(${sqlLit(tmp1)})
+             ), y AS (
+               SELECT *, CAST(CASE WHEN off <= 5 THEN 5 ELSE ceil(off / 5.0) * 5 END AS BIGINT) AS boff FROM x
+             ), z AS (
+               SELECT code, market, trade_date,
+                 CASE WHEN am = 1 THEN CAST(trade_date AS TIMESTAMP) + INTERVAL 9 HOUR + INTERVAL 30 MINUTE + CAST(boff AS INTEGER) * INTERVAL 1 MINUTE
+                      ELSE CAST(trade_date AS TIMESTAMP) + INTERVAL 13 HOUR + CAST(boff AS INTEGER) * INTERVAL 1 MINUTE END AS bucket_ts,
+                 timestamp, open, high, low, close, volume, amount
+               FROM y
+             )
+             SELECT code, market, trade_date, bucket_ts AS timestamp,
+               arg_min(open, timestamp) AS open, max(high) AS high, min(low) AS low,
+               arg_max(close, timestamp) AS close, CAST(sum(volume) AS BIGINT) AS volume,
+               CAST(sum(amount) AS DOUBLE) AS amount,
+               CASE WHEN COUNT(DISTINCT source_id) = 1 THEN ANY_VALUE(source_id) ELSE 'ths_kline+tx_kline_approx' END AS source_id,
+               'minute_1m_5m_aggregate' AS derived_from,
+               ${sqlLit(`ths_kline-${compact}`)} AS snapshot_id, ${sqlLit(ctx.batchId)} AS batch_id,
+               ${sqlLit(fetchedAt)} AS fetched_at, '' AS missing_reason, CAST(${year} AS BIGINT) AS year
+             FROM z
+             GROUP BY code, market, trade_date, bucket_ts
+           ) TO ${sqlLit(tmp5)} (FORMAT PARQUET, COMPRESSION ZSTD)`,
+        );
+        fs.renameSync(tmp1, min1File);
+        fs.renameSync(tmp5, min5File);
+      } catch (e) {
+        for (const f of [tmp1, tmp5]) {
+          try {
+            fs.rmSync(f, { force: true });
+          } catch {
+            /* ignore */
+          }
+        }
+        throw e;
+      }
+    };
+    try {
+      await writeTmp();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return skippedResult(date, "minute", "parquet_write_failed", [
+        { code: "minute_parquet_write_failed", message: msg.slice(0, 300) },
+      ]);
+    }
+    if (fetchInfo.codes_missing && Number(fetchInfo.codes_missing) > 0) {
+      gaps.push({
+        code: "minute_partial",
+        message: `${fetchInfo.codes_missing}/${fetchInfo.codes_requested} 只股票未取到当日分钟线（停牌/源缺/超时）`,
+      });
+    }
+  }
+
+  // 用本地 min1 的 09:30 / 15:00 柱回填当日竞价字段（仅填空，不覆盖已有有效竞价）。
+  let updated = 0;
+  let dailyUpdated = 0;
+  let auctionRemaining = 0;
+  try {
+    await conn.run(
+      `CREATE OR REPLACE TEMP TABLE ths_min_bars AS
+       SELECT code, market,
+         any_value(source_id) AS source_id,
+         max(CASE WHEN strftime(timestamp, '%H:%M') = '09:30' THEN close END) AS open_price,
+         max(CASE WHEN strftime(timestamp, '%H:%M') = '09:30' THEN CAST(volume AS DOUBLE) END) AS open_volume,
+         max(CASE WHEN strftime(timestamp, '%H:%M') = '09:30' THEN CAST(amount AS DOUBLE) END) AS open_amount,
+         max(CASE WHEN strftime(timestamp, '%H:%M') = '15:00' THEN close END) AS close_price,
+         max(CASE WHEN strftime(timestamp, '%H:%M') = '15:00' THEN CAST(volume AS DOUBLE) END) AS close_volume,
+         max(CASE WHEN strftime(timestamp, '%H:%M') = '15:00' THEN CAST(amount AS DOUBLE) END) AS close_amount
+       FROM read_parquet(${sqlLit(min1File)})
+       WHERE trade_date = CAST(${sqlLit(date)} AS DATE)
+       GROUP BY code, market`,
+    );
+    await conn.run(
+      `CREATE OR REPLACE TEMP TABLE ths_auction_upd AS
+       WITH base AS (
+         SELECT a.code, a.market,
+           a.open_auction_price, a.open_auction_volume, a.open_auction_amount,
+           a.close_auction_price, a.close_auction_volume, a.close_auction_amount,
+           a.auction_volume_ratio AS old_vr, a.auction_amount_ratio AS old_ar,
+           a.derived_from AS old_df,
+           b.source_id AS b_sid,
+           b.open_price AS b_op, b.open_volume AS b_ov, b.open_amount AS b_oa,
+           b.close_price AS b_cp, b.close_volume AS b_cv, b.close_amount AS b_ca,
+           d.volume AS d_vol, d.amount AS d_amt
+         FROM auction a
+         LEFT JOIN ths_min_bars b ON b.code = a.code AND b.market = a.market
+         LEFT JOIN daily d ON d.code = a.code AND d.market = a.market AND d.trade_date = a.trade_date
+         WHERE a.trade_date = CAST(${sqlLit(date)} AS DATE)
+       ), calc AS (
+         SELECT *,
+           (open_auction_amount IS NULL AND b_oa IS NOT NULL) AS fill_open,
+           (close_auction_amount IS NULL AND b_ca IS NOT NULL) AS fill_close,
+           CASE WHEN open_auction_amount IS NULL AND b_oa IS NOT NULL THEN b_op ELSE open_auction_price END AS new_op,
+           CASE WHEN open_auction_amount IS NULL AND b_oa IS NOT NULL THEN b_ov ELSE open_auction_volume END AS new_ov,
+           CASE WHEN open_auction_amount IS NULL AND b_oa IS NOT NULL THEN b_oa ELSE open_auction_amount END AS new_oa,
+           CASE WHEN close_auction_amount IS NULL AND b_ca IS NOT NULL THEN b_cp ELSE close_auction_price END AS new_cp,
+           CASE WHEN close_auction_amount IS NULL AND b_ca IS NOT NULL THEN b_cv ELSE close_auction_volume END AS new_cv,
+           CASE WHEN close_auction_amount IS NULL AND b_ca IS NOT NULL THEN b_ca ELSE close_auction_amount END AS new_ca
+         FROM base
+       ), calc2 AS (
+         SELECT *,
+           (fill_open OR fill_close) AS changed,
+           CASE WHEN fill_open OR fill_close THEN
+             CASE WHEN new_ov IS NOT NULL AND new_cv IS NOT NULL AND d_vol > 0
+               THEN (new_ov + new_cv) / d_vol * 100.0 ELSE NULL END
+             ELSE old_vr END AS new_vr,
+           CASE WHEN fill_open OR fill_close THEN
+             CASE WHEN new_oa IS NOT NULL AND new_ca IS NOT NULL AND d_amt > 0
+               THEN (new_oa + new_ca) / d_amt * 100.0 ELSE NULL END
+             ELSE old_ar END AS new_ar
+         FROM calc
+       )
+       SELECT code, market,
+         new_op AS open_auction_price, new_ov AS open_auction_volume, new_oa AS open_auction_amount,
+         new_cp AS close_auction_price, new_cv AS close_auction_volume, new_ca AS close_auction_amount,
+         new_vr AS auction_volume_ratio, new_ar AS auction_amount_ratio,
+         COALESCE(b_sid, 'ths_kline') AS source_id,
+         CASE WHEN fill_open AND fill_close THEN 'open:' || COALESCE(b_sid, 'ths_kline') || ' m1 09:30; close:' || COALESCE(b_sid, 'ths_kline') || ' m1 15:00'
+              WHEN fill_open THEN 'open:' || COALESCE(b_sid, 'ths_kline') || ' m1 09:30'
+              WHEN fill_close THEN 'close:' || COALESCE(b_sid, 'ths_kline') || ' m1 15:00'
+              ELSE old_df END AS derived_from,
+         'auction-v3' AS rule_version,
+         CASE WHEN new_op IS NOT NULL AND new_oa IS NOT NULL AND new_cp IS NOT NULL AND new_ca IS NOT NULL THEN '' ELSE 'source_gap' END AS flags,
+         CASE WHEN new_op IS NOT NULL AND new_oa IS NOT NULL AND new_cp IS NOT NULL AND new_ca IS NOT NULL THEN '{}'
+              WHEN new_op IS NOT NULL AND new_oa IS NOT NULL THEN '{"close_auction_price":"source_gap","close_auction_volume":"source_gap","close_auction_amount":"source_gap","auction_volume_ratio":"source_gap","auction_amount_ratio":"source_gap"}'
+              ELSE '{"open_auction_price":"source_gap","open_auction_volume":"source_gap","open_auction_amount":"source_gap","auction_volume_ratio":"source_gap","auction_amount_ratio":"source_gap"}' END AS missing_reason
+       FROM calc2
+       WHERE changed`,
+    );
+    const nRow = (await conn.query("SELECT COUNT(*) AS n FROM ths_auction_upd"))[0];
+    updated = Number(nRow?.n ?? 0);
+    await conn.run("BEGIN TRANSACTION");
+    try {
+      if (updated > 0) {
+        await conn.run(
+          `UPDATE auction SET
+             open_auction_price = u.open_auction_price, open_auction_volume = u.open_auction_volume,
+             open_auction_amount = u.open_auction_amount, close_auction_price = u.close_auction_price,
+             close_auction_volume = u.close_auction_volume, close_auction_amount = u.close_auction_amount,
+             auction_volume_ratio = u.auction_volume_ratio, auction_amount_ratio = u.auction_amount_ratio,
+             source_id = u.source_id, derived_from = u.derived_from, rule_version = u.rule_version,
+             flags = u.flags, batch_id = ${sqlLit(ctx.batchId)}, fetched_at = ${sqlLit(ctx.nowIso)},
+             missing_reason = u.missing_reason
+           FROM ths_auction_upd AS u
+           WHERE auction.trade_date = CAST(${sqlLit(date)} AS DATE)
+             AND auction.code = u.code AND auction.market = u.market`,
+        );
+        await conn.run(
+          `UPDATE daily SET
+             open_auction_price = u.open_auction_price, open_auction_volume = u.open_auction_volume,
+             open_auction_amount = u.open_auction_amount, close_auction_price = u.close_auction_price,
+             close_auction_volume = u.close_auction_volume, close_auction_amount = u.close_auction_amount,
+             auction_volume_ratio = u.auction_volume_ratio, auction_amount_ratio = u.auction_amount_ratio,
+             auction_derived_from = u.derived_from, auction_flags = u.flags
+           FROM ths_auction_upd AS u
+           WHERE daily.trade_date = CAST(${sqlLit(date)} AS DATE)
+             AND daily.code = u.code AND daily.market = u.market`,
+        );
+        const dRow = (
+          await conn.query(
+            `SELECT COUNT(*) AS n FROM daily d JOIN ths_auction_upd u ON u.code = d.code AND u.market = d.market
+             WHERE d.trade_date = CAST(${sqlLit(date)} AS DATE)`,
+          )
+        )[0];
+        dailyUpdated = Number(dRow?.n ?? 0);
+      }
+      const remRow = (
+        await conn.query(
+          `SELECT COUNT(*) AS n FROM auction a JOIN daily d ON d.code = a.code AND d.market = a.market AND d.trade_date = a.trade_date
+           WHERE a.trade_date = CAST(${sqlLit(date)} AS DATE) AND COALESCE(d.is_suspended, 0) = 0
+             AND (a.open_auction_amount IS NULL OR a.close_auction_amount IS NULL)`,
+        )
+      )[0];
+      auctionRemaining = Number(remRow?.n ?? 0);
+      await conn.run("COMMIT");
+    } catch (e) {
+      await conn.run("ROLLBACK").catch(() => undefined);
+      throw e;
+    }
+    if (auctionRemaining > 0) {
+      gaps.push({
+        code: "auction_minute_partial",
+        message: `仍有 ${auctionRemaining} 只非停牌股票竞价字段为空（分钟缺 09:30/15:00 柱或该股未取到）`,
+      });
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return skippedResult(date, "minute", "auction_fill_failed", [
+      ...gaps,
+      { code: "minute_auction_fill_failed", message: msg.slice(0, 300) },
+    ], { min1_file: min1File, min5_file: min5File, ...fetchInfo });
+  } finally {
+    await conn.run("DROP TABLE IF EXISTS ths_auction_upd").catch(() => undefined);
+    await conn.run("DROP TABLE IF EXISTS ths_min_bars").catch(() => undefined);
+  }
+
+  if (!fetchedNow && !ctx.force && updated === 0) {
+    return skippedResult(date, "minute", "already_present", gaps, {
+      min1_file: min1File,
+      min5_file: min5File,
+      auction_remaining: auctionRemaining,
+    });
+  }
+  const r = emptyResult(date, "minute", "ok");
+  r.rows_written = updated;
+  r.written = { auction: updated, daily: dailyUpdated };
+  r.gaps = gaps;
+  r.details = {
+    min1_file: min1File,
+    min5_file: min5File,
+    ...fetchInfo,
+    auction_filled: updated,
+    daily_auction_updated: dailyUpdated,
+    auction_remaining: auctionRemaining,
+  };
+  r.notes = [
+    "分钟线来自同花顺 ths_kline m1（并发抓取全市场非停牌沪深 A 股），min5 按本地口径聚合；",
+    "竞价字段取 09:30（开盘集合竞价）与 15:00（收盘集合竞价）柱，仅填空不覆盖已有有效竞价",
+  ];
   return r;
 }

@@ -282,5 +282,81 @@ class KlineFallbackTests(HelperTestBase):
             _http.capture, _http.record_raw = orig_capture, orig_record
 
 
+class MinuteTaskTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = self.tmp.name
+        self._saved_modules = dict(sys.modules)
+        import types
+
+        calls = []
+        self.calls = calls
+
+        def fake_ths_kline(code, period="m1", start=None, end=None):
+            calls.append((code, period, start, end))
+            if str(code) == "600000":
+                raise RuntimeError("upstream boom")
+            if str(code) == "000002":
+                return FakeDF([{"datetime": "2026-12-28 09:30", "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1, "amount": 1}])
+            return FakeDF([
+                {"datetime": "2026-12-29 09:30", "open": 12.3, "high": 12.3, "low": 12.3, "close": 12.3, "volume": 355900.0, "amount": 4377570.0},
+                {"datetime": "2026-12-29 09:31", "open": 12.3, "high": 12.31, "low": 12.29, "close": 12.3, "volume": 1937193.0, "amount": 23841633.0},
+                {"datetime": "2026-12-29 15:00", "open": 12.14, "high": 12.14, "low": 12.14, "close": 12.14, "volume": 822670.0, "amount": 9987200.0},
+            ])
+
+        fake_defaults = types.ModuleType("sources.astock_defaults")
+        fake_defaults.ths_kline = fake_ths_kline
+        sys.modules["sources.astock_defaults"] = fake_defaults
+        fake_ported = types.ModuleType("sources.astock_ported")
+
+        def fake_tencent_kline(code, period="m1", count=320):
+            raise ValueError("腾讯 m1 目标日不足(测试)")
+
+        fake_ported.tencent_kline = fake_tencent_kline
+        sys.modules["sources.astock_ported"] = fake_ported
+        self._orig_sleep = h.time.sleep
+        h.time.sleep = lambda _x: None
+
+    def tearDown(self):
+        h.time.sleep = self._orig_sleep
+        for name in ("sources.astock_defaults", "sources.astock_ported", "sources.baostock_src"):
+            if name in self._saved_modules:
+                sys.modules[name] = self._saved_modules[name]
+            else:
+                sys.modules.pop(name, None)
+        self.tmp.cleanup()
+
+    def test_minute_writes_gzip_jsonl_and_records_missing(self):
+        import gzip
+        res = h.task_minute({
+            "task": "minute",
+            "date": DAY,
+            "args": {"codes": [{"code": "000001", "market": "SZ"}, {"code": "600000", "market": "SH"}, {"code": "000002", "market": "SZ"}], "workers": 2},
+            "work_dir": self.work,
+        })
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["status"], "partial")
+        self.assertEqual(res["codes_requested"], 3)
+        self.assertEqual(res["codes_fetched"], 1)
+        self.assertEqual(res["codes_missing"], 2)
+        self.assertEqual(res["rows"], 3)
+        self.assertEqual(res["source"], "ths_kline+tx_kline_approx")
+        self.assertTrue(Path(res["m1_file"]).is_file())
+        self.assertEqual(list((Path(self.work) / "minute").glob("*.tmp")), [])
+        lines = gzip.open(res["m1_file"], "rt", encoding="utf-8").read().splitlines()
+        self.assertEqual(len(lines), 3)
+        first = json.loads(lines[0])
+        self.assertEqual(first["code"], "000001")
+        self.assertEqual(first["market"], "SZ")
+        self.assertEqual(first["trade_date"], DAY)
+        self.assertEqual(first["timestamp"], f"{DAY} 09:30:00")
+        self.assertEqual(first["volume"], 355900)
+        self.assertAlmostEqual(first["amount"], 4377570.0)
+        self.assertEqual(first["source_id"], "ths_kline")
+        missing_codes = {m["code"] for m in res["missing"]}
+        self.assertEqual(missing_codes, {"600000", "000002"})
+        self.assertTrue(any("boom" in m["error"] for m in res["missing"]))
+
+
 if __name__ == "__main__":
     unittest.main()

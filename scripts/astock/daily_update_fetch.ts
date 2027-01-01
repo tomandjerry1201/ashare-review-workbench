@@ -13,7 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 export interface FetchTask {
-  task: "calendar" | "daily" | "pools" | "index" | "fund" | "lhb" | "ref";
+  task: "calendar" | "daily" | "pools" | "index" | "fund" | "minute" | "lhb" | "ref";
   date?: string;
   /** 夹具文件名(不含 .json)；默认 `${task}_${date}` 或 `${task}` */
   fixtureName?: string;
@@ -37,7 +37,7 @@ export interface FetcherOptions {
   workDir: string;
   fixtureDir?: string | null;
   python?: string | null;
-  /** 单次任务超时；默认 daily 6 小时，其余 10 分钟 */
+  /** 单次任务超时；默认 daily/minute 6 小时，其余 10 分钟 */
   timeoutMs?: number;
 }
 
@@ -195,7 +195,8 @@ export class Fetcher {
     }
 
     const python = resolvePython(this.opts.repoRoot, this.opts.python);
-    const timeoutMs = this.opts.timeoutMs ?? (task.task === "daily" ? 6 * 60 * 60 * 1000 : 10 * 60 * 1000);
+    const timeoutMs =
+      this.opts.timeoutMs ?? (task.task === "daily" || task.task === "minute" ? 6 * 60 * 60 * 1000 : 10 * 60 * 1000);
     const child = spawn(python, [helper, "--task", taskPath, "--out", outPath], {
       cwd: this.opts.repoRoot,
       env: {

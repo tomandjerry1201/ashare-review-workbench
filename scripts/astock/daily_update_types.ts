@@ -8,6 +8,7 @@ export type StageName =
   | "index"
   | "fund"
   | "derived"
+  | "minute"
   | "lhb"
   | "ref";
 
@@ -19,6 +20,7 @@ export const STAGE_ORDER: readonly StageName[] = [
   "index",
   "fund",
   "derived",
+  "minute",
   "lhb",
   "ref",
 ];
@@ -34,6 +36,7 @@ export const DEFAULT_STAGES: readonly StageName[] = [
   "index",
   "fund",
   "derived",
+  "minute",
   "ref",
 ];
 

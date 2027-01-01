@@ -592,7 +592,7 @@ test("dry-run：只读预览、不加锁、不改文件 hash、不取数、不�
   assert.equal(dry.summary!.dry_run, true);
   assert.equal(dry.summary!.exit_code, 0);
   assert.deepEqual(dry.summary!.stages_requested, [
-    "calendar", "daily", "auction", "pools", "index", "fund", "derived", "ref",
+    "calendar", "daily", "auction", "pools", "index", "fund", "derived", "minute", "ref",
   ], "默认核心阶段不含 lhb");
   assert.ok(dry.summary!.migration.created_tables.includes("index_daily"));
   assert.ok(dry.summary!.migration.created_tables.includes("ref_eastmoney_pool"));
@@ -1110,7 +1110,7 @@ test("默认阶段与 --no-backup：默认核心阶段不含 lhb、ref ok 时 ex
   ]);
   assert.equal(res.res.status, 0, `${res.res.stderr}\n${res.res.stdout}`);
   assert.deepEqual(res.summary!.stages_requested, [
-    "calendar", "daily", "auction", "pools", "index", "fund", "derived", "ref",
+    "calendar", "daily", "auction", "pools", "index", "fund", "derived", "minute", "ref",
   ]);
   assert.equal(res.summary!.backup.skipped, true);
   assert.equal(fs.existsSync(`${ctx.db}.bak-20261229`), false, "--no-backup 不创建备份");

@@ -11,8 +11,9 @@
  * - --db 必填且必须是普通文件(拒绝符号链接)；不会默认写生产库。
  * - 默认日期: 未传 --date/--start/--end 时，用本地 trading_calendar 推断：今天在日历且北京 >=15:05 取今天，
  *   否则取今天之前最近一个交易日；日历为空/无已完成交易日时报参数错误(exit 2)。
- * - 阶段顺序: calendar -> daily -> auction -> pools -> index -> fund -> derived -> ref（默认核心，不含 lhb）；
+ * - 阶段顺序: calendar -> daily -> auction -> pools -> index -> fund -> derived -> minute -> ref（默认核心，不含 lhb）；
  *   `--stages all` 额外包含 lhb（17:05 后）。实际执行顺序固定为依赖顺序。
+ *   minute: 同花顺 m1 全市场分钟线回补到外置 Parquet + 用 09:30/15:00 柱回填当日竞价字段（不覆盖已有有效竞价）。
  * - 非 dry-run 按 <db>.maintenance.lock 协议获取维护锁(默认 TTL 720 分钟 + TTL/3 心跳续租，SIGINT/SIGTERM 清理锁并终止子进程)；
  *   dry-run 只读预览、不加锁、不写盘、不取数；首次写库前备份到 <db>.bak-YYYYMMDD(已有复用，--no-backup 显式跳过并在摘要标注)。
  * - 幂等: 已完成且带表级完成水位的阶段默认跳过；derived 在上游/daily/pools 未变且三张派生表已完成时跳过；
@@ -67,7 +68,7 @@ function helpText(): string {
     "用法: node scripts/astock/daily_update.ts --db <path> [选项]",
     "",
     "每日自动抓取并补齐 astock.db：交易日历、日K、竞价网格、通达信三池、10 指数、ETF/LOF、",
-    "派生表(market_breadth/app_daily_readings/app_settled_pool)、东财龙虎榜、东财参考层。",
+    "派生表(market_breadth/app_daily_readings/app_settled_pool)、全市场分钟线(同花顺 m1)与竞价回填、东财龙虎榜、东财参考层。",
     "写入前必须持有维护锁；请按维护窗口协议停服/备份后运行。",
     "",
     "日期:",
@@ -76,8 +77,8 @@ function helpText(): string {
     "  不传日期时按本地交易日历取最近已完成交易日（今天在日历且北京 >=15:05 取今天）",
     "",
     "阶段:",
-    "  --stages <comma>    calendar,daily,auction,pools,index,fund,derived,lhb,ref 或 all",
-    "                      默认核心阶段: calendar,daily,auction,pools,index,fund,derived,ref",
+    "  --stages <comma>    calendar,daily,auction,pools,index,fund,derived,minute,lhb,ref 或 all",
+    "                      默认核心阶段: calendar,daily,auction,pools,index,fund,derived,minute,ref",
     "                      all 额外包含 17:05 的 lhb；实际执行顺序固定为依赖顺序",
     "",
     "选项:",
@@ -259,6 +260,7 @@ const STAGE_TABLES: Record<StageName, string[]> = {
     "trading_calendar", "daily", "zt_pool", "zb_pool", "market_breadth",
     "app_daily_readings", "app_settled_pool",
   ],
+  minute: ["trading_calendar", "daily", "auction"],
   lhb: ["trading_calendar", "lhb_events", "lhb_seats", "lhb_institution", "lhb_reason_dim"],
   ref: ["trading_calendar", "ref_eastmoney_pool", "ref_eastmoney_daily"],
 };

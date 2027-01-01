@@ -254,7 +254,7 @@ sh scripts/security-audit
 |---|---|
 | `scripts/astock/daily_update_runner.sh` | 主入口：只读计划 → staging 更新 → 校验 → 短暂停服/指纹复核/维护锁/备份/rename 切换 → 启动 → 健康检查 → 失败自动回滚；含 runner flock、磁盘/权限/属主检查、备份保留与过期 staging 清理 |
 | `scripts/astock/daily_update_runner_json.mjs` | runner 使用的 JSON 解析小工具（不依赖 jq；除内部 `lock-token` 外不输出 token；只输出受控 key 的 readiness 摘要） |
-| `deploy/ashare-review-workbench-daily-update.service` / `.timer` | 核心阶段（`calendar,daily,auction,pools,index,fund,derived,ref`），Mon..Fri 19:00 Asia/Shanghai |
+| `deploy/ashare-review-workbench-daily-update.service` / `.timer` | 核心阶段（`calendar,daily,auction,pools,index,fund,derived,minute,ref`；`minute` 抓同花顺全市场 m1 写分钟 Parquet 并回填竞价），Mon..Fri 19:00 Asia/Shanghai |
 | `deploy/ashare-review-workbench-daily-lhb.service` / `.timer` | `calendar,lhb` 阶段：Mon..Fri 17:20 首抓、18:35 日终兜底，均 Asia/Shanghai |
 | `scripts/astock/tests/test_daily_update_runner.py` | 离线测试：临时 DB + fake `systemctl`/`curl`/`df`/`cp`/CLI，不触碰真实库和服务 |
 
