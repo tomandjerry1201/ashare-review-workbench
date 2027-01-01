@@ -200,6 +200,99 @@ export interface LhbSeatMonthlyFlow {
   events: number;
 }
 
+/** 席位风格分布里的一个分桶(买入板位 / 持有节奏 / 卖出日状态) */
+export interface LhbStyleBucket {
+  key: string;
+  label: string;
+  count: number;
+  share: number;
+}
+
+export type SeatStyleSampleConfidence = "insufficient" | "low" | "medium" | "medium_high" | "high";
+
+export interface LhbSeatBuyStyle {
+  available: boolean;
+  /** 有日线数据且进入买入榜并净买入的股票-日样本数 */
+  sample: number;
+  /** 无日线数据未计入样本的买入榜记录(主要为北交所) */
+  unmatched: number;
+  /** 样本可信度分级(<10 不足 / 10-19 低 / 20-49 中 / 50-99 中高 / >=100 高) */
+  sample_confidence?: SeatStyleSampleConfidence;
+  categories: LhbStyleBucket[];
+  top_key: string | null;
+  top_label: string | null;
+  top_share: number | null;
+  /** 有足够样本且未判混合时给出;混合/样本不足为 null */
+  dominant_key: string | null;
+  dominant_label: string | null;
+  dominant_share: number | null;
+  mixed: boolean;
+  mixed_reason: "retail_aggregation" | "dispersed" | "summary_channel" | null;
+  tags: string[];
+  avg_limit_up_boards: number | null;
+  limit_up_share: number | null;
+  leader_share: number | null;
+  /** 涨停日买入中有板型数据的样本数;旧数据可能缺省 */
+  limit_up_shape_sample?: number;
+  /** 涨停日买入板型:一字板 / T字板 / 换手板;旧数据可能缺省 */
+  board_shapes?: LhbStyleBucket[];
+  ditian_count?: number;
+  ditian_share?: number | null;
+  both_side_count?: number;
+  both_side_share?: number | null;
+  twenty_cm_share?: number | null;
+  new_stock_share?: number | null;
+  st_share?: number | null;
+  note: string;
+}
+
+export interface LhbSeatSellStyle {
+  available: boolean;
+  sample: number;
+  unmatched: number;
+  buy_sample: number;
+  next_day_sell: { count: number; rate: number | null };
+  hold_buckets: LhbStyleBucket[];
+  observed_sample: number;
+  avg_hold_days: number | null;
+  median_hold_days: number | null;
+  sell_day_buckets: LhbStyleBucket[];
+  tags: string[];
+  note: string;
+}
+
+export interface LhbSeatStylePeriod {
+  period: string;
+  label: string;
+  start_date: string;
+  end_date: string;
+  buy_sample: number;
+  categories: LhbStyleBucket[];
+  top_key: string | null;
+  top_label: string | null;
+  top_share: number | null;
+  next_day_sell_count: number;
+  next_day_sell_rate: number | null;
+}
+
+export type LhbSeatStyleDriftLevel = "stable" | "warning" | "drift" | "insufficient" | "mixed";
+
+export interface LhbSeatStyleDrift {
+  detected: boolean;
+  level?: LhbSeatStyleDriftLevel;
+  earlier_period: string | null;
+  earlier_sample: number;
+  earlier_top_key: string | null;
+  earlier_top_label: string | null;
+  earlier_top_share: number | null;
+  recent_period: string | null;
+  recent_sample: number;
+  recent_top_key: string | null;
+  recent_top_label: string | null;
+  recent_top_share: number | null;
+  note: string;
+}
+
 export interface LhbSeatDetail {
   seat: LhbSeatRef;
   summary: {
@@ -224,6 +317,18 @@ export interface LhbSeatDetail {
     avg_buy_amount: number | null;
     avg_net_amount: number | null;
     labels: { key: string; label: string; value: string }[];
+    /** 席位风格:买入板位偏好;旧数据可能缺省 */
+    buy_style?: LhbSeatBuyStyle;
+    /** 席位风格:卖出节奏与可观察持有;旧数据可能缺省 */
+    sell_style?: LhbSeatSellStyle;
+    /** 席位风格:按半年阶段;旧数据可能缺省 */
+    periods?: LhbSeatStylePeriod[];
+    /** 席位风格:近两个半年 vs 更早历史;旧数据可能缺省 */
+    drift?: LhbSeatStyleDrift;
+    /** 席位风格:自适应分段粒度;旧数据可能缺省 */
+    period_granularity?: "month" | "quarter" | "half_year";
+    /** 席位风格:买入样本覆盖月数;旧数据可能缺省 */
+    period_span_months?: number | null;
   };
   premium: {
     d1: LhbStat;

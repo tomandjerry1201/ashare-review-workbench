@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
+import { LHB_STYLE_FIXTURE } from "./helpers/lhbStyleFixture.ts";
 import { textOf, withRenderer } from "./helpers/render.ts";
 
 const noop = () => {};
@@ -200,6 +201,7 @@ const DETAIL = {
     board_types: [{ label: "主板", count: 12, share: 0.6 }, { label: "创业板", count: 6, share: 0.3 }, { label: "科创板", count: 2, share: 0.1 }],
     avg_pct_chg: 2.34, avg_turnover: 8.2, avg_float_market_cap: 5600000000, avg_buy_amount: 120000000, avg_net_amount: 34000000,
     labels: [{ key: "focus", label: "风格标签", value: "追涨强势股" }],
+    ...LHB_STYLE_FIXTURE,
   },
   premium: {
     d1: { avg: 1.2, median: 0.5, win_rate: 0.555, sample: 20, missing: 2 },
@@ -983,10 +985,39 @@ test("席位详情(交易明细):渲染摘要、买卖净额图与周期切换�
     assert.match(d5, /—/);
     assert.doesNotMatch(d5, /\+0\.00%|胜率 0\.0%/);
 
-    // 风格
-    for (const s of ["买入风格", "板块类型分布", "主板", "12 次 · 60.0%", "创业板", "6 次 · 30.0%", "追涨强势股", "平均指标", "平均上榜涨跌幅", "平均换手率", "平均流通市值", "平均买入额", "平均净额"]) {
-      assert.ok(text.includes(s), `风格应出现「${s}」`);
+    // 席位风格:买入手法 + 卖出节奏 + 风格变化;基础画像保留在折叠区
+    for (const s of [
+      "席位风格", "买入手法偏好", "样本 20 次 · 中等可信 · 未计入 2 条（无日线）", "主导手法：首板（40.0%）",
+      "反包/弱转强", "首板", "8 次 · 40.0%", "一进二", "5 次 · 25.0%", "二进三", "高标接力", "2 次 · 10.0%",
+      "炸板/触板未封", "半路/追涨", "低吸/其他", "深水低吸/反核",
+      "涨停日买入占比", "65.0%", "涨停平均连板", "1.60 板", "参与当日最高板", "5.0%",
+      "涨停日板型（样本 13 次）", "一字板", "3 次 · 23.1%", "T字板", "4 次 · 30.8%", "换手板", "6 次 · 46.2%",
+      "同日双向榜（3 次）", "15.0%", "20cm 占比", "25.0%", "次新股占比", "10.0%", "地天板次数", "1 次", "ST 占比", "2.0%",
+      "涨停日买入为主", "首板为主", "次日兑现倾向较高", "短线快进快出",
+      "卖出节奏与可观察持有", "卖出样本 15 次 · 买入样本 20 次", "可见次日卖出率", "30.0%",
+      "平均可观察持有", "3.20 日", "中位可观察持有", "2 日",
+      "买入后下一次进入卖出榜的间隔（次日卖出 6 / 20 次买入）", "次日卖出", "6 次 · 30.0%", "2–5 个交易日", "5 次 · 25.0%", "20 日内未再上榜卖出",
+      "卖出日状态", "涨停日卖出", "4 次 · 26.7%", "上涨日卖出（未涨停）", "3 次 · 20.0%",
+      "下跌日卖出（-5%~0）", "2 次 · 13.3%", "大跌/跌停日卖出（≤-5%）", "平盘卖出",
+      "风格变化（按半年）", "样本区间 24 个月 · 最近阶段 vs 更早历史",
+      "风格变化：更早历史（2024H2–2025H2）以「高标接力」为主（63.6%），近期（2026H1–2026H2）转为「首板」为主（60.0%）",
+      "另有 1 个时间段买入样本少于 5 次，未列出", "2025 上半年", "2026 上半年", "2026 下半年",
+      "样本 10 · 次日卖出 30%", "样本 10 · 次日卖出 20%",
+      "只统计单日榜；买入手法按日线计算；另有 2 条无日线未计入。",
+      "只统计单日榜；持有节奏只统计买入后同一股票再次上榜卖出；未上榜卖出不可见。",
+      "基础画像：板块分布与平均指标", "板块类型分布", "主板", "12 次 · 60.0%", "创业板", "6 次 · 30.0%", "追涨强势股",
+      "平均指标", "平均上榜涨跌幅", "平均换手率", "平均流通市值", "平均买入额", "平均净额",
+    ]) {
+      assert.ok(text.includes(s), `席位风格应出现「${s}」`);
     }
+    // 买入样本<5 的 2024 下半年不列入阶段行;卖出日状态 count=0 的「涨跌幅缺失」不展示
+    assert.ok(!text.includes("2024 下半年"), "样本<5 的时间段不应列为阶段行");
+    assert.ok(!text.includes("涨跌幅缺失"), "count=0 的隐藏桶不应展示");
+    assert.match(html, /aria-label="买入手法分布"/);
+    assert.match(html, /aria-label="涨停日板型"/);
+    assert.match(html, /aria-label="可观察持有间隔"/);
+    assert.match(html, /aria-label="卖出日状态"/);
+    assert.match(html, /aria-label="席位风格标签"/);
     assert.match(text, /风格标签[：:]\s*追涨强势股/);
     // 平均买入额用买入红色
     assert.match(html, /平均买入额<\/div>\s*<div class="[^"]*text-danger[^"]*">1\.20 亿<\/div>/, "平均买入额应带 text-danger");
@@ -1464,5 +1495,114 @@ test("关注提醒:空关注 / 有关注但无命中 / 今天有数据的提示�
     assert.match(none.text, /2026-12-30 没有关注席位的龙虎榜记录/);
     assert.doesNotMatch(none.text, /还没有关注任何席位，所以没有命中记录/);
     assert.doesNotMatch(none.text, /让 AI 梳理关注席位/, "没有 useAiDraft 时不渲染按钮");
+  });
+});
+
+test("席位风格:混杂/散户聚集席位不给主导标签;无日线样本时降级说明", async () => {
+  await withView(async (render) => {
+    const mixedStyle = {
+      ...DETAIL.style,
+      buy_style: {
+        ...LHB_STYLE_FIXTURE.buy_style,
+        sample: 20938, unmatched: 3010, sample_confidence: "high",
+        top_key: "dip", top_label: "低吸/其他", top_share: 0.56,
+        dominant_key: null, dominant_label: null, dominant_share: null,
+        mixed: true, mixed_reason: "retail_aggregation",
+        tags: ["散户聚集席位（多账户汇总）", "风格混杂（无单一主导）"],
+      },
+      sell_style: {
+        ...LHB_STYLE_FIXTURE.sell_style,
+        sample: 19848, unmatched: 4100, buy_sample: 20938,
+        next_day_sell: { count: 5519, rate: 0.2636 },
+        tags: ["次日兑现倾向较高", "短线快进快出"],
+      },
+      drift: {
+        ...LHB_STYLE_FIXTURE.drift,
+        detected: false, level: "mixed",
+        note: "该席位为散户聚集/多账户汇总席位，风格混杂，不判断主导风格变化。",
+      },
+    };
+    const mixed = await render("SeatDetailTab.tsx", "StyleSection", { style: mixedStyle });
+    for (const s of [
+      "席位风格", "散户聚集席位（多账户汇总）", "风格混杂（无单一主导）",
+      "风格混杂/分散，不以单一标签归纳；首位为「低吸/其他」56.0%",
+      "样本 20,938 次 · 高可信 · 未计入 3,010 条（无日线）",
+      "该席位为散户聚集/多账户汇总席位，风格混杂，不判断主导风格变化。",
+      "卖出样本 19,848 次 · 买入样本 20,938 次", "可见次日卖出率", "26.4%",
+    ]) assert.ok(mixed.text.includes(s), `混杂席位应出现「${s}」`);
+    assert.ok(!mixed.text.includes("主导手法："), "混杂席位不应给主导手法标签");
+
+    const noDailyStyle = {
+      ...DETAIL.style,
+      buy_style: {
+        ...LHB_STYLE_FIXTURE.buy_style,
+        available: false, sample: 0, unmatched: 5, sample_confidence: "insufficient",
+        categories: LHB_STYLE_FIXTURE.buy_style.categories.map((c) => ({ ...c, count: 0, share: 0 })),
+        top_key: null, top_label: null, top_share: null,
+        dominant_key: null, dominant_label: null, dominant_share: null,
+        mixed: false, mixed_reason: null, tags: ["暂无日线样本"],
+        avg_limit_up_boards: null, limit_up_share: null, leader_share: null,
+        note: "未找到日线表 daily，无法统计席位买入手法与卖出节奏。",
+      },
+      sell_style: {
+        ...LHB_STYLE_FIXTURE.sell_style,
+        available: false, sample: 0, unmatched: 0, buy_sample: 0,
+        next_day_sell: { count: 0, rate: null }, observed_sample: 0,
+        avg_hold_days: null, median_hold_days: null,
+        tags: ["暂无日线样本"],
+        note: "未找到日线表 daily，无法统计卖出节奏。",
+      },
+      periods: [],
+      drift: { ...LHB_STYLE_FIXTURE.drift, detected: false, level: "insufficient", note: "未找到可用的日线样本，暂不判断风格变化。" },
+    };
+    const none = await render("SeatDetailTab.tsx", "StyleSection", { style: noDailyStyle });
+    assert.ok(none.text.includes("席位风格"));
+    assert.ok(none.text.includes("未找到日线表 daily，无法统计席位买入手法与卖出节奏。"));
+    assert.ok(!none.text.includes("涨停日买入占比"), "无日线样本时不渲染买入手法图");
+    assert.ok(!none.text.includes("卖出日状态"), "无日线样本时不渲染卖出节奏图");
+    assert.ok(none.text.includes("基础画像：板块分布与平均指标"), "基础画像仍保留");
+  });
+});
+
+test("席位风格:小样本/季度分段/待确认变化的动态文案", async () => {
+  await withView(async (render) => {
+    const quarterPeriod = {
+      ...LHB_STYLE_FIXTURE.periods[3],
+      period: "2026Q2", label: "2026年二季度", start_date: "2026-04-01", end_date: "2026-06-30",
+      buy_sample: 12,
+    };
+    const style = {
+      ...DETAIL.style,
+      period_granularity: "quarter",
+      period_span_months: 10,
+      buy_style: {
+        ...LHB_STYLE_FIXTURE.buy_style,
+        sample: 8, unmatched: 0, sample_confidence: "insufficient",
+        top_share: 0.25, dominant_key: null, dominant_label: null, dominant_share: null,
+        tags: ["样本不足（<10 次），不归纳风格"],
+      },
+      sell_style: {
+        ...LHB_STYLE_FIXTURE.sell_style,
+        buy_sample: 8,
+        tags: ["样本不足（<10 次），不归纳卖出节奏"],
+      },
+      periods: [quarterPeriod],
+      drift: {
+        ...LHB_STYLE_FIXTURE.drift,
+        detected: false, level: "warning",
+        note: "主导手法有变化但暂未达确认阈值（更早 首板 100.0%，近期 高标接力 35.0%，旧主导近期 30.0%），标为待确认。",
+      },
+    };
+    const r = await render("SeatDetailTab.tsx", "StyleSection", { style });
+    for (const s of [
+      "样本 8 次 · 样本不足", "样本不足/有限，暂不归纳主导手法；首位：首板（25.0%）",
+      "风格变化（按季度）", "样本区间 10 个月 · 最近阶段 vs 更早历史",
+      "2026年二季度", "样本 12 · 次日卖出 30%",
+      "主导手法有变化但暂未达确认阈值", "标为待确认", "样本不足（<10 次），不归纳卖出节奏",
+    ]) assert.ok(r.text.includes(s), `小样本/季度界面应出现「${s}」`);
+    // 季度分段下，配色图例仍包含新增的 8 类手法
+    for (const s of ["反包/弱转强", "二进三", "炸板/触板未封", "深水低吸/反核"]) {
+      assert.ok(r.text.includes(s), `阶段图例应包含「${s}」`);
+    }
   });
 });

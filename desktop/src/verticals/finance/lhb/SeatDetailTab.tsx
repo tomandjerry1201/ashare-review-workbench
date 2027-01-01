@@ -26,8 +26,9 @@ import { SeatSearchBox, SeatSearchResults, useSeatSearch } from "./SeatSearch";
 import { SEAT_AI_SUGGESTIONS, relationsDraftPrompt, seatAiContext, seatDraftPrompt } from "./aiContext";
 import {
   LHB_DEFAULT_WINDOW, LHB_WINDOWS,
-  type LhbPairResult, type LhbRelatedSeat, type LhbSeatDetail, type LhbSeatRef, type LhbSeatRelationsResult, type LhbSeatTradesResult,
-  type LhbStat, type LhbWatchRecord, type LhbWindow, type Loadable,
+  type LhbPairResult, type LhbRelatedSeat, type LhbSeatBuyStyle, type LhbSeatDetail, type LhbSeatRef,
+  type LhbSeatRelationsResult, type LhbSeatSellStyle, type LhbSeatStylePeriod, type LhbSeatTradesResult,
+  type LhbStat, type LhbStyleBucket, type LhbWatchRecord, type LhbWindow, type Loadable,
 } from "./types";
 
 const BTN = "inline-flex items-center gap-1 rounded-md border border-border/60 px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground disabled:opacity-50";
@@ -432,51 +433,335 @@ function StyleMetric({ label, value, tone }: { label: string; value: string; ton
   );
 }
 
-export function StyleSection({ style }: { style: LhbSeatDetail["style"] }) {
+const STYLE_CATEGORY_KEYS: ReadonlyArray<readonly [string, string]> = [
+  ["first_board", "首板"],
+  ["reversal_limit_up", "反包/弱转强"],
+  ["one_to_two", "一进二"],
+  ["two_to_three", "二进三"],
+  ["high_board", "高标接力"],
+  ["broken_board", "炸板/触板未封"],
+  ["half_way", "半路/追涨"],
+  ["dip", "低吸/其他"],
+  ["deep_dip", "深水低吸/反核"],
+];
+
+const STYLE_CATEGORY_COLOR: Record<string, string> = {
+  first_board: "bg-danger",
+  reversal_limit_up: "bg-warning",
+  one_to_two: "bg-primary",
+  two_to_three: "bg-primary/60",
+  high_board: "bg-info",
+  broken_board: "bg-muted-foreground/70",
+  half_way: "bg-muted-foreground/50",
+  dip: "bg-muted-foreground/30",
+  deep_dip: "bg-info/50",
+};
+
+const STYLE_BOARD_SHAPE_COLOR: Record<string, string> = {
+  one_word: "bg-danger",
+  t_board: "bg-warning",
+  turnover_board: "bg-primary",
+};
+
+const HOLD_BAR_COLOR: Record<string, string> = {
+  next_day: "bg-success",
+  short: "bg-success/70",
+  swing: "bg-success/40",
+  unobserved: "bg-muted-foreground/30",
+};
+
+const SELL_DAY_BAR_COLOR: Record<string, string> = {
+  limit_up: "bg-success",
+  up: "bg-success/70",
+  down: "bg-success/45",
+  deep_down: "bg-success/25",
+  flat: "bg-muted-foreground/40",
+  unknown: "bg-muted-foreground/25",
+};
+
+const SAMPLE_CONFIDENCE_LABEL: Record<string, string> = {
+  insufficient: "样本不足",
+  low: "低可信",
+  medium: "中等可信",
+  medium_high: "中高可信",
+  high: "高可信",
+};
+
+const GRANULARITY_LABEL: Record<string, string> = { month: "月", quarter: "季度", half_year: "半年" };
+
+function styleTagClass(text: string): string {
+  if (/混杂|分散|较少|暂无|无明显/.test(text)) return "border-warning/40 bg-warning/10 text-warning";
+  if (/汇总通道/.test(text)) return "border-border/60 bg-muted/30 text-muted-foreground";
+  return "border-primary/40 bg-primary/10 text-primary";
+}
+
+function StyleBucketList({ buckets, colors, hideZero = false, ariaLabel }: {
+  buckets: LhbStyleBucket[];
+  colors?: Record<string, string>;
+  hideZero?: boolean;
+  ariaLabel?: string;
+}) {
+  const list = hideZero ? buckets.filter((b) => b.count > 0) : buckets;
+  if (!list.length) return <p className="text-[11px] text-muted-foreground">暂无数据。</p>;
   return (
-    <Section title="买入风格">
-      <p className="mb-2 text-[11px] text-muted-foreground">以下为历史上榜样本的板块分布、特征标签与均值，只描述过去，不预测未来表现。</p>
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div>
-          <p className="mb-1.5 text-xs font-medium">板块类型分布</p>
-          {style.board_types.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">没有板块类型分布数据。</p>
-          ) : (
-            <ul className="space-y-1.5">
-              {style.board_types.map((b, i) => (
-                <li key={`${b.label}-${i}`}>
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span>{b.label || "—"}</span>
-                    <span className="font-mono text-muted-foreground">{formatCount(b.count)} 次 · {formatRatePct(b.share, 1)}</span>
-                  </div>
-                  <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded bg-muted/50" aria-hidden="true">
-                    <div className="h-full rounded bg-primary/70" style={{ width: `${shareWidth(b.share)}%` }} />
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-          {style.labels.length > 0 && (
-            <div className="mt-3 flex flex-wrap gap-1.5">
-              {style.labels.map((l) => (
-                <span key={l.key} className="rounded border border-border/60 bg-muted/30 px-1.5 py-0.5 text-[11px]">
-                  <span className="text-muted-foreground">{l.label}：</span>{l.value}
-                </span>
-              ))}
+    <ul className="space-y-1.5" aria-label={ariaLabel}>
+      {list.map((b) => {
+        const color = colors?.[b.key] ?? "bg-primary/70";
+        return (
+          <li key={b.key}>
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className={cn("inline-block h-2 w-2 shrink-0 rounded-sm", color)} aria-hidden="true" />
+                <span className="truncate">{b.label || "—"}</span>
+              </span>
+              <span className="font-mono text-muted-foreground">{formatCount(b.count)} 次 · {formatRatePct(b.share, 1)}</span>
             </div>
-          )}
-        </div>
-        <div>
-          <p className="mb-1.5 text-xs font-medium">平均指标</p>
-          <div className="grid grid-cols-2 gap-2">
-            <StyleMetric label="平均上榜涨跌幅" value={formatPct(style.avg_pct_chg)} tone={pctColor(style.avg_pct_chg)} />
-            <StyleMetric label="平均换手率" value={formatPlainPct(style.avg_turnover)} />
-            <StyleMetric label="平均流通市值" value={formatMoney(style.avg_float_market_cap)} />
-            <StyleMetric label="平均买入额" value={formatMoney(style.avg_buy_amount)} tone={BUY_TEXT} />
-            <StyleMetric label="平均净额" value={formatSignedMoney(style.avg_net_amount)} tone={moneyColor(style.avg_net_amount)} />
+            <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded bg-muted/50" aria-hidden="true">
+              <div className={cn("h-full rounded", color)} style={{ width: `${shareWidth(b.share)}%` }} />
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function PeriodStyleRow({ p }: { p: LhbSeatStylePeriod }) {
+  const segments = p.categories.filter((c) => c.count > 0);
+  return (
+    <div className="grid gap-1 text-[11px] sm:grid-cols-[6rem_1fr_9rem] sm:items-center sm:gap-2">
+      <span className="font-mono text-muted-foreground">{p.label}</span>
+      <div
+        className="flex h-2.5 w-full overflow-hidden rounded bg-muted/40"
+        role="img"
+        aria-label={`${p.label} 买入手法分布：${segments.map((c) => `${c.label} ${formatRatePct(c.share, 0)}`).join("、")}`}
+      >
+        {segments.map((c) => (
+          <span
+            key={c.key}
+            className={cn("h-full", STYLE_CATEGORY_COLOR[c.key] ?? "bg-primary/70")}
+            style={{ width: `${c.share * 100}%`, minWidth: c.share > 0 ? "2px" : undefined }}
+            title={`${c.label}：${formatCount(c.count)} 次（${formatRatePct(c.share, 1)}）`}
+          />
+        ))}
+      </div>
+      <span className="font-mono text-muted-foreground sm:text-right">
+        样本 {formatCount(p.buy_sample)} · 次日卖出 {formatRatePct(p.next_day_sell_rate, 0)}
+        {p.buy_sample < 10 ? " · 观察" : ""}
+      </span>
+    </div>
+  );
+}
+
+function BuyStyleBlock({ buy }: { buy: LhbSeatBuyStyle }) {
+  const confidence = SAMPLE_CONFIDENCE_LABEL[buy.sample_confidence ?? ""] ?? "";
+  const lowConfidence = buy.sample_confidence === "insufficient" || buy.sample_confidence === "low";
+  const statusLine = buy.sample === 0
+    ? "暂无买入样本"
+    : buy.dominant_label
+      ? `主导手法：${buy.dominant_label}（${formatRatePct(buy.dominant_share, 1)}）`
+      : buy.mixed
+        ? `风格混杂/分散，不以单一标签归纳${buy.top_label ? `；首位为「${buy.top_label}」${formatRatePct(buy.top_share, 1)}` : ""}`
+        : buy.top_label
+          ? `${lowConfidence ? "样本不足/有限，暂不归纳主导手法" : "未形成单一主导"}；首位：${buy.top_label}（${formatRatePct(buy.top_share, 1)}）`
+          : "暂无买入样本";
+  const shapes = buy.board_shapes ?? [];
+  const shapeSample = buy.limit_up_shape_sample ?? 0;
+  const bothCount = buy.both_side_count ?? null;
+  const ditianCount = buy.ditian_count ?? null;
+  const stShare = buy.st_share ?? null;
+  return (
+    <div className="rounded-lg border border-border/60 bg-card/40 p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-xs font-medium">买入手法偏好</h3>
+        <span className="text-[11px] text-muted-foreground">
+          样本 {formatCount(buy.sample)} 次{confidence ? ` · ${confidence}` : ""}
+          {buy.unmatched > 0 ? ` · 未计入 ${formatCount(buy.unmatched)} 条（无日线）` : ""}
+        </span>
+      </div>
+      <p className="mt-1 text-[11px] text-muted-foreground">{statusLine}</p>
+      <div className="mt-2">
+        <StyleBucketList buckets={buy.categories} colors={STYLE_CATEGORY_COLOR} ariaLabel="买入手法分布" />
+      </div>
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        <StyleMetric label="涨停日买入占比" value={formatRatePct(buy.limit_up_share, 1)} />
+        <StyleMetric label="涨停平均连板" value={buy.avg_limit_up_boards === null ? "—" : `${formatLagDays(buy.avg_limit_up_boards, 2)} 板`} />
+        <StyleMetric label="参与当日最高板" value={formatRatePct(buy.leader_share, 1)} />
+      </div>
+      {shapeSample > 0 && shapes.length > 0 && (
+        <div className="mt-3 border-t border-border/60 pt-2">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div>
+              <p className="mb-1 text-[11px] text-muted-foreground">涨停日板型（样本 {formatCount(shapeSample)} 次）</p>
+              <StyleBucketList buckets={shapes} colors={STYLE_BOARD_SHAPE_COLOR} hideZero ariaLabel="涨停日板型" />
+            </div>
+            <div>
+              <p className="mb-1 text-[11px] text-muted-foreground">其他属性</p>
+              <div className="grid grid-cols-2 gap-2">
+                <StyleMetric
+                  label={`同日双向榜${bothCount === null ? "" : `（${formatCount(bothCount)} 次）`}`}
+                  value={formatRatePct(buy.both_side_share ?? null, 1)}
+                />
+                <StyleMetric label="20cm 占比" value={formatRatePct(buy.twenty_cm_share ?? null, 1)} />
+                <StyleMetric label="次新股占比" value={formatRatePct(buy.new_stock_share ?? null, 1)} />
+                <StyleMetric label="地天板次数" value={ditianCount === null ? "—" : `${formatCount(ditianCount)} 次`} />
+                {stShare !== null && stShare > 0 && (
+                  <StyleMetric label="ST 占比" value={formatRatePct(stShare, 1)} />
+                )}
+              </div>
+            </div>
           </div>
         </div>
+      )}
+      <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">{buy.note}</p>
+    </div>
+  );
+}
+
+function SellStyleBlock({ sell }: { sell: LhbSeatSellStyle }) {
+  return (
+    <div className="rounded-lg border border-border/60 bg-card/40 p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-xs font-medium">卖出节奏与可观察持有</h3>
+        <span className="text-[11px] text-muted-foreground">
+          卖出样本 {formatCount(sell.sample)} 次 · 买入样本 {formatCount(sell.buy_sample)} 次
+        </span>
       </div>
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        <StyleMetric
+          label="可见次日卖出率"
+          value={formatRatePct(sell.next_day_sell.rate, 1)}
+          tone={sell.next_day_sell.rate !== null && sell.next_day_sell.rate >= 0.25 ? "text-warning" : undefined}
+        />
+        <StyleMetric label="平均可观察持有" value={sell.avg_hold_days === null ? "—" : `${formatLagDays(sell.avg_hold_days, 2)} 日`} />
+        <StyleMetric label="中位可观察持有" value={sell.median_hold_days === null ? "—" : `${formatLagDays(sell.median_hold_days, 2)} 日`} />
+      </div>
+      <p className="mt-2 text-[11px] text-muted-foreground">
+        买入后下一次进入卖出榜的间隔（次日卖出 {formatCount(sell.next_day_sell.count)} / {formatCount(sell.buy_sample)} 次买入）
+      </p>
+      <div className="mt-1">
+        <StyleBucketList buckets={sell.hold_buckets} colors={HOLD_BAR_COLOR} ariaLabel="可观察持有间隔" />
+      </div>
+      <p className="mt-2 text-[11px] text-muted-foreground">卖出日状态（卖出当日行情）</p>
+      <div className="mt-1">
+        <StyleBucketList buckets={sell.sell_day_buckets} colors={SELL_DAY_BAR_COLOR} hideZero ariaLabel="卖出日状态" />
+      </div>
+      <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">{sell.note}</p>
+    </div>
+  );
+}
+
+export function StyleSection({ style }: { style: LhbSeatDetail["style"] }) {
+  const buy = style.buy_style;
+  const sell = style.sell_style;
+  const allPeriods = style.periods ?? [];
+  const periods = allPeriods.filter((p) => p.buy_sample >= 5);
+  const hiddenPeriods = allPeriods.length - periods.length;
+  const drift = style.drift;
+  const granLabel = GRANULARITY_LABEL[style.period_granularity ?? "half_year"] ?? "半年";
+  const spanText = typeof style.period_span_months === "number" ? `样本区间 ${style.period_span_months} 个月` : "样本区间 —";
+  const hasStyleDetail = Boolean(buy && sell && (buy.available || sell.available || buy.sample > 0 || sell.sample > 0));
+  return (
+    <Section title="席位风格" icon={Activity}>
+      <p className="mb-2 text-[11px] leading-relaxed text-muted-foreground">
+        席位是营业部通道，不代表固定个人，同一通道可能由不同资金使用，不同市场环境下手法也可能变化；以下按{ granLabel }自适应分段，只用单日榜的买入榜 / 卖出榜事件统计。
+        只描述历史行为，不预测未来，不构成投资建议。
+      </p>
+      {buy && sell && hasStyleDetail ? (
+        <>
+          <div className="mb-3 flex flex-wrap items-center gap-1.5" aria-label="席位风格标签">
+            {buy.tags.map((t) => (
+              <span key={`buy-${t}`} className={cn("rounded border px-1.5 py-0.5 text-[11px]", styleTagClass(t))}>{t}</span>
+            ))}
+            {sell.tags.map((t) => (
+              <span key={`sell-${t}`} className={cn("rounded border px-1.5 py-0.5 text-[11px]", styleTagClass(t))}>{t}</span>
+            ))}
+          </div>
+          <div className="grid gap-3 lg:grid-cols-2">
+            <BuyStyleBlock buy={buy} />
+            <SellStyleBlock sell={sell} />
+          </div>
+          <div className="mt-3 rounded-lg border border-border/60 bg-card/40 p-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-xs font-medium">风格变化（按{granLabel}）</h3>
+              <span className="text-[11px] text-muted-foreground">{spanText} · 最近阶段 vs 更早历史</span>
+            </div>
+            {drift && (
+              <p className={cn(
+                "mt-1 text-[11px] leading-relaxed",
+                drift.detected || drift.level === "drift" || drift.level === "warning" ? "text-warning" : "text-muted-foreground",
+              )}>
+                {drift.note}
+              </p>
+            )}
+            {periods.length > 0 ? (
+              <div className="mt-2 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+                  {STYLE_CATEGORY_KEYS.map(([key, label]) => (
+                    <span key={key} className="inline-flex items-center gap-1">
+                      <span className={cn("inline-block h-2 w-2 rounded-sm", STYLE_CATEGORY_COLOR[key])} aria-hidden="true" />{label}
+                    </span>
+                  ))}
+                </div>
+                {periods.map((p) => <PeriodStyleRow key={p.period} p={p} />)}
+                {hiddenPeriods > 0 && (
+                  <p className="text-[11px] text-muted-foreground">另有 {hiddenPeriods} 个时间段买入样本少于 5 次，未列出。</p>
+                )}
+              </div>
+            ) : (
+              <p className="mt-2 text-[11px] text-muted-foreground">暂无可展示的分阶段样本。</p>
+            )}
+          </div>
+        </>
+      ) : (
+        <p role="status" className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+          {buy?.note || "暂无席位风格统计（历史库缺少日线 daily 数据）。"}
+        </p>
+      )}
+      <details className="mt-4 rounded-lg border border-border/60 bg-card/30 p-3">
+        <summary className="cursor-pointer text-xs font-medium text-muted-foreground">基础画像：板块分布与平均指标</summary>
+        <div className="mt-3 grid gap-4 lg:grid-cols-2">
+          <div>
+            <p className="mb-1.5 text-xs font-medium">板块类型分布</p>
+            {style.board_types.length === 0 ? (
+              <p className="text-[11px] text-muted-foreground">没有板块类型分布数据。</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {style.board_types.map((b, i) => (
+                  <li key={`${b.label}-${i}`}>
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span>{b.label || "—"}</span>
+                      <span className="font-mono text-muted-foreground">{formatCount(b.count)} 次 · {formatRatePct(b.share, 1)}</span>
+                    </div>
+                    <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded bg-muted/50" aria-hidden="true">
+                      <div className="h-full rounded bg-primary/70" style={{ width: `${shareWidth(b.share)}%` }} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {style.labels.length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {style.labels.map((l) => (
+                  <span key={l.key} className="rounded border border-border/60 bg-muted/30 px-1.5 py-0.5 text-[11px]">
+                    <span className="text-muted-foreground">{l.label}：</span>{l.value}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <div>
+            <p className="mb-1.5 text-xs font-medium">平均指标</p>
+            <div className="grid grid-cols-2 gap-2">
+              <StyleMetric label="平均上榜涨跌幅" value={formatPct(style.avg_pct_chg)} tone={pctColor(style.avg_pct_chg)} />
+              <StyleMetric label="平均换手率" value={formatPlainPct(style.avg_turnover)} />
+              <StyleMetric label="平均流通市值" value={formatMoney(style.avg_float_market_cap)} />
+              <StyleMetric label="平均买入额" value={formatMoney(style.avg_buy_amount)} tone={BUY_TEXT} />
+              <StyleMetric label="平均净额" value={formatSignedMoney(style.avg_net_amount)} tone={moneyColor(style.avg_net_amount)} />
+            </div>
+          </div>
+        </div>
+      </details>
     </Section>
   );
 }

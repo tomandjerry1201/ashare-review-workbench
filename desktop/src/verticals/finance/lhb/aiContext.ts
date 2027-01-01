@@ -130,6 +130,96 @@ function pairStatLine(label: string, x: LhbPairStats): string {
     + `平均滞后 ${formatLagDays(x.avg_lag_days)} 交易日 / 最大滞后 ${formatLagDays(x.max_lag_days)} 交易日 / 最近 ${formatDate(x.last_date)}`;
 }
 
+const STYLE_CONFIDENCE_LABEL: Record<string, string> = {
+  insufficient: "样本不足",
+  low: "低可信（10–19 次）",
+  medium: "中等可信（20–49 次）",
+  medium_high: "中高可信（50–99 次）",
+  high: "高可信（≥100 次）",
+};
+const STYLE_GRANULARITY_LABEL: Record<string, string> = { month: "月", quarter: "季度", half_year: "半年" };
+const STYLE_DRIFT_LEVEL_LABEL: Record<string, string> = {
+  drift: "已确认变化",
+  warning: "待确认变化",
+  stable: "未检测到主导切换",
+  insufficient: "样本不足未判断",
+  mixed: "混杂/汇总通道不判断",
+};
+
+function seatStyleContextLines(st: LhbSeatDetail["style"]): string[] {
+  const lines: string[] = [];
+  const buy = st.buy_style;
+  const sell = st.sell_style;
+  if (!buy) {
+    lines.push("席位风格：当前接口未返回买入手法/卖出节奏明细，仅有板块分布与均值。");
+    return lines;
+  }
+  const cats = buy.categories.length
+    ? buy.categories.map((c) => `${c.label || "—"} ${formatCount(c.count)} 次（${formatRatePct(c.share)}）`).join("、")
+    : "—";
+  const buyMode = buy.dominant_label
+    ? `主导手法 ${buy.dominant_label}（${formatRatePct(buy.dominant_share)}）`
+    : buy.mixed
+      ? `风格混杂/分散，无单一主导${buy.top_label ? `（首位 ${buy.top_label} ${formatRatePct(buy.top_share)}）` : ""}`
+      : buy.top_label
+        ? `未形成单一主导（首位 ${buy.top_label} ${formatRatePct(buy.top_share)}）`
+        : "样本不足，暂不归纳主导手法";
+  const confidence = buy.sample_confidence ? STYLE_CONFIDENCE_LABEL[buy.sample_confidence] ?? "" : "";
+  lines.push(
+    `席位风格·买入手法（单日榜买入榜净买入样本 ${formatCount(buy.sample)} 次`
+    + `${confidence ? `，${confidence}` : ""}`
+    + `${buy.unmatched ? `，另有 ${formatCount(buy.unmatched)} 条无日线未计入` : ""}）：`
+    + `${cats}；${buyMode}；涨停日买入占比 ${formatRatePct(buy.limit_up_share)}；`
+    + `涨停买入平均连板 ${buy.avg_limit_up_boards === null ? "—" : buy.avg_limit_up_boards}；`
+    + `参与当日最高板占比 ${formatRatePct(buy.leader_share)}；标签：${buy.tags.join("、") || "—"}。`,
+  );
+  if (buy.board_shapes?.length && (buy.limit_up_shape_sample ?? 0) > 0) {
+    const shapes = buy.board_shapes
+      .map((b) => `${b.label} ${formatCount(b.count)} 次（${formatRatePct(b.share)}）`)
+      .join("、");
+    lines.push(
+      `席位风格·涨停板型（涨停日买入样本 ${formatCount(buy.limit_up_shape_sample ?? 0)} 次）：${shapes}；`
+      + `同日双向榜 ${formatCount(buy.both_side_count ?? 0)} 次（${formatRatePct(buy.both_side_share ?? null)}）；`
+      + `地天板 ${formatCount(buy.ditian_count ?? 0)} 次（${formatRatePct(buy.ditian_share ?? null)}）；`
+      + `20cm 占比 ${formatRatePct(buy.twenty_cm_share ?? null)}；次新股占比 ${formatRatePct(buy.new_stock_share ?? null)}；`
+      + `ST 占比 ${formatRatePct(buy.st_share ?? null)}。`,
+    );
+  }
+  if (sell) {
+    const hold = sell.hold_buckets.map((b) => `${b.label} ${formatCount(b.count)} 次（${formatRatePct(b.share)}）`).join("、") || "—";
+    const sellDay = sell.sell_day_buckets
+      .filter((b) => b.count > 0)
+      .map((b) => `${b.label} ${formatCount(b.count)} 次（${formatRatePct(b.share)}）`)
+      .join("、") || "—";
+    lines.push(
+      `席位风格·卖出节奏（单日榜卖出榜净卖出样本 ${formatCount(sell.sample)} 次；买入样本 ${formatCount(sell.buy_sample)} 次）：`
+      + `可见次日卖出 ${formatCount(sell.next_day_sell.count)} 次（${formatRatePct(sell.next_day_sell.rate)}）；`
+      + `可观察持有间隔：${hold}；观察样本 ${formatCount(sell.observed_sample)} 次，`
+      + `平均 ${sell.avg_hold_days === null ? "—" : `${formatLagDays(sell.avg_hold_days, 2)} 交易日`} / `
+      + `中位 ${sell.median_hold_days === null ? "—" : `${formatLagDays(sell.median_hold_days, 2)} 交易日`}；`
+      + `卖出日状态：${sellDay}；标签：${sell.tags.join("、") || "—"}。`,
+    );
+  }
+  const periods = st.periods ?? [];
+  const granLabel = STYLE_GRANULARITY_LABEL[st.period_granularity ?? "half_year"] ?? "半年";
+  if (periods.length) {
+    const shown = periods.filter((p) => p.buy_sample >= 5);
+    const tail = shown.slice(-8);
+    const periodText = tail.length
+      ? tail.map((p) => `${p.label}（n=${formatCount(p.buy_sample)}）首位 ${p.top_label || "—"} ${formatRatePct(p.top_share)} / 次日卖出 ${formatRatePct(p.next_day_sell_rate)}`).join("；")
+      : `无买入样本≥5 的${granLabel}阶段`;
+    const span = typeof st.period_span_months === "number" ? `${st.period_span_months} 个月` : "—";
+    lines.push(`席位风格·分阶段（样本区间 ${span}，按${granLabel}自适应分段；最新 ${tail.length} 个样本≥5 的阶段；首位手法 / 次日卖出率）：${periodText}。`);
+  }
+  if (st.drift) {
+    const levelKey = st.drift.level ?? (st.drift.detected ? "drift" : "stable");
+    lines.push(`席位风格变化（${STYLE_DRIFT_LEVEL_LABEL[levelKey] ?? "—"}）：${st.drift.note.replace(/^风格变化：/, "")}`);
+  }
+  if (buy.note) lines.push(`席位风格口径：${buy.note}`);
+  if (sell?.note) lines.push(`卖出节奏口径：${sell.note}`);
+  return lines;
+}
+
 export function seatAiContext(
   detail: LhbSeatDetail,
   trades: LhbSeatTradesResult | null | undefined,
@@ -156,10 +246,11 @@ export function seatAiContext(
   const boards = st.board_types.map((b) => `${b.label || "—"} ${formatCount(b.count)} 次（占比 ${formatRatePct(b.share)}）`).join("、") || "—";
   const labels = st.labels.map((l) => `${l.label}=${l.value}`).join("；") || "—";
   preTrade.push(
-    `买入风格：板块分布 ${boards}；平均上榜涨跌幅 ${formatPct(st.avg_pct_chg)}；平均换手率 ${formatPlainPct(st.avg_turnover)}；`
+    `席位风格·基础画像：板块分布 ${boards}；平均上榜涨跌幅 ${formatPct(st.avg_pct_chg)}；平均换手率 ${formatPlainPct(st.avg_turnover)}；`
     + `平均流通市值 ${formatMoney(st.avg_float_market_cap)}；平均买入额 ${formatMoney(st.avg_buy_amount)}；平均净额 ${formatSignedMoney(st.avg_net_amount)}；`
     + `特征标签：${labels}。`,
   );
+  for (const line of seatStyleContextLines(st)) preTrade.push(line);
 
   preTrade.push(
     `赚钱效应与溢价（只统计该席位买入的股票-日，东财上榜后 N 日涨跌幅口径）：`
@@ -313,7 +404,7 @@ export function dailyDraftPrompt(date?: string | null): string {
 }
 
 export function seatDraftPrompt(seatName: string): string {
-  return `请基于本页数据分析龙虎榜席位「${seatName}」：结合席位摘要、买入风格、上榜后溢价分布、偏爱股池与联动席位，并结合共同活动时间线（含卖出）区分事实与推断，归纳其历史行为特征、样本局限与数据缺口。${LHB_DRAFT_RULES}`;
+  return `请基于本页数据分析龙虎榜席位「${seatName}」：结合席位摘要、席位风格（买入板位偏好、卖出节奏与可观察持有、分阶段变化）、上榜后溢价分布、偏爱股池与联动席位，并结合共同活动时间线（含卖出）区分事实与推断，归纳其历史行为特征、风格变化、样本局限与数据缺口。${LHB_DRAFT_RULES}`;
 }
 
 export function relationsDraftPrompt(seatName: string, windowDays: number = LHB_DEFAULT_WINDOW): string {
@@ -346,7 +437,7 @@ export const SEATS_AI_SUGGESTIONS = [
 ];
 
 export const SEAT_AI_SUGGESTIONS = [
-  "该席位的买入风格与溢价分布有什么特征？",
+  "该席位的席位风格（买入板位、卖出节奏、风格变化）与溢价分布有什么特征？",
   "偏爱股池里反复买入的股票有哪些共性与样本局限？",
   "联动席位的滞后天数应如何核对，有哪些数据缺口？",
 ];
