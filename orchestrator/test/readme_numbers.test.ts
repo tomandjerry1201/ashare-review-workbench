@@ -78,12 +78,18 @@ test("README 栏目数和栏目名跟左侧导航一致", () => {
   // 表里每个叶子页面一行（三级栏目写「二级 / 三级」）；只有一个页面的栏目写「—」；板块合成一行「N 个板块」
   const sectorCount = JSON.parse(read("desktop/src/verticals/finance/data/sectors.json")).sectors.length;
   const rowsUnder = (node: typeof NAV_SECTIONS[number], top: string, path: string[]): string[][] => {
-    if (node.children?.length) return node.children.flatMap((c) => rowsUnder(c, top, [...path, node.label]));
+    const direct = node.pages.map((p) => [top, [...path, node.label, p.label].join(" / ")]);
+    if (node.children?.length) {
+      return [...direct, ...node.children.flatMap((c) => rowsUnder(c, top, [...path, node.label]))];
+    }
     if (node.listsSectors) return [[top, [...path, node.label, `${sectorCount} 个板块`].join(" / ")]];
-    return node.pages.map((p) => [top, [...path, node.label, p.label].join(" / ")]);
+    return direct;
   };
   const rows = NAV_SECTIONS.flatMap((s) => {
-    if (s.children?.length) return s.children.flatMap((c) => rowsUnder(c, s.label, []));
+    if (s.children?.length) {
+      // 节点同时有直接页面和子分组（如「复盘」下直接页面 + 「龙虎榜」分组）时两者都列
+      return [...s.pages.map((p) => [s.label, p.label]), ...s.children.flatMap((c) => rowsUnder(c, s.label, []))];
+    }
     if (!isGroup(s)) return [[s.label, "—"]];
     return s.pages.map((p) => [s.label, p.label]);
   });

@@ -38,6 +38,9 @@ import type { PlatformHotView } from "./platformHot.ts";
 import type {
   ChartMode, LinkagePool, LinkageRun, PoolFilter, PoolKey, StockChartResult, StockLinkageResult, StockReviewResult,
 } from "../stockReview/types.ts";
+import type {
+  LhbDailyResult, LhbPairResult, LhbSeatDetail, LhbSeatRelationsResult, LhbSeatsResult, LhbSeatTradesResult, LhbStockResult, LhbWatchResult,
+} from "../lhb/types.ts";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -591,6 +594,67 @@ export const backend = {
   /** 在时点窗口里手动存一张快照(窗口外后端会说哪几个时间能存) */
   shortlineIntradayCapture: <T>() =>
     call<T>("/view/shortline_intraday", { method: "POST", body: JSON.stringify({ action: "capture" }) }),
+
+  /**
+   * 龙虎榜视图(后端见 orchestrator/src/finance/lhb/):每日榜单 / 个股上榜明细 / 席位列表 /
+   * 席位详情 / 席位交易明细 / 联动席位 / 双席位对比 / 关注提醒。金额单位均为元。
+   * 分页参数按后端契约拼 `page_size`。
+   */
+  lhbDaily: (opts: { date?: string } = {}, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (opts.date) qs.set("date", opts.date);
+    const s = qs.toString();
+    return call<LhbDailyResult>(`/view/lhb_daily${s ? `?${s}` : ""}`, { signal });
+  },
+  lhbStock: (opts: { date: string; code: string }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ date: opts.date, code: opts.code });
+    return call<LhbStockResult>(`/view/lhb_stock?${qs}`, { signal });
+  },
+  lhbSeats: (opts: { q?: string; page?: number; pageSize?: number; sort?: string; order?: "asc" | "desc" } = {}, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (opts.q !== undefined) qs.set("q", opts.q);
+    if (opts.page !== undefined) qs.set("page", String(opts.page));
+    if (opts.pageSize !== undefined) qs.set("page_size", String(opts.pageSize));
+    if (opts.sort) qs.set("sort", opts.sort);
+    if (opts.order) qs.set("order", opts.order);
+    const s = qs.toString();
+    return call<LhbSeatsResult>(`/view/lhb_seats${s ? `?${s}` : ""}`, { signal });
+  },
+  lhbSeat: (opts: { seat: string }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ seat: opts.seat });
+    return call<LhbSeatDetail>(`/view/lhb_seat?${qs}`, { signal });
+  },
+  lhbSeatTrades: (opts: {
+    seat: string; from?: string; to?: string; side?: "all" | "buy" | "sell"; page?: number; pageSize?: number;
+  }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ seat: opts.seat });
+    if (opts.from) qs.set("from", opts.from);
+    if (opts.to) qs.set("to", opts.to);
+    if (opts.side) qs.set("side", opts.side);
+    if (opts.page !== undefined) qs.set("page", String(opts.page));
+    if (opts.pageSize !== undefined) qs.set("page_size", String(opts.pageSize));
+    return call<LhbSeatTradesResult>(`/view/lhb_seat_trades?${qs}`, { signal });
+  },
+  lhbSeatRelations: (opts: { seat: string; limit?: number; window?: number }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ seat: opts.seat });
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    if (opts.window !== undefined) qs.set("window", String(opts.window));
+    return call<LhbSeatRelationsResult>(`/view/lhb_seat_relations?${qs}`, { signal });
+  },
+  lhbPair: (opts: { a: string; b: string; window?: number }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ a: opts.a, b: opts.b });
+    if (opts.window !== undefined) qs.set("window", String(opts.window));
+    return call<LhbPairResult>(`/view/lhb_pair?${qs}`, { signal });
+  },
+  lhbWatch: (opts: { date?: string } = {}, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (opts.date) qs.set("date", opts.date);
+    const s = qs.toString();
+    return call<LhbWatchResult>(`/view/lhb_watch${s ? `?${s}` : ""}`, { signal });
+  },
+  /** 关注 / 取消关注席位(写操作);调用方随后重读 lhbWatch 拿最新关注与命中 */
+  lhbWatchAct: (body: { action: "watch"; seat: string; note?: string } | { action: "unwatch"; id?: string; seat?: string }) =>
+    call<LhbWatchResult | { ok: boolean }>("/view/lhb_watch", { method: "POST", body: JSON.stringify(body) }),
 
   /**
    * 交易日志(个人交易数据,不进 AI):主视图一次给全(流水切成的交易、分组、风险与纪律、复查清单、模式卡、设置),

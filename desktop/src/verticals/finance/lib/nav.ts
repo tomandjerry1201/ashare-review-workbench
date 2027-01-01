@@ -12,6 +12,7 @@
  * 顺序按炒股的人每天的先后：先看自己的股票怎么样（首页），再复盘，再看新闻热榜、做产业研究；
  * 候选池放研究工具最后。事件日历和提醒各自是一级栏目（不再挂在「我的股票」下面）。
  * Ashare Review Workbench 偏短线：复盘一组里情绪复盘排第一，点「复盘」直接进情绪复盘；
+ * 复盘下再分一组「龙虎榜」（每日榜单 / 席位列表 / 席位详情 / 关注提醒）。
  * 首页和复盘之间加「盯盘」一组（实时动态 / 竞价与盘中），盘中先看这里；
  * 「交易日志」把自选、持仓放在最左边（点组名默认进自选），后面才是交易记录（页内再分记录 / 风险与纪律 / 复查 / 模式卡）。
  */
@@ -52,6 +53,13 @@ export const NAV_SECTIONS: NavSection[] = [
     { to: "/stock-review", label: "个股复盘", icon: "CandlestickChart" },
     { to: "/stock-linkage", label: "分时联动", icon: "Radar" },
     { to: "/daily-review", label: "每日复盘", icon: "Activity" },
+  ], children: [
+    { label: "龙虎榜", icon: "Radar", pages: [
+      { to: "/lhb/daily", label: "每日榜单", icon: "CalendarDays" },
+      { to: "/lhb/seats", label: "席位列表", icon: "ListFilter" },
+      { to: "/lhb/seat", label: "席位详情", icon: "CandlestickChart" },
+      { to: "/lhb/watch", label: "关注提醒", icon: "Bell" },
+    ] },
   ] },
   { label: "交易日志", icon: "BookOpenCheck", pages: [
     { to: "/watchlist", label: "自选", icon: "Star" },

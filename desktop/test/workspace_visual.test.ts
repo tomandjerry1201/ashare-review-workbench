@@ -16,6 +16,8 @@ test("侧栏两级：一级栏目固定顺序、二级收进组里、设置固�
     ["事件日历"], ["提醒"], ["设置"],
   ]);
   assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "产业研究")!.children!.map((s) => s.label), ["板块研究", "产业资讯", "研究工具", "资料库"]);
+  assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "复盘")!.children!.map((s) => s.label), ["龙虎榜"]);
+  assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "复盘")!.children![0]!.pages.map((p) => p.to), ["/lhb/daily", "/lhb/seats", "/lhb/seat", "/lhb/watch"]);
   assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "产业研究")!.children!.map((s) => s.pages.map((p) => p.label)), [
     [], ["资讯雷达", "产业信号"], ["个股深挖", "多空辩论", "回测", "候选池"], ["我的研报", "研究记录"],
   ]);

@@ -33,9 +33,11 @@ test("首页保留工作流入口，聊天已开放实际联网与取数能力",
     const entries = [...s.pages.map((p) => p.to), ...(s.children ?? []).map((c) => sectionHome(c))];
     for (const to of entries) assert.ok(group.features.some((f) => f.to === to), `首页「${s.label}」缺 ${to}`);
   }
+  const routePaths = [...router.matchAll(/path: "([^"]+)"/g)].map((m) => m[1]!);
+  const matchesRoute = (path: string) => routePaths.some((rp) => rp === path || (rp.endsWith("/:tab") && path.startsWith(`${rp.slice(0, -5)}/`)));
   for (const feature of features) {
     const path = feature.to.split("?")[0]!;
-    assert.ok(router.includes(`path: "${path}"`), feature.to);
+    assert.ok(matchesRoute(path), feature.to);
     assert.ok(navPageOf(path), `${feature.to} 在侧栏里找不到所属栏目`);
   }
   const home = readFileSync(new URL("../src/verticals/finance/pages/Home.tsx", import.meta.url), "utf8");

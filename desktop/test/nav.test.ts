@@ -49,6 +49,29 @@ test("当前页归属：本身和子路径都算它，首页只认 /，认不出
   assert.equal(navTitle("/stock-linkage"), "分时联动");
   assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "复盘")!.pages.map((p) => p.to), ["/shortline", "/stock-review", "/stock-linkage", "/daily-review"]);
   assert.equal(sectionHome(NAV_SECTIONS.find((s) => s.label === "复盘")!), "/shortline", "点复盘仍默认进情绪复盘");
+  // 复盘下的二级分组「龙虎榜」：4 个三级页面，图标都已登记
+  const review = NAV_SECTIONS.find((s) => s.label === "复盘")!;
+  assert.deepEqual(review.children?.map((c) => c.label), ["龙虎榜"]);
+  const lhb = review.children![0]!;
+  assert.equal(lhb.icon, "Radar");
+  assert.ok(isGroup(lhb), "龙虎榜下有 4 个页面，是分组");
+  assert.deepEqual(lhb.pages.map((p) => p.to), ["/lhb/daily", "/lhb/seats", "/lhb/seat", "/lhb/watch"]);
+  assert.deepEqual(lhb.pages.map((p) => p.label), ["每日榜单", "席位列表", "席位详情", "关注提醒"]);
+  assert.deepEqual(lhb.pages.map((p) => p.icon), ["CalendarDays", "ListFilter", "CandlestickChart", "Bell"]);
+  assert.ok(isNavIcon(lhb.icon));
+  for (const p of lhb.pages) assert.ok(isNavIcon(p.icon), `${p.label} 的图标「${p.icon}」没登记`);
+  assert.equal(sectionHome(lhb), "/lhb/daily");
+  assert.equal(navPageOf("/lhb/daily")?.section.label, "复盘");
+  assert.equal(navPageOf("/lhb/daily")?.page.label, "每日榜单");
+  assert.equal(navPageOf("/lhb/seats")?.page.to, "/lhb/seats");
+  assert.deepEqual(navPageOf("/lhb/seats")?.trail.map((x) => x.label), ["复盘", "龙虎榜"]);
+  assert.equal(navPageOf("/lhb/seat")?.page.label, "席位详情");
+  assert.equal(navPageOf("/lhb/seat")?.page.to, "/lhb/seat");
+  assert.equal(navPageOf("/lhb/watch")?.page.label, "关注提醒");
+  assert.equal(navTitle("/lhb/daily"), "每日榜单");
+  assert.equal(navTitle("/lhb/watch"), "关注提醒");
+  assert.equal(navPageOf("/lhbad"), null, "前缀相同的别的地址不算龙虎榜");
+  assert.equal(navPageOf("/lhb"), null, "未指定分页的 /lhb 由路由重定向到每日榜单");
   // 前缀相同但不是子路径的不能算进去（/notes 不是 /no 的子页）
   assert.equal(navPageOf("/intelx"), null);
   assert.equal(navPageOf("/stock-data"), null);
