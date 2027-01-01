@@ -3,4 +3,14 @@
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 node "$ROOT/scripts/check-node.mjs"
+# 默认相对仓库根定位数据：历史行情库在 projects 同级的 data 目录（../../data/astock/astock.db），
+# 持久状态在仓库内 .local/state；环境变量已设置时不覆盖。
+if [ -z "${ASTOCK_HISTORY_DB:-}" ] && [ -f "$ROOT/../../data/astock/astock.db" ]; then
+  ASTOCK_HISTORY_DB="../../data/astock/astock.db"
+  export ASTOCK_HISTORY_DB
+fi
+if [ -z "${VRA_STATE_DIR:-}" ]; then
+  VRA_STATE_DIR=".local/state"
+  export VRA_STATE_DIR
+fi
 exec node "$ROOT/orchestrator/src/startup.ts" "$@"

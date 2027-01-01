@@ -43,10 +43,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
 ENV_DB = "ASTOCK_HISTORY_DB"
 ENV_LOCK = "ASTOCK_HISTORY_LOCK_FILE"
 ENV_TOKEN = "ASTOCK_MAINTENANCE_LOCK_TOKEN"
-DEFAULT_DB = Path("/mnt/storage/data/astock/astock.db")
+# 相对仓库推导：projects 同级的 data 目录（../../data/astock/astock.db），不写死机器路径
+DEFAULT_DB = (REPO_ROOT.parents[1] / "data" / "astock" / "astock.db").resolve()
 DEFAULT_TTL_MINUTES = 240
 STALE_UNPARSEABLE_MS = 2 * 60 * 60 * 1000
 

@@ -101,7 +101,10 @@ if [ -n "${DAILY_UPDATE_STAGES_OVERRIDE:-}" ]; then STAGES="$DAILY_UPDATE_STAGES
 is_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
 
 # ---------------------------------------------------------------- 配置（默认生产安全值）
-DB="${DAILY_UPDATE_DB_PATH:-${ASTOCK_HISTORY_DB:-/mnt/storage/data/astock/astock.db}}"
+# 默认库路径相对仓库推导：projects 同级的 data 目录（../../data/astock/astock.db），不写死机器路径
+PARENT_DIR="$(cd -- "$REPO_ROOT/../.." && pwd)"
+DEFAULT_DB="$PARENT_DIR/data/astock/astock.db"
+DB="${DAILY_UPDATE_DB_PATH:-${ASTOCK_HISTORY_DB:-$DEFAULT_DB}}"
 SERVICE="${DAILY_UPDATE_SERVICE:-ashare-review-workbench.service}"
 STATE_BASE="${VRA_STATE_DIR:-$REPO_ROOT/.local/state}"
 STATE_DIR="${DAILY_UPDATE_STATE_DIR:-$STATE_BASE/daily-update}"

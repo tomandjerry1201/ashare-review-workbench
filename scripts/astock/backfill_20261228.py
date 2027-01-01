@@ -10,8 +10,8 @@ Sources (registered data-access sources only):
     reads or writes any TDX key, and does not use eastmoney data as a substitute for the pools
 
 Archive (raw/extracted, resumable, incl. tdx_pools copy): .local/history/astock_backfill_20261228/
-Database: /mnt/storage/data/astock/astock.db (DuckDB 2.x)
-Backup before first write: /mnt/storage/data/astock/astock.db.bak-20261228-prebackfill
+Database: <projects>/../data/astock/astock.db (DuckDB 2.x; 相对仓库根 ../../data/astock/astock.db)
+Backup before first write: <db>.bak-20261228-prebackfill
 
 Usage:
   # Requires a DuckDB 2.x Python package (e.g. duckdb 2.0.1) importable by the interpreter.
@@ -52,7 +52,8 @@ sys.dont_write_bytecode = True
 
 TZ_CST = timezone(timedelta(hours=8))
 TARGET_DATES = ["2026-12-25", "2026-12-28"]
-DEFAULT_DB = Path("/mnt/storage/data/astock/astock.db")
+# 相对仓库推导：projects 同级的 data 目录（../../data/astock/astock.db），不写死机器路径
+DEFAULT_DB = (REPO_ROOT.parents[1] / "data" / "astock" / "astock.db").resolve()
 DEFAULT_ARCHIVE = REPO_ROOT / ".local" / "history" / "astock_backfill_20261228"
 BACKUP_SUFFIX = ".bak-20261228-prebackfill"
 

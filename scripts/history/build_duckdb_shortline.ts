@@ -3,7 +3,7 @@
  * 幂等生成 DuckDB 历史库的短线派生表(app_daily_readings / app_settled_pool)。
  *
  * 用法(仅在维护窗口执行,先停服务;脚本会自行获取/释放 <db>.maintenance.lock):
- *   node scripts/history/build_duckdb_shortline.ts --db /mnt/storage/data/astock/astock.db
+ *   node scripts/history/build_duckdb_shortline.ts --db ../../data/astock/astock.db
  *   node scripts/history/build_duckdb_shortline.ts --db <副本.db> --start 2026-12-01 --end 2026-12-28
  *   node scripts/history/build_duckdb_shortline.ts --db <副本.db> --dry-run
  *
