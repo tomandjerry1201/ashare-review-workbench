@@ -598,6 +598,66 @@ function periodFixtureStatements(): string[] {
   return [...ddl(), insertSql("lhb_seats", SEAT_COLS, seats)];
 }
 
+// -------------------- 席位风格夹具(日线连板/触板/涨跌幅、卖出配对、无日线未匹配)
+
+const STYLE_SEAT = "示例证券股份有限公司风格营业部";
+const STYLE_DATES = [
+  "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24",
+  "2026-12-25", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31",
+];
+
+function styleFixtureStatements(): string[] {
+  interface StyleDaily {
+    d: string; code: string; pct: number; open: number; high: number; low: number; pre: number;
+    lup: number; ldp: number; lu: number; ldf: number;
+  }
+  const daily: StyleDaily[] = [];
+  const base = { pre: 10, lup: 10, ldp: 9, ldf: 0 };
+  // 000304:从 12-17 起连续 11 个交易日一字涨停,用于全市场最高板(12-30 为 10 板)
+  for (const d of STYLE_DATES) {
+    daily.push({ ...base, d, code: "000304", pct: 10, open: 10, high: 10, low: 10, lu: 1 });
+  }
+  // 000301:12-24/25/28 三连板(换手/T字/换手板);12-29 触板未封;12-30 下跌
+  daily.push({ ...base, d: "2026-12-24", code: "000301", pct: 10, open: 9.5, high: 10, low: 9.4, lu: 1 });
+  daily.push({ ...base, d: "2026-12-25", code: "000301", pct: 10, open: 10, high: 10, low: 9.8, lu: 1 });
+  daily.push({ ...base, d: "2026-12-28", code: "000301", pct: 10, open: 9.5, high: 10, low: 9.3, lu: 1 });
+  daily.push({ ...base, d: "2026-12-29", code: "000301", pct: 3, open: 9.8, high: 10, low: 9.6, lu: 0 });
+  daily.push({ ...base, d: "2026-12-30", code: "000301", pct: -4, open: 9.8, high: 9.8, low: 9.8, lu: 0 });
+  // 000305:12-29 跌 1%(低吸/其他)、12-30 涨 4%(半路/追涨)、12-31 触板未封
+  daily.push({ ...base, d: "2026-12-29", code: "000305", pct: -1, open: 9.9, high: 9.9, low: 9.7, lu: 0 });
+  daily.push({ ...base, d: "2026-12-30", code: "000305", pct: 4, open: 9.8, high: 9.9, low: 9.6, lu: 0 });
+  daily.push({ ...base, d: "2026-12-31", code: "000305", pct: 3, open: 9.8, high: 10, low: 9.7, lu: 0 });
+
+  const dailySql = `INSERT INTO daily(trade_date, code, pct_chg, open, high, low, pre_close, limit_up_price, limit_down_price, limit_up_flag, limit_down_flag, board_type, list_date, is_st) VALUES ${daily
+    .map((r) => `(DATE '${r.d}', '${r.code}', ${r.pct}, ${r.open}, ${r.high}, ${r.low}, ${r.pre}, ${r.lup}, ${r.ldp}, ${r.lu}, ${r.ldf}, '主板', DATE '2015-01-01', 0)`)
+    .join(", ")}`;
+
+  const seats: Array<Record<string, unknown>> = [];
+  for (const d of ["2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29"]) {
+    seats.push(seatRow({ d, code: "000301", name: "风格甲", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: STYLE_SEAT, kind: "营业部", buy: 1000, sell: 0 }));
+  }
+  // 12-29 同日卖出与买入合并成一个 seat_day;12-30 再卖一次
+  seats.push(seatRow({ d: "2026-12-29", code: "000301", name: "风格甲", reason: REASON_DAY_UP, side: "SELL", rank: 2, seat: STYLE_SEAT, kind: "营业部", buy: 0, sell: 500 }));
+  seats.push(seatRow({ d: "2026-12-30", code: "000301", name: "风格甲", reason: REASON_DAY_UP, side: "SELL", rank: 2, seat: STYLE_SEAT, kind: "营业部", buy: 0, sell: 300 }));
+  for (const d of ["2026-12-29", "2026-12-30", "2026-12-31"]) {
+    seats.push(seatRow({ d, code: "000305", name: "风格乙", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: STYLE_SEAT, kind: "营业部", buy: 800, sell: 0 }));
+  }
+  seats.push(seatRow({ d: "2026-12-30", code: "000304", name: "风格丁", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: STYLE_SEAT, kind: "营业部", buy: 900, sell: 0 }));
+  // 北交所 920001 无 daily 行:单日榜买入榜净买入计入 unmatched,不计入风格样本
+  seats.push(seatRow({ d: "2026-12-30", code: "920001", market: "BJ", name: "北交股", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: STYLE_SEAT, kind: "营业部", buy: 700, sell: 0 }));
+
+  return [
+    ...ddl(),
+    `CREATE TABLE daily(trade_date DATE, code VARCHAR, pct_chg DOUBLE, open DOUBLE, high DOUBLE, low DOUBLE, pre_close DOUBLE,
+      limit_up_price DOUBLE, limit_down_price DOUBLE, limit_up_flag INTEGER, limit_down_flag INTEGER,
+      board_type VARCHAR, list_date DATE, is_st INTEGER)`,
+    `CREATE TABLE trading_calendar(trade_date DATE, seq INTEGER, source_id VARCHAR)`,
+    calendarSql(STYLE_DATES),
+    dailySql,
+    insertSql("lhb_seats", SEAT_COLS, seats),
+  ];
+}
+
 // -------------------- 批量边界夹具(shared_activity 上限 120 / timeline 上限 30)
 
 const BULK_DATES: readonly string[] = Array.from({ length: 65 }, (_, i) => {
@@ -623,6 +683,7 @@ let dailyDb = "";
 let pillDb = "";
 let relationDb = "";
 let periodDb = "";
+let styleDb = "";
 let bulkDb = "";
 let eventsOnlyDb = "";
 let seatsOnlyDb = "";
@@ -634,6 +695,7 @@ before(async () => {
   pillDb = path.join(root, "pill.duckdb");
   relationDb = path.join(root, "relation.duckdb");
   periodDb = path.join(root, "period.duckdb");
+  styleDb = path.join(root, "style.duckdb");
   bulkDb = path.join(root, "bulk.duckdb");
   eventsOnlyDb = path.join(root, "events-only.duckdb");
   seatsOnlyDb = path.join(root, "seats-only.duckdb");
@@ -642,6 +704,7 @@ before(async () => {
   await createDb(pillDb, pillFixtureStatements());
   await createDb(relationDb, relationFixtureStatements());
   await createDb(periodDb, periodFixtureStatements());
+  await createDb(styleDb, styleFixtureStatements());
   await createDb(bulkDb, [...ddl(), ...bulkFixtureStatements()]);
   await createDb(eventsOnlyDb, [ddl()[0]!]);
   await createDb(seatsOnlyDb, [ddl()[1]!]);
@@ -1384,6 +1447,90 @@ test("lhb_seat:日/周/月序列跨月跨年自然周、金额 round、事件计
     week: "2026-12-28", buy_amount: 800, sell_amount: 50, net_amount: 750, trade_days: 2, events: 2,
   });
   assert.deepEqual(shuffled.monthly.map((m) => m.month), ["2026-11", "2026-12", "2027-01"]);
+});
+
+test("lhb_seat:席位风格按日线推导板位/卖出配对/阶段;无日线记录计入 unmatched", async () => {
+  await useDb(styleDb);
+  const ctx = ctxWith(path.join(root, "data-seat-style"));
+  const out = await runView(ctx, "lhb_seat", { seat: STYLE_SEAT }, SIGNAL) as Record<string, any>;
+
+  assert.equal(out.seat.name, STYLE_SEAT);
+  assert.equal(out.summary.buy_count, 9);
+  assert.equal(out.summary.sell_count, 2);
+
+  const buy = out.style.buy_style;
+  assert.equal(buy.available, true);
+  assert.equal(buy.sample, 8, "北交所 920001 无 daily 行,不计入风格样本");
+  assert.equal(buy.unmatched, 1);
+  assert.equal(buy.sample_confidence, "insufficient");
+  assert.ok(buy.note.includes("另有 1 条单日榜买入记录无日线数据"));
+  const cats = Object.fromEntries(buy.categories.map((c: any) => [c.key, c.count]));
+  // 000301:12-24 首板、12-25 一进二、12-28 二进三(3 连板,跨周末按交易日历连续)、12-29 触板未封;
+  // 000305:12-29 低吸、12-30 半路、12-31 触板未封;000304:12-30 涨停但连板=10(高标且最高板)
+  assert.deepEqual(cats, {
+    first_board: 1, reversal_limit_up: 0, one_to_two: 1, two_to_three: 1, high_board: 1,
+    broken_board: 2, half_way: 1, dip: 1, deep_dip: 0,
+  });
+  assert.equal(buy.top_key, "broken_board");
+  assert.equal(buy.top_share, 0.25);
+  assert.equal(buy.dominant_key, null, "样本 <20 不给主导手法");
+  assert.equal(buy.mixed, false);
+  assert.deepEqual(buy.tags, ["样本不足（<10 次），不归纳风格"]);
+  assert.equal(buy.limit_up_share, 0.5);
+  assert.equal(buy.avg_limit_up_boards, 4, "涨停买入样本连板 1+2+3+10=16 / 4 = 4");
+  assert.equal(buy.leader_share, 0.125, "仅 000304 12-30 连板 10 等于全市场最高板 10");
+  assert.equal(buy.categories.find((c: any) => c.key === "two_to_three").label, "二进三");
+  assert.equal(buy.categories.find((c: any) => c.key === "high_board").label, "高标接力");
+  assert.equal(buy.categories.find((c: any) => c.key === "dip").label, "低吸/其他");
+  assert.equal(buy.categories.find((c: any) => c.key === "broken_board").label, "炸板/触板未封");
+  assert.deepEqual(buy.board_shapes.map((b: any) => [b.key, b.count]), [["one_word", 1], ["t_board", 1], ["turnover_board", 2]]);
+  assert.equal(buy.limit_up_shape_sample, 4);
+  assert.equal(buy.both_side_count, 1, "000301 12-29 同时上买卖两榜且净买入");
+  assert.equal(buy.both_side_share, 0.125);
+  assert.equal(buy.ditian_count, 0);
+  assert.equal(buy.twenty_cm_share, 0);
+
+  const sell = out.style.sell_style;
+  assert.equal(sell.sample, 1, "12-29 买入额 1000 > 卖出 500 为净买,不计卖出;只有 12-30 净卖出");
+  assert.equal(sell.buy_sample, 8);
+  assert.equal(sell.unmatched, 0);
+  assert.deepEqual(sell.next_day_sell, { count: 1, rate: 0.125 });
+  const hold = Object.fromEntries(sell.hold_buckets.map((b: any) => [b.key, b.count]));
+  assert.deepEqual(hold, { next_day: 1, short: 3, swing: 0, unobserved: 4 });
+  assert.equal(sell.observed_sample, 4);
+  assert.equal(sell.avg_hold_days, 2.5);
+  assert.equal(sell.median_hold_days, 2.5);
+  const sellDay = Object.fromEntries(sell.sell_day_buckets.map((b: any) => [b.key, b.count]));
+  assert.deepEqual(sellDay, { limit_up: 0, up: 0, down: 1, deep_down: 0, flat: 0, unknown: 0 });
+  assert.deepEqual(sell.tags, ["样本不足（<10 次），不归纳卖出节奏"]);
+  assert.ok(sell.note.includes("只统计单日榜"));
+
+  assert.equal(out.style.period_granularity, "half_year");
+  assert.equal(out.style.period_span_months, 1);
+  assert.equal(out.style.periods.length, 1);
+  assert.equal(out.style.periods[0].period, "2026H2");
+  assert.equal(out.style.periods[0].label, "2026 下半年");
+  assert.equal(out.style.periods[0].buy_sample, 8);
+  assert.equal(out.style.periods[0].next_day_sell_count, 1);
+  assert.equal(out.style.periods[0].next_day_sell_rate, 0.125);
+  assert.equal(out.style.drift.detected, false);
+  assert.equal(out.style.drift.level, "insufficient");
+  assert.ok(out.style.drift.note.includes("买入样本仅 8 次"));
+  assert.ok(out.notes.join(" ").includes("席位风格只使用单日榜记录"));
+});
+
+test("lhb_seat:历史库缺 daily 表时席位风格降级为 available=false 并写明原因", async () => {
+  await useDb(dailyDb);
+  const ctx = ctxWith(path.join(root, "data-seat-no-daily"));
+  const out = await runView(ctx, "lhb_seat", { seat: A }, SIGNAL) as Record<string, any>;
+  assert.equal(out.style.buy_style.available, false);
+  assert.equal(out.style.buy_style.sample, 0);
+  assert.equal(out.style.buy_style.dominant_key, null);
+  assert.ok(out.style.buy_style.note.includes("未找到日线表 daily"));
+  assert.equal(out.style.sell_style.next_day_sell.rate, null);
+  assert.deepEqual(out.style.periods, []);
+  assert.ok(out.style.drift.note.includes("未找到可用的日线样本"));
+  assert.ok(out.notes.join(" ").includes("历史库缺少 daily 日线表"));
 });
 
 // ---------------------------------------------------------------- lhb_seat_trades

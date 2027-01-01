@@ -29,6 +29,7 @@ import {
   isDuckDbHistoryEnabled,
   sanitizeHistoryError,
 } from "../history_duckdb.ts";
+import { buildSeatStyleAnalysis, type LhbSeatStyleAnalysis, type SeatStyleRow } from "./seat_style.ts";
 
 // ---------------------------------------------------------------- 常量与基础工具
 
@@ -1359,6 +1360,18 @@ export interface LhbSeatDetailResult {
     avg_buy_amount: number | null;
     avg_net_amount: number | null;
     labels: Array<{ key: string; label: string; value: string }>;
+    /** 席位风格:买入板位偏好(依赖日线 daily;缺失时 available=false) */
+    buy_style: LhbSeatStyleAnalysis["buy_style"];
+    /** 席位风格:卖出节奏与可观察持有天数 */
+    sell_style: LhbSeatStyleAnalysis["sell_style"];
+    /** 席位风格:按半年阶段 */
+    periods: LhbSeatStyleAnalysis["periods"];
+    /** 席位风格:近两个半年 vs 更早历史的主导板位变化 */
+    drift: LhbSeatStyleAnalysis["drift"];
+    /** 席位风格:自适应分段粒度 */
+    period_granularity: LhbSeatStyleAnalysis["period_granularity"];
+    /** 席位风格:买入样本覆盖月数 */
+    period_span_months: LhbSeatStyleAnalysis["period_span_months"];
   };
   premium: { d1: Stat; d2: Stat; d5: Stat; d10: Stat; note: string };
   daily: LhbSeatDailyPoint[];
@@ -1524,6 +1537,119 @@ SELECT d.code,
       share: boardTotal > 0 ? roundTo(b.count / boardTotal, 4) : 0,
     }));
 
+    // 席位风格:需要日线 daily(连板/触板/涨跌幅)与交易日历;缺失时降级为空分析并在 note 说明
+    const hasDaily = await hasTableSafe("daily", signal);
+    let styleRows: SeatStyleRow[] = [];
+    if (hasDaily) {
+      const hasCalendar = await hasTableSafe("trading_calendar", signal);
+      const calSql = hasCalendar
+        ? "SELECT CAST(trade_date AS VARCHAR) AS d, seq FROM trading_calendar"
+        : "SELECT d, ROW_NUMBER() OVER (ORDER BY d) AS seq FROM (SELECT DISTINCT CAST(trade_date AS VARCHAR) AS d FROM daily) t";
+      const rawStyleRows = await query(
+        `WITH ${SEAT_DAYS_CTES},
+raw_side AS (
+  SELECT trade_date, code, seat_name,
+         MAX(CASE WHEN UPPER(COALESCE(side, '')) = 'BUY' THEN 1 ELSE 0 END) AS has_buy_side,
+         MAX(CASE WHEN UPPER(COALESCE(side, '')) = 'SELL' THEN 1 ELSE 0 END) AS has_sell_side,
+         MAX(CASE WHEN COALESCE(reason_raw, '') <> ''
+                       AND regexp_matches(COALESCE(reason_raw, ''), '${SINGLE_DAY_PATTERN_SQL}')
+                       AND COALESCE(reason_raw, '') NOT LIKE '%连续%'
+                       AND COALESCE(reason_raw, '') NOT LIKE '%严重异常%'
+                       AND COALESCE(reason_raw, '') NOT LIKE '%累计%'
+                  THEN 1 ELSE 0 END) AS has_single_day
+  FROM lhb_seats
+  WHERE seat_name = ?
+  GROUP BY trade_date, code, seat_name
+),
+cal AS (${calSql}),
+cal_prev AS (SELECT d, LAG(d) OVER (ORDER BY seq) AS prev_d, seq FROM cal),
+lu_only AS (
+  SELECT d.code, CAST(d.trade_date AS VARCHAR) AS d, c.seq
+  FROM daily d
+  JOIN cal c ON c.d = CAST(d.trade_date AS VARCHAR)
+  WHERE d.limit_up_flag = 1
+),
+lu_lag AS (
+  SELECT code, d, seq, LAG(seq) OVER (PARTITION BY code ORDER BY seq) AS prev_seq FROM lu_only
+),
+lu_grp AS (
+  SELECT code, d, seq, prev_seq,
+         SUM(CASE WHEN prev_seq IS NOT NULL AND seq - prev_seq = 1 THEN 0 ELSE 1 END)
+             OVER (PARTITION BY code ORDER BY seq) AS run_id
+  FROM lu_lag
+),
+lu_boards AS (
+  SELECT code, d, boards,
+         CASE WHEN boards = 1 AND prev_seq IS NOT NULL THEN seq - prev_seq ELSE NULL END AS prev_lu_gap
+  FROM (
+    SELECT code, d, seq, prev_seq,
+           ROW_NUMBER() OVER (PARTITION BY code, run_id ORDER BY seq) AS boards
+    FROM lu_grp
+  ) t
+),
+day_max AS (SELECT d, MAX(boards) AS max_boards FROM lu_boards GROUP BY d)
+SELECT sd.trade_date, sd.code, sd.buy_amount, sd.sell_amount,
+       c.seq,
+       COALESCE(rs.has_buy_side, 0) AS has_buy_side,
+       COALESCE(rs.has_sell_side, 0) AS has_sell_side,
+       CASE WHEN x.code IS NOT NULL AND c.seq IS NOT NULL THEN TRUE ELSE FALSE END AS has_daily,
+       x.pct_chg, x.pre_close, x.open, x.high, x.low,
+       x.limit_up_price, x.limit_down_price, x.limit_up_flag, x.limit_down_flag,
+       x.board_type, CAST(x.list_date AS VARCHAR) AS list_date, COALESCE(x.is_st, 0) AS is_st,
+       COALESCE(b.boards, 0) AS boards, b.prev_lu_gap,
+       COALESCE(m.max_boards, 0) AS max_boards,
+       pd.pct_chg AS prev_pct_chg, pd.high AS prev_high,
+       pd.limit_up_price AS prev_limit_up_price,
+       COALESCE(pd.limit_up_flag, 0) AS prev_limit_up_flag
+  FROM seat_days sd
+  JOIN raw_side rs ON rs.trade_date = sd.trade_date AND rs.code = sd.code AND rs.seat_name = sd.seat_name
+  LEFT JOIN cal c ON c.d = sd.trade_date
+  LEFT JOIN cal_prev cp ON cp.d = sd.trade_date
+  LEFT JOIN daily x ON CAST(x.trade_date AS VARCHAR) = sd.trade_date AND x.code = sd.code
+  LEFT JOIN daily pd ON CAST(pd.trade_date AS VARCHAR) = cp.prev_d AND pd.code = sd.code
+  LEFT JOIN lu_boards b ON b.code = sd.code AND b.d = sd.trade_date
+  LEFT JOIN day_max m ON m.d = sd.trade_date
+ WHERE sd.seat_name = ? AND rs.has_single_day = 1
+ ORDER BY sd.trade_date ASC, sd.code ASC`,
+        [name, name],
+        signal,
+      );
+      styleRows = rawStyleRows.map((r) => ({
+        trade_date: strOf(r.trade_date),
+        code: strOf(r.code),
+        buy_amount: numOrNull(r.buy_amount) ?? 0,
+        sell_amount: numOrNull(r.sell_amount) ?? 0,
+        seq: intOrNull(r.seq) ?? 0,
+        has_buy_side: r.has_buy_side === true || Number(r.has_buy_side) === 1,
+        has_sell_side: r.has_sell_side === true || Number(r.has_sell_side) === 1,
+        has_daily: r.has_daily === true || Number(r.has_daily) === 1,
+        pct_chg: numOrNull(r.pct_chg),
+        pre_close: numOrNull(r.pre_close),
+        open: numOrNull(r.open),
+        high: numOrNull(r.high),
+        low: numOrNull(r.low),
+        limit_up_price: numOrNull(r.limit_up_price),
+        limit_down_price: numOrNull(r.limit_down_price),
+        limit_up_flag: intOrNull(r.limit_up_flag) ?? 0,
+        limit_down_flag: intOrNull(r.limit_down_flag) ?? 0,
+        board_type: textOrNull(r.board_type),
+        list_date: textOrNull(r.list_date),
+        is_st: intOrNull(r.is_st) ?? 0,
+        boards: intOrNull(r.boards) ?? 0,
+        max_boards: intOrNull(r.max_boards) ?? 0,
+        prev_lu_gap: intOrNull(r.prev_lu_gap),
+        prev_pct_chg: numOrNull(r.prev_pct_chg),
+        prev_high: numOrNull(r.prev_high),
+        prev_limit_up_price: numOrNull(r.prev_limit_up_price),
+        prev_limit_up_flag: intOrNull(r.prev_limit_up_flag) ?? 0,
+      })).filter((r) => r.seq > 0);
+    }
+    const styleAnalysis = buildSeatStyleAnalysis(styleRows, {
+      seatName: name,
+      summarySeat: isSummarySeat(seat.name, seat.kind),
+      dailyAvailable: hasDaily,
+    });
+
     const style = {
       board_types: boardTypes,
       avg_pct_chg: roundRatio(numOrNull(styleRow?.avg_pct_chg)),
@@ -1532,6 +1658,12 @@ SELECT d.code,
       avg_buy_amount: roundMoney(numOrNull(styleRow?.avg_buy_amount)),
       avg_net_amount: roundMoney(numOrNull(styleRow?.avg_net_amount)),
       labels: [] as Array<{ key: string; label: string; value: string }>,
+      buy_style: styleAnalysis.buy_style,
+      sell_style: styleAnalysis.sell_style,
+      periods: styleAnalysis.periods,
+      drift: styleAnalysis.drift,
+      period_granularity: styleAnalysis.period_granularity,
+      period_span_months: styleAnalysis.period_span_months,
     };
 
     const firstDate = nonEmptyOrNull(summaryRow?.first_date);
@@ -1596,6 +1728,11 @@ SELECT d.code,
     if (isSummarySeat(seat.name, seat.kind)) {
       notes.push("该席位是源端汇总通道/标签（如机构专用、沪深股通专用等），不是单个营业部，不代表单一席位行为。");
     }
+    notes.push(
+      hasDaily
+        ? "席位风格只使用单日榜记录（连续三日累计榜为区间金额，未计入风格样本）；买入事件=进入买入榜且净买入，卖出事件=进入卖出榜且净卖出；买入手法与涨停板型按日线 daily + trading_calendar 推导（首板/反包/一进二/高标/炸板/半路/低吸/深水等，日线不能还原真实成交时点）；卖出节奏只统计买入后同一股票再次进入卖出榜，未上榜卖出不可见；分段粒度按数据跨度与样本密度自适应；北交所等无日线记录未计入；仅描述历史，不构成投资建议。"
+        : "历史库缺少 daily 日线表，席位风格的买入手法与卖出节奏未计算。",
+    );
 
     return {
       seat,
