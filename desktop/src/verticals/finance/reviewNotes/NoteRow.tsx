@@ -21,10 +21,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { StockLink } from "@/components/StockLink";
-import { cleanNoteRefs, type Note } from "@/lib/notes";
+import { cleanNoteRefs, type Note, type NoteRef } from "@/lib/notes";
+import type { TradeRecord } from "@/lib/ledgerTrade";
 import { maskPrivateText } from "@/lib/privacy";
 import { cn } from "@/lib/utils";
 import { formatBeijingDate } from "./format";
+import { tradeRefHoverSummary } from "./tradeRefView";
 import { reviewNoteEditPath, reviewNotePath } from "./filter";
 import { noteStockTags, stockTagLabel, type StockTag } from "./stockTags";
 
@@ -54,6 +56,8 @@ export interface NoteRowProps {
   floor?: string;
   /** 自动识别的股票标签；不传时按旧数据 refs / 顶层 symbol 兜底计算 */
   stockTags?: StockTag[];
+  /** 交易流水缓存（仅用于「交易引用 N」hover 摘要，不在行内展示金额 / 股数） */
+  trades?: TradeRecord[];
   hide?: boolean;
   highlight?: boolean;
   onOpen?: (note: Note) => void;
@@ -68,6 +72,7 @@ export function NoteRow({
   note,
   floor,
   stockTags,
+  trades = [],
   hide = false,
   highlight = false,
   onOpen,
@@ -81,7 +86,19 @@ export function NoteRow({
   const tags = stockTags ?? noteStockTags(note);
   const shownTags = tags.slice(0, 3);
   const moreTags = tags.length - shownTags.length;
-  const tradeCount = cleanNoteRefs(note.refs).filter((r) => r.type === "trade").length;
+  const tradeRefs = cleanNoteRefs(note.refs).filter(
+    (r): r is Extract<NoteRef, { type: "trade" }> => r.type === "trade",
+  );
+  const tradeCount = tradeRefs.length;
+  const tradeMap = new Map(trades.map((t) => [t.id, t]));
+  const tradeSummaries = tradeRefs.map((ref) => {
+    const t = tradeMap.get(ref.trade_id);
+    return t ? tradeRefHoverSummary(t, hide) : "交易记录已删除";
+  });
+  const tradeTitle = tradeSummaries.length ? tradeSummaries.join("\n") : undefined;
+  const tradeAria = tradeSummaries.length
+    ? `交易引用 ${tradeCount}：${tradeSummaries.join("；")}`
+    : `交易引用 ${tradeCount}`;
   const attachments = note.attachments ?? [];
   const attachmentCount = attachments.length;
   const hiddenImages = attachments.filter((a) => a.kind === "image").length;
@@ -229,7 +246,8 @@ export function NoteRow({
             {tradeCount > 0 && (
               <span
                 className="inline-flex items-center gap-0.5 text-[10.5px] text-muted-foreground/75"
-                title={`交易引用 ${tradeCount}`}
+                title={tradeTitle}
+                aria-label={tradeAria}
               >
                 <ReceiptText className="h-3 w-3" aria-hidden="true" />
                 <span aria-hidden="true" className="font-mono tabular-nums">{tradeCount}</span>

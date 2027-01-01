@@ -55,10 +55,11 @@ import { EmptyState } from "@/components/ui/Feedback";
 import { StockLink } from "@/components/StockLink";
 import { cleanNoteRefs, type Note, type NoteAttachment, type NoteRef } from "@/lib/notes";
 import { assetKindOf } from "@/lib/noteAssets";
-import { tradeRefLabel, type TradeRecord } from "@/lib/ledgerTrade";
+import type { TradeRecord } from "@/lib/ledgerTrade";
 import { maskPrivateText } from "@/lib/privacy";
 import { cn } from "@/lib/utils";
 import { RefPicker } from "../RefPicker";
+import { TradeRefCard } from "../TradeRefCard";
 import { NoteMarkdown } from "../NoteMarkdown";
 import { formatBeijingDateTime, formatBytes } from "../format";
 import type { MarkdownAction } from "../markdownEdit";
@@ -136,6 +137,15 @@ export interface ReviewNoteEditorViewProps {
   refPickerOpen?: boolean;
   onToggleRefPicker?: () => void;
   lastEditedAt?: number | null;
+
+  /** 编辑页内联新增交易成功后回调（父级更新 trades，让新引用卡片立刻显示） */
+  onTradeCreated?: (trade: TradeRecord) => void;
+  /** 本地股票名称目录状态（无识别结果时给加载 / 失败重试提示） */
+  stockDirectoryLoading?: boolean;
+  stockDirectoryError?: string;
+  /** 目录为空（没有旧缓存）时才显示加载失败 / 重试提示；有旧缓存时正常降级 */
+  stockDirectoryEmpty?: boolean;
+  onRefreshStockDirectory?: () => void;
 }
 
 interface ToolDef {
@@ -302,6 +312,11 @@ export function ReviewNoteEditorView({
   refPickerOpen = false,
   onToggleRefPicker,
   lastEditedAt = null,
+  onTradeCreated,
+  stockDirectoryLoading = false,
+  stockDirectoryError = "",
+  stockDirectoryEmpty = true,
+  onRefreshStockDirectory,
 }: ReviewNoteEditorViewProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -825,9 +840,27 @@ export function ReviewNoteEditorView({
                 )}
               </div>
               {recognizedStockTags.length === 0 ? (
-                <p className="text-[11px] leading-relaxed text-muted-foreground/80">
-                  正文提到股票名称或代码后会自动显示在这里，无需手动添加标签。
-                </p>
+                stockDirectoryLoading ? (
+                  <p role="status" className="flex items-start gap-1.5 text-[11px] leading-relaxed text-muted-foreground/80">
+                    <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+                    <span>正在加载本地股票名称目录，稍后自动识别…</span>
+                  </p>
+                ) : stockDirectoryError && stockDirectoryEmpty ? (
+                  <div className="space-y-1.5 text-[11px] leading-relaxed text-muted-foreground/80">
+                    <p>股票名称目录未加载出来；正文里的 6 位代码仍会自动识别</p>
+                    <button
+                      type="button"
+                      onClick={() => onRefreshStockDirectory?.()}
+                      className={cn(SIDE_BTN, "px-2 py-0.5")}
+                    >
+                      重试
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] leading-relaxed text-muted-foreground/80">
+                    正文提到股票名称或代码后会自动显示在这里，无需手动添加标签。
+                  </p>
+                )
               ) : (
                 <ul className="flex flex-wrap gap-1.5" aria-live="polite">
                   {recognizedStockTags.map((tag) => (
@@ -868,35 +901,31 @@ export function ReviewNoteEditorView({
               {tradeRefs.length === 0 ? (
                 <p className="text-[11px] text-muted-foreground/80">还没有引用交易记录。</p>
               ) : (
-                <ul className="flex flex-wrap gap-1.5">
-                  {tradeRefs.map((ref) => {
-                    const trade = tradeMap.get(ref.trade_id);
-                    const label = trade ? tradeRefLabel(trade) : "交易记录已删除";
-                    return (
-                      <li
-                        key={`trade:${ref.trade_id}`}
-                        className="inline-flex max-w-full items-center gap-1 rounded-full border border-border/60 bg-muted/20 px-2 py-0.5 text-[11px]"
-                      >
-                        <span className={cn("truncate", !trade && "text-muted-foreground")} title={label}>
-                          {label}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveRef(ref)}
-                          aria-label={`移除引用 ${ref.trade_id}`}
-                          title="移除引用"
-                          className="shrink-0 text-muted-foreground transition-colors hover:text-destructive"
-                        >
-                          <X className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                      </li>
-                    );
-                  })}
+                <ul className="space-y-2">
+                  {tradeRefs.map((ref) => (
+                    <li key={`trade:${ref.trade_id}`} className="min-w-0">
+                      <TradeRefCard
+                        trade={tradeMap.get(ref.trade_id)}
+                        tradeId={ref.trade_id}
+                        variant="editor"
+                        hide={hide}
+                        onRemove={() => onRemoveRef(ref)}
+                      />
+                    </li>
+                  ))}
                 </ul>
               )}
               {refPickerOpen && (
                 <div id="editor-ref-picker" className="mt-3 w-full min-w-0">
-                  <RefPicker refs={tradeRefs} onAdd={onAddRef} onRemove={onRemoveRef} hide={hide} showRefs={false} />
+                  <RefPicker
+                    refs={tradeRefs}
+                    onAdd={onAddRef}
+                    onRemove={onRemoveRef}
+                    hide={hide}
+                    showRefs={false}
+                    defaultDate={reviewDate}
+                    onTradeCreated={onTradeCreated}
+                  />
                 </div>
               )}
             </section>

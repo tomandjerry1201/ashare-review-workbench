@@ -1,10 +1,10 @@
 /**
- * 复盘笔记卡片（编辑部式楼层摘要，可选「卡片」视图；纯展示，SSR 可测）。
+ * 复盘笔记卡片（「卡片」视图；纯展示，SSR 可测）。
  *
- * - 元信息 → 标题 → 正文预览（渐隐 + 阅读全文）→ 自动股票标签 chips / 交易引用数 / 附件数 → 操作；
- * - 标题 / 阅读全文 / 阅读 / 编辑都是链接，卡片本身不是 <a>，避免嵌套交互；
+ * - 真正的圆角卡片：拖满网格高度、无毛玻璃 / 无 glow；标题 / 阅读全文 / 操作各自是独立交互，卡片本身不是 <a>；
+ * - 内部层次：元信息 → 标题 → 正文预览（渐隐 + 阅读全文）→ 自动股票标签 chips → 交易引用紧凑卡片（最多 2 条 + +N）→ 附件摘要 → 底部操作；
  * - 自动股票标签来自标题 + 正文识别（含旧 stock refs 兼容），点击进入个股详情（StockLink）；
- * - 隐私模式：标题 / 正文过 maskPrivateText；卡片不渲染附件图片。
+ * - 隐私模式：标题 / 正文过 maskPrivateText，交易引用遮价格 / 股数，卡片不渲染附件图片。
  */
 import { Link } from "react-router-dom";
 import {
@@ -20,14 +20,16 @@ import {
   Trash2,
 } from "lucide-react";
 import { StockLink } from "@/components/StockLink";
-import { cleanNoteRefs, type Note } from "@/lib/notes";
+import { cleanNoteRefs, type Note, type NoteRef } from "@/lib/notes";
 import type { TradeRecord } from "@/lib/ledgerTrade";
 import { maskPrivateText } from "@/lib/privacy";
 import { cn } from "@/lib/utils";
 import { NoteMarkdown } from "./NoteMarkdown";
+import { TradeRefCard } from "./TradeRefCard";
 import { formatBeijingDateTime } from "./format";
 import { reviewNoteEditPath, reviewNotePath } from "./filter";
 import { noteStockTags, stockTagLabel, type StockTag } from "./stockTags";
+import { tradeRefHoverSummary } from "./tradeRefView";
 
 const ACTION_BTN =
   "inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50";
@@ -65,9 +67,17 @@ export function NoteCard({
 }: NoteCardProps) {
   const shown = (text: string) => (hide ? maskPrivateText(text) : text);
   const refs = cleanNoteRefs(note.refs);
-  const tradeRefs = refs.filter((r): r is Extract<typeof r, { type: "trade" }> => r.type === "trade");
+  const tradeRefs = refs.filter((r): r is Extract<NoteRef, { type: "trade" }> => r.type === "trade");
   const tradeMap = new Map(trades.map((t) => [t.id, t]));
-  const missingTrades = tradeRefs.filter((r) => !tradeMap.has(r.trade_id)).length;
+  const shownTradeRefs = tradeRefs.slice(0, 2);
+  const extraTradeRefs = tradeRefs.length - shownTradeRefs.length;
+  const extraTradeTitle = tradeRefs
+    .slice(2)
+    .map((ref) => {
+      const t = tradeMap.get(ref.trade_id);
+      return t ? tradeRefHoverSummary(t, hide) : "交易记录已删除";
+    })
+    .join("\n");
   const attachments = note.attachments ?? [];
   const hiddenImages = attachments.filter((a) => a.kind === "image");
   const tags = stockTags ?? noteStockTags(note);
@@ -94,10 +104,9 @@ export function NoteCard({
       data-note-id={note.id}
       aria-labelledby={titleId}
       className={cn(
-        "group relative scroll-mt-24 border-b border-border/45 px-1 py-5 transition-colors last:border-b-0 sm:px-2 sm:py-6",
-        note.pinned && "pl-4 sm:pl-5",
-        note.pinned && "before:absolute before:bottom-6 before:left-0 before:top-6 before:w-[2px] before:rounded-full before:bg-primary/55",
-        highlight && "bg-primary/[0.035]",
+        "group relative flex h-full min-w-0 flex-col rounded-2xl border border-border/65 bg-card/55 p-4 transition-colors hover:border-primary/35 hover:bg-card/70 sm:p-5",
+        note.pinned && "before:absolute before:bottom-5 before:left-0 before:top-5 before:w-[2px] before:rounded-full before:bg-primary/60",
+        highlight && "border-primary/45 bg-primary/[0.04] ring-1 ring-primary/25",
       )}
     >
       {/* 顶部元信息 */}
@@ -136,7 +145,7 @@ export function NoteCard({
       {/* 正文预览 */}
       {hasContent && (
         <div className="mt-2.5">
-          <div className="relative max-h-[5.8rem] overflow-hidden">
+          <div className="relative max-h-[5.6rem] overflow-hidden">
             <div className="pb-6">
               <NoteMarkdown content={shown(note.content)} hide={hide} className="note-prose-compact" />
             </div>
@@ -155,94 +164,109 @@ export function NoteCard({
         </div>
       )}
 
-      {/* 底部：自动股票标签 + 交易引用/附件轻量摘要 / 操作 */}
-      <footer className="mt-4 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-2">
-          {tags.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {tags.map((tag) => (
-                <StockLink
-                  key={tag.symbol}
-                  symbol={tag.symbol}
-                  name={tag.name || undefined}
-                  title={tag.name ? `${tag.name} ${tag.symbol} 个股详情` : `${tag.symbol} 个股详情`}
-                  className="inline-flex max-w-[13rem] items-center truncate rounded-full bg-muted/45 px-2 py-0.5 text-[11.5px] text-foreground/85 no-underline hover:bg-muted hover:text-primary"
-                >
-                  {stockTagLabel(tag)}
-                </StockLink>
-              ))}
-            </div>
-          )}
+      {/* 中部信息区：自动股票标签 / 交易引用 / 附件摘要（flex-1 让底部操作对齐） */}
+      <div className="mt-3 flex flex-1 flex-col gap-2.5">
+        {tags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {tags.map((tag) => (
+              <StockLink
+                key={tag.symbol}
+                symbol={tag.symbol}
+                name={tag.name || undefined}
+                title={tag.name ? `${tag.name} ${tag.symbol} 个股详情` : `${tag.symbol} 个股详情`}
+                className="inline-flex max-w-[13rem] items-center truncate rounded-full bg-muted/45 px-2 py-0.5 text-[11.5px] text-foreground/85 no-underline hover:bg-muted hover:text-primary"
+              >
+                {stockTagLabel(tag)}
+              </StockLink>
+            ))}
+          </div>
+        )}
 
-          {(tradeRefs.length > 0 || attachments.length > 0) && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11.5px] text-muted-foreground">
-              {tradeRefs.length > 0 && (
-                <span className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground/85">
-                  <ReceiptText className="h-3.5 w-3.5 text-muted-foreground/65" aria-hidden="true" />
-                  交易引用 {tradeRefs.length}
-                  {missingTrades > 0 && (
-                    <span className="text-muted-foreground/65">（{missingTrades} 条交易记录已删除）</span>
-                  )}
-                </span>
-              )}
-              {attachments.length > 0 && (
-                <span className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground/85">
-                  <Paperclip className="h-3.5 w-3.5 text-muted-foreground/65" aria-hidden="true" />
-                  附件 {attachments.length} 个
-                  {hide && hiddenImages.length > 0 && (
-                    <span className="text-muted-foreground/65">· 图片已隐藏</span>
-                  )}
-                </span>
-              )}
+        {tradeRefs.length > 0 && (
+          <div className="space-y-1.5" role="group" aria-label={`交易引用 ${tradeRefs.length}`}>
+            <div className="flex items-center gap-1 text-[10.5px] text-muted-foreground/75">
+              <ReceiptText className="h-3 w-3 text-muted-foreground/60" aria-hidden="true" />
+              <span>交易引用 {tradeRefs.length}</span>
             </div>
-          )}
-        </div>
+            {shownTradeRefs.map((ref) => (
+              <TradeRefCard
+                key={`trade:${ref.trade_id}`}
+                trade={tradeMap.get(ref.trade_id)}
+                tradeId={ref.trade_id}
+                variant="card"
+                hide={hide}
+              />
+            ))}
+            {extraTradeRefs > 0 && (
+              <span
+                className="inline-flex items-center rounded-full border border-border/55 bg-muted/25 px-1.5 py-0.5 text-[10.5px] tabular-nums text-muted-foreground/80"
+                title={extraTradeTitle || undefined}
+                aria-label={`还有 ${extraTradeRefs} 条交易引用`}
+              >
+                +{extraTradeRefs}
+              </span>
+            )}
+          </div>
+        )}
 
-        <div className="-mr-1 flex shrink-0 flex-wrap items-center justify-end gap-0.5 md:opacity-65 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-          <Link to={detailHref} onClick={openLink} className={ACTION_BTN} aria-label="阅读" title="阅读">
-            <BookOpen className="h-4 w-4" aria-hidden="true" />
-          </Link>
-          <Link to={editHref} onClick={editLink} className={ACTION_BTN} aria-label="编辑" title="编辑">
-            <Pencil className="h-4 w-4" aria-hidden="true" />
-          </Link>
-          <button
-            type="button"
-            onClick={() => onShare?.(note)}
-            className={ACTION_BTN}
-            aria-label="生成分享图"
-            title="生成分享图"
-          >
-            <Share2 className="h-4 w-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onCopy?.(note)}
-            className={ACTION_BTN}
-            aria-label="复制 Markdown"
-            title="复制 Markdown"
-          >
-            <Copy className="h-4 w-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onPin?.(note)}
-            className={cn(ACTION_BTN, note.pinned && "text-primary/80")}
-            aria-label={note.pinned ? "取消置顶" : "置顶"}
-            aria-pressed={Boolean(note.pinned)}
-            title={note.pinned ? "取消置顶" : "置顶"}
-          >
-            {note.pinned ? <PinOff className="h-4 w-4" aria-hidden="true" /> : <Pin className="h-4 w-4" aria-hidden="true" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => onDelete?.(note)}
-            className={cn(ACTION_BTN, "hover:text-destructive")}
-            aria-label="删除"
-            title="删除"
-          >
-            <Trash2 className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
+        {attachments.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground/85">
+              <Paperclip className="h-3.5 w-3.5 text-muted-foreground/65" aria-hidden="true" />
+              附件 {attachments.length} 个
+              {hide && hiddenImages.length > 0 && (
+                <span className="text-muted-foreground/65">· 图片已隐藏</span>
+              )}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* 底部操作栏：图标按钮，右对齐 */}
+      <footer className="-mr-1 mt-3 flex items-center justify-end gap-0.5 border-t border-border/35 pt-3 md:opacity-70 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+        <Link to={detailHref} onClick={openLink} className={ACTION_BTN} aria-label="阅读" title="阅读">
+          <BookOpen className="h-4 w-4" aria-hidden="true" />
+        </Link>
+        <Link to={editHref} onClick={editLink} className={ACTION_BTN} aria-label="编辑" title="编辑">
+          <Pencil className="h-4 w-4" aria-hidden="true" />
+        </Link>
+        <button
+          type="button"
+          onClick={() => onShare?.(note)}
+          className={ACTION_BTN}
+          aria-label="生成分享图"
+          title="生成分享图"
+        >
+          <Share2 className="h-4 w-4" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onCopy?.(note)}
+          className={ACTION_BTN}
+          aria-label="复制 Markdown"
+          title="复制 Markdown"
+        >
+          <Copy className="h-4 w-4" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onPin?.(note)}
+          className={cn(ACTION_BTN, note.pinned && "text-primary/80")}
+          aria-label={note.pinned ? "取消置顶" : "置顶"}
+          aria-pressed={Boolean(note.pinned)}
+          title={note.pinned ? "取消置顶" : "置顶"}
+        >
+          {note.pinned ? <PinOff className="h-4 w-4" aria-hidden="true" /> : <Pin className="h-4 w-4" aria-hidden="true" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => onDelete?.(note)}
+          className={cn(ACTION_BTN, "hover:text-destructive")}
+          aria-label="删除"
+          title="删除"
+        >
+          <Trash2 className="h-4 w-4" aria-hidden="true" />
+        </button>
       </footer>
     </article>
   );

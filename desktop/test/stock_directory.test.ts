@@ -8,6 +8,7 @@ import {
   STOCK_DIRECTORY_TTL_MS,
   cachedStockDirectory,
   loadStockDirectory,
+  preloadStockDirectory,
 } from "../src/verticals/finance/lib/stockDirectory.ts";
 
 function installStorage() {
@@ -116,6 +117,72 @@ test("股票目录缓存：首屏同步读缓存、24h 内不请求、刷新写�
     // 清掉内存缓存影响：再推进时间让当前内存缓存也过期
     Date.now = () => origNow() + STOCK_DIRECTORY_TTL_MS + 2000;
     assert.deepEqual(cachedStockDirectory(), []);
+  } finally {
+    Date.now = origNow;
+    backend.stockDirectory = origStockDirectory;
+    storage.restore();
+  }
+});
+
+test("preloadStockDirectory：无新鲜缓存在后台预热、有新鲜缓存不重复请求；AbortSignal 透传且 abort 不写缓存", async () => {
+  const storage = installStorage();
+  const origStockDirectory = backend.stockDirectory;
+  const origNow = Date.now;
+  try {
+    // 清掉可能残留的内存缓存
+    storage.map.set(STOCK_DIRECTORY_CACHE_KEY, JSON.stringify({
+      v: 1,
+      savedAt: origNow() - STOCK_DIRECTORY_TTL_MS - 1000,
+      items: [{ symbol: "000001", name: "旧名称" }],
+    }));
+    Date.now = () => origNow() + STOCK_DIRECTORY_TTL_MS + 5000;
+    assert.deepEqual(cachedStockDirectory(), []);
+    Date.now = origNow;
+    storage.map.clear();
+
+    let calls = 0;
+    backend.stockDirectory = async () => {
+      calls += 1;
+      return {
+        updated_at: "2026-01-03T00:00:00Z",
+        cached: false,
+        stale: false,
+        items: [{ symbol: "600519", name: "贵州茅台" }],
+      };
+    };
+
+    preloadStockDirectory();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(calls, 1, "无新鲜缓存时后台请求一次");
+    assert.deepEqual(cachedStockDirectory(), [{ symbol: "600519", name: "贵州茅台" }]);
+
+    preloadStockDirectory();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(calls, 1, "已有新鲜缓存直接返回，不再请求");
+
+    // AbortSignal 透传给 backend；abort 后不写缓存、不覆盖现有目录
+    let receivedSignal: AbortSignal | undefined;
+    let release: (() => void) | null = null;
+    backend.stockDirectory = (_opts, signal) => {
+      receivedSignal = signal;
+      return new Promise((resolve) => {
+        release = () => resolve({
+          updated_at: "2026-01-04T00:00:00Z",
+          cached: false,
+          stale: false,
+          items: [{ symbol: "300750", name: "宁德时代" }],
+        });
+      });
+    };
+    const ctl = new AbortController();
+    const pending = loadStockDirectory({ refresh: true, signal: ctl.signal });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(receivedSignal, ctl.signal, "AbortSignal 传给 backend.stockDirectory");
+    ctl.abort();
+    release!();
+    const res = await pending;
+    assert.deepEqual(res.items.map((i) => i.symbol), ["600519"], "abort 后返回现有缓存快照");
+    assert.deepEqual(cachedStockDirectory(), [{ symbol: "600519", name: "贵州茅台" }], "abort 后不写缓存");
   } finally {
     Date.now = origNow;
     backend.stockDirectory = origStockDirectory;

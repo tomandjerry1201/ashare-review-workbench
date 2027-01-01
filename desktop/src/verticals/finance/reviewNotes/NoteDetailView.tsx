@@ -23,11 +23,12 @@ import {
 import { StockLink } from "@/components/StockLink";
 import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { cleanNoteRefs, type Note, type NoteRef } from "@/lib/notes";
-import { tradeRefLabel, type TradeRecord } from "@/lib/ledgerTrade";
+import type { TradeRecord } from "@/lib/ledgerTrade";
 import { noteAssetUrl } from "@/lib/noteAssets";
 import { maskPrivateText } from "@/lib/privacy";
 import { cn } from "@/lib/utils";
 import { NoteMarkdown } from "./NoteMarkdown";
+import { TradeRefCard } from "./TradeRefCard";
 import { formatBeijingDateTime, formatBytes, noteCharCount, noteReadingMinutes } from "./format";
 import { reviewNoteEditPath } from "./filter";
 import { imageAttachmentsForStrip } from "./attachments";
@@ -286,30 +287,16 @@ export function NoteDetailView({
             <h2 id="note-detail-refs" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
               <ReceiptText className="h-3.5 w-3.5" aria-hidden="true" /> 引用交易记录
             </h2>
-            <div className="mt-2.5 flex flex-wrap items-center gap-2">
-              {tradeRefs.map((ref) => {
-                const trade = tradeMap.get(ref.trade_id);
-                if (!trade) {
-                  return (
-                    <span
-                      key={`trade:${ref.trade_id}`}
-                      className="inline-flex items-center gap-1 rounded-full bg-muted/35 px-2.5 py-1 text-xs text-muted-foreground/80"
-                    >
-                      <ReceiptText className="h-3.5 w-3.5" aria-hidden="true" /> 交易记录已删除
-                    </span>
-                  );
-                }
-                return (
-                  <Link
-                    key={`trade:${ref.trade_id}`}
-                    to={`/trade/${encodeURIComponent(ref.trade_id)}`}
-                    className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-muted/45 px-2.5 py-1 text-xs text-foreground/90 transition-colors hover:bg-muted hover:text-primary"
-                  >
-                    <ReceiptText className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
-                    <span className="truncate">{shown(tradeRefLabel(trade))}</span>
-                  </Link>
-                );
-              })}
+            <div className="mt-3 grid items-stretch gap-2.5 sm:grid-cols-2">
+              {tradeRefs.map((ref) => (
+                <TradeRefCard
+                  key={`trade:${ref.trade_id}`}
+                  trade={tradeMap.get(ref.trade_id)}
+                  tradeId={ref.trade_id}
+                  variant="detail"
+                  hide={hide}
+                />
+              ))}
             </div>
           </section>
         )}

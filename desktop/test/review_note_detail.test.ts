@@ -156,10 +156,14 @@ test("阅读页：大标题 / 元信息 / 自动股票标签 / .note-prose 正�
     assert.match(text, /删除/);
     assert.match(html, /aria-pressed="true"/);
 
-    // 引用区只显示交易记录；旧 stock ref 不进入引用区
+    // 引用区只显示交易记录（方向 / 股票 / 日期 / 成交句卡片）；旧 stock ref 不进入引用区
     assert.match(text, /引用交易记录/);
     assert.match(html, /href="\/trade\/t1"/);
-    assert.match(text, /2026-01-01 买入 贵州茅台/);
+    assert.match(text, /买入/);
+    assert.match(text, /贵州茅台/);
+    assert.match(text, /600519/);
+    assert.match(text, /2026-01-01/);
+    assert.match(text, /以 1,500 元买入 100 股/);
     assert.match(text, /交易记录已删除/);
     assert.doesNotMatch(text, /t-missing/);
     const refsStart = html.indexOf('id="note-detail-refs"');
@@ -167,8 +171,10 @@ test("阅读页：大标题 / 元信息 / 自动股票标签 / .note-prose 正�
     assert.ok(refsStart >= 0 && attachmentsStart > refsStart, "引用区应在附件区之前");
     const refsSection = html.slice(refsStart, attachmentsStart);
     assert.ok(!refsSection.includes('/stock/'), "股票由自动标签承接，不出现在引用区");
-    assert.ok(!refsSection.includes("贵州茅台 600519"));
     assert.ok(!refsSection.includes("紫金矿业"));
+    assert.match(refsSection, /sm:grid-cols-2/, "阅读页交易引用用双列小卡片网格");
+    assert.match(refsSection, /rounded-xl/, "交易引用是卡片而不是小药丸");
+    assert.match(refsSection, /查看详情/);
 
     // 附件：图片网格 + 文件下载
     assert.ok(html.includes("<img"), "图片附件应渲染");
@@ -179,6 +185,26 @@ test("阅读页：大标题 / 元信息 / 自动股票标签 / .note-prose 正�
     assert.match(text, /下载/);
     assert.ok(html.includes(fileUrl.replace(/&/g, "&amp;")), "文件下载链接带 download=1");
 
+    assertNoNestedInteractive(html);
+  });
+});
+
+test("引用区隐私模式：价格 / 股数遮成 ••••，方向 / 股票 / 日期保留；缺失交易不显示编号", async () => {
+  await withDetail(async (render) => {
+    const { html, text } = await render({
+      note: makeNote({ content: "", attachments: [] }),
+      trades: [trade],
+      stockDirectory: STOCK_DIRECTORY,
+      hide: true,
+    });
+    assert.match(text, /以 •••• 元买入 •••• 股/);
+    assert.doesNotMatch(text, /1,500|100 股/);
+    assert.match(text, /买入/);
+    assert.match(text, /贵州茅台/);
+    assert.match(text, /2026-01-01/);
+    assert.match(html, /href="\/trade\/t1"/);
+    assert.match(text, /交易记录已删除/);
+    assert.doesNotMatch(text, /t-missing/);
     assertNoNestedInteractive(html);
   });
 });

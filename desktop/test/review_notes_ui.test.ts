@@ -120,8 +120,10 @@ test("列表视图（默认）：紧凑行显示标题 / 日期 / 摘要 / 自�
     assert.match(text, /\+1/);
     assert.doesNotMatch(text, /贵州茅台 600519/, "第 4 个股票折叠为 +N");
 
-    // 交易引用 / 附件仅数量，不暴露交易编号、金额、附件名
+    // 交易引用 / 附件仅数量，不暴露交易编号、金额、附件名；hover title / aria 列出成交摘要
     assert.match(text, /交易引用 2/);
+    assert.match(html, /title="[^"]*买入 贵州茅台 100 股 @ 1,500/);
+    assert.match(html, /aria-label="交易引用 2：买入 贵州茅台 100 股 @ 1,500；交易记录已删除"/);
     assert.doesNotMatch(text, /t-missing/);
     assert.match(text, /附件 2 个/);
     assert.doesNotMatch(text, /盘面截图\.png|交割单\.pdf/);
@@ -215,21 +217,37 @@ test("卡片视图：NoteCard 显示正文预览与自动股票标签 chips、�
     assert.match(html, /title="贵州茅台 600519 个股详情"/);
 
     assert.match(text, /交易引用 2/);
-    assert.match(text, /1 条交易记录已删除/);
+    assert.match(text, /买入/);
+    assert.match(text, /贵州茅台/);
+    assert.match(text, /600519/);
+    assert.match(text, /以 1,500 元买入 100 股/);
+    assert.match(text, /交易记录已删除/);
     assert.doesNotMatch(text, /t-missing/);
     assert.match(text, /附件 2 个/);
     assert.ok(!html.includes("<img"), "卡片不渲染附件图片");
     assert.doesNotMatch(text, /盘面截图\.png|交割单\.pdf/);
 
+    // 真正的卡片外观：圆角卡片容器、撑满高度、无毛玻璃 / glow
+    const cardTag = html.match(/<article[^>]*id="review-note-n1"[^>]*>/)?.[0] ?? "";
+    assert.match(cardTag, /rounded-2xl/);
+    assert.match(cardTag, /border-border\/65/);
+    assert.match(cardTag, /bg-card\/55/);
+    assert.match(cardTag, /flex/);
+    assert.match(cardTag, /h-full/);
+    assert.doesNotMatch(cardTag, /backdrop-blur|shadow-glow/);
+
     assertActionControls(html);
     assertNoNestedInteractive(html);
 
-    // 列表页切到卡片模式
+    // 列表页切到卡片模式：双列网格
     const viewHtml = r.html(() => createElement(MemoryRouter, null, createElement(ReviewNotesView, {
       notes: [note], trades: [trade], stockDirectory: STOCK_DIRECTORY, density: "card",
     })), {});
     assert.match(textOf(viewHtml), /阅读全文/);
     assert.match(viewHtml, /<strong>大盘<\/strong>/);
+    assert.match(viewHtml, /grid[^"]*md:grid-cols-2/);
+    assert.match(viewHtml, /gap-3\.5/);
+    assert.match(viewHtml, /items-stretch/);
     assertNoNestedInteractive(viewHtml);
   });
 });
@@ -275,6 +293,21 @@ test("隐私模式：标题 / 摘要金额与股数遮成 ••••，列表�
     assert.match(cardText, /图片已隐藏/);
     assert.ok(!cardHtml.includes("<img"), "卡片不渲染附件图片");
     assert.ok(!cardHtml.includes(IMG_ID), "隐私模式不输出图片地址");
+
+    // 交易引用在隐私模式下同样遮价格 / 股数（卡片与列表行 tooltip）
+    const tradeNote = makeNote({ id: "n-trade-hide", refs: [{ type: "trade", trade_id: "t1" }], attachments: [] });
+    const tradeCardHtml = r.html(() => createElement(MemoryRouter, null, createElement(NoteCard, {
+      note: tradeNote, trades: [trade], hide: true,
+    })), {});
+    const tradeCardText = textOf(tradeCardHtml);
+    assert.match(tradeCardText, /以 •••• 元买入 •••• 股/);
+    assert.doesNotMatch(tradeCardText, /1,500|100 股/);
+
+    const tradeRowHtml = r.html(() => createElement(MemoryRouter, null, createElement(NoteRow, {
+      note: tradeNote, trades: [trade], hide: true,
+    })), {});
+    assert.match(tradeRowHtml, /title="[^"]*买入 贵州茅台 •••• 股 @ ••••/);
+    assert.ok(!tradeRowHtml.includes("1,500") && !tradeRowHtml.includes("100 股"), "隐私模式 tooltip 也不暴露价格 / 股数");
   });
 });
 

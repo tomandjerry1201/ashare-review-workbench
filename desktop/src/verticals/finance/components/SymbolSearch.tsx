@@ -27,6 +27,8 @@ interface Props {
   title?: string;
   disabled?: boolean;
   className?: string;
+  /** 覆盖输入框尺寸 / 字号等样式（如侧栏内联表单用更紧凑的输入框） */
+  inputClassName?: string;
   ariaLabel?: string;
 }
 
@@ -34,7 +36,7 @@ interface Props {
  * 四个页面共用的搜索框：代码、中文名、拼音首字母都能找（gzmt / 茅台 / 600519）。
  * 搜不通时不挡路：照样可以直接输入代码，下面一行说明原因。
  */
-export function SymbolSearch({ value, onChange, onPick, onEnter, markets, placeholder, title, disabled, className, ariaLabel }: Props) {
+export function SymbolSearch({ value, onChange, onPick, onEnter, markets, placeholder, title, disabled, className, inputClassName, ariaLabel }: Props) {
   const [result, setResult] = useState<SearchResult | null>(null);
   const matches = liveMatches(result, value);
   const [open, setOpen] = useState(false);
@@ -147,7 +149,10 @@ export function SymbolSearch({ value, onChange, onPick, onEnter, markets, placeh
           aria-autocomplete="list"
           autoComplete="off"
           spellCheck={false}
-          className="w-full rounded-lg border border-border bg-background/60 py-2 pl-8 pr-8 font-mono text-sm outline-none focus:border-primary/60"
+          className={cn(
+            "w-full rounded-lg border border-border bg-background/60 py-2 pl-8 pr-8 font-mono text-sm outline-none focus:border-primary/60",
+            inputClassName,
+          )}
         />
         {loading && <Loader2 className="absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-muted-foreground" />}
       </div>

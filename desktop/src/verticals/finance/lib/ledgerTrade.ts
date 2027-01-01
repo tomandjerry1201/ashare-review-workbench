@@ -6,6 +6,7 @@
  * 🔴 原始台账记录可能缺字段或被写坏:逐字段清洗,无法解析的条目直接跳过,不抛整页错误。
  */
 import { backend } from "./backend.ts";
+import { readCostMethod, tradeRecord, type TradeForm } from "./holdings.ts";
 import { normalizeMarketSymbol } from "./marketSymbol.ts";
 
 export interface TradeRecord {
@@ -151,6 +152,24 @@ function normalizeTrades(raw: unknown): TradeRecord[] {
   return out.sort(compareTrades);
 }
 
+/** 把一笔 / 多笔交易并入已有列表（按 id 去重，保持日期倒序） */
+export function mergeTradeRecords(
+  base: readonly TradeRecord[],
+  add: TradeRecord | readonly TradeRecord[],
+): TradeRecord[] {
+  const map = new Map<string, TradeRecord>();
+  for (const item of base) map.set(item.id, item);
+  const additions = Array.isArray(add) ? add : [add as TradeRecord];
+  for (const item of additions) map.set(item.id, item);
+  return [...map.values()].sort(compareTrades);
+}
+
+/** 从 `holdingsAct({ action: "trade_add" })` 的 result 里解析新交易（形状 `{ trade: LedgerRecord }`） */
+export function parseCreatedTrade(result: unknown): TradeRecord | null {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return null;
+  return toRecord((result as { trade?: unknown }).trade);
+}
+
 let cache: TradeRecord[] = [];
 /** 每次请求占一个号;只有最后一个落地的请求能写缓存,慢的旧快照不许覆盖新结果 */
 let seq = 0;
@@ -191,4 +210,36 @@ export function loadTrades(opts: { refresh?: boolean; signal?: AbortSignal } = {
     promise.then(clear, clear);
   }
   return promise;
+}
+
+/**
+ * 在复盘笔记编辑页内联新增一笔交易流水（写入本机 trade 台账，hiddenFromAssistant）。
+ * - 校验与持仓页「记一笔」同口径（holdings.tradeRecord），失败抛错给界面显示；
+ * - 调既有 `POST /view/holdings { action: "trade_add" }`，不新增后端路由；
+ * - 成功后立刻并入缓存并尽力刷新；刷新失败也保留这条新记录，后续 cachedTrades()/loadTrades() 看得到。
+ * - 只返回记录本身；调用方只把 trade_id 写进笔记引用，不把金额 / 股数写进 note 台账。
+ */
+export async function createTradeRecord(form: TradeForm): Promise<TradeRecord> {
+  const built = tradeRecord(form);
+  if ("error" in built) throw new Error(built.error);
+
+  const res = await backend.holdingsAct({
+    action: "trade_add",
+    method: readCostMethod(),
+    record: built.record,
+  });
+  const saved = parseCreatedTrade(res?.result);
+  if (!saved) {
+    throw new Error("交易记录保存后没有返回有效编号，未自动引用；请刷新交易记录列表确认后再试");
+  }
+
+  // 先把新记录并入本地缓存，保证刷新失败 / 返回旧快照时也不会丢
+  cache = mergeTradeRecords(cache, saved);
+  try {
+    const fresh = await loadTrades({ refresh: true });
+    cache = mergeTradeRecords(fresh, saved);
+  } catch {
+    /* best-effort：刷新失败保留本地已并入的新记录 */
+  }
+  return saved;
 }

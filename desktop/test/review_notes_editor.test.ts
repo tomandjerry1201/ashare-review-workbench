@@ -413,10 +413,16 @@ test("独立编辑页首屏（编辑模式）：无弹框、大标题、工具�
     const attStart = html.indexOf('id="editor-attachments"');
     assert.ok(refsStart >= 0 && attStart > refsStart);
     const refsSection = html.slice(refsStart, attStart);
+    const refsText = textOf(refsSection);
     assert.ok(!refsSection.includes("/stock/"), "侧栏引用区不展示股票引用");
-    assert.match(refsSection, /2026-01-01 买入 贵州茅台/);
-    assert.match(refsSection, /交易记录已删除/);
+    assert.match(refsText, /买入/);
+    assert.match(refsText, /贵州茅台/);
+    assert.match(refsText, /600519/);
+    assert.match(refsText, /2026-01-01/);
+    assert.match(refsText, /以 1,500 元买入 100 股/);
+    assert.match(refsText, /交易记录已删除/);
     assert.match(refsSection, /aria-label="移除引用 t1"/);
+    assert.match(refsSection, /aria-label="移除引用 t-missing"/);
     assert.doesNotMatch(refsSection, /移除引用 600519/);
     assert.match(refsSection, /aria-expanded="false"[^>]*aria-label="引用交易记录"|aria-label="引用交易记录"[^>]*aria-expanded="false"/);
     assert.match(refsSection, /引用交易记录\s*<\/button>/);
@@ -561,12 +567,47 @@ test("写作 / 分屏 / 预览、隐私遮罩与专注模式（SSR）", async ()
   });
 });
 
+test("编辑页自动识别区：目录加载中 / 加载失败重试 / 有标签时正常显示（SSR）", async () => {
+  await withRenderer(async (r) => {
+    const loading = await renderView(r, baseViewProps({ recognizedStockTags: [], stockDirectoryLoading: true }));
+    assert.match(loading.text, /正在加载本地股票名称目录，稍后自动识别…/);
+    assert.match(loading.html, /animate-spin/);
+
+    const failed = await renderView(r, baseViewProps({
+      recognizedStockTags: [],
+      stockDirectoryError: "目录读取失败",
+      onRefreshStockDirectory: () => {},
+    }));
+    assert.match(failed.text, /股票名称目录未加载出来；正文里的 6 位代码仍会自动识别/);
+    assert.match(failed.text, /重试/);
+    assert.match(failed.html, /<button[^>]*>重试<\/button>/);
+    assert.doesNotMatch(failed.html, /role="alert"/, "目录失败用低噪音提示，不显示吓人的错误弹窗");
+
+    const withTags = await renderView(r, baseViewProps({ stockDirectoryError: "目录读取失败" }));
+    assert.match(withTags.text, /紫金矿业/);
+    assert.match(withTags.text, /贵州茅台/);
+    assert.doesNotMatch(withTags.text, /股票名称目录未加载出来/);
+
+    // 有旧目录缓存（目录非空）时即使刷新失败也降级为正常提示，不误报「没加载出来」
+    const withOldCache = await renderView(r, baseViewProps({
+      recognizedStockTags: [],
+      stockDirectoryError: "目录读取失败",
+      stockDirectoryEmpty: false,
+    }));
+    assert.match(withOldCache.text, /正文提到股票名称或代码后会自动显示在这里，无需手动添加标签。/);
+    assert.doesNotMatch(withOldCache.text, /股票名称目录未加载出来/);
+  });
+});
+
 test("侧栏展开引用选择器、找不到笔记的空状态（SSR）", async () => {
   await withRenderer(async (r) => {
     const open = await renderView(r, baseViewProps({ refPickerOpen: true }));
     assert.match(open.html, /aria-expanded="true"[^>]*aria-label="引用交易记录"|aria-label="引用交易记录"[^>]*aria-expanded="true"/);
     assert.match(open.html, /aria-label="搜索交易记录"/);
     assert.match(open.html, /aria-label="交易来源"/);
+    assert.match(open.html, /aria-label="添加交易记录"/);
+    assert.match(open.html, /aria-expanded="false"[^>]*aria-label="添加交易记录"|aria-label="添加交易记录"[^>]*aria-expanded="false"/);
+    assert.match(open.text, /添加交易记录/);
     assert.match(open.text, /全部/);
     assert.match(open.text, /交割单/);
     assert.match(open.text, /自行上传/);

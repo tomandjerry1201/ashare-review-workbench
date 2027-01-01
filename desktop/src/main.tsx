@@ -6,6 +6,7 @@ import "./index.css";
 import { router } from "./verticals/finance/router";
 import { hydrateCaches } from "./verticals/finance/lib/hydration";
 import { initFontScale } from "./verticals/finance/lib/fontScale";
+import { preloadStockDirectory } from "./verticals/finance/lib/stockDirectory";
 import { PRODUCT_NAME } from "./verticals/finance/lib/brand";
 
 /**
@@ -61,6 +62,8 @@ function fatal(message: string, detail: string) {
 
 hydrateCaches()
   .then(() => {
+    // 启动即后台预热本地股票名称目录（不阻塞挂载），复盘笔记首屏就能按名称识别股票标签
+    preloadStockDirectory();
     createRoot(root).render(
       <StrictMode>
         <RouterProvider router={router} />

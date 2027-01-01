@@ -29,7 +29,7 @@ import {
   type NoteRef,
 } from "@/lib/notes";
 import { removeNoteAsset, uploadNoteAsset } from "@/lib/noteAssets";
-import { cachedTrades, loadTrades, type TradeRecord } from "@/lib/ledgerTrade";
+import { cachedTrades, loadTrades, mergeTradeRecords, type TradeRecord } from "@/lib/ledgerTrade";
 import { storageObject } from "@/lib/storage";
 import { useStockDirectory } from "@/lib/stockDirectory";
 import {
@@ -85,7 +85,12 @@ function ReviewNoteEditorScreen({ noteId }: { noteId: string | null }) {
   const [searchParams] = useSearchParams();
   const queryString = searchParams.toString();
   const { on: hide } = usePrivacyMode();
-  const { items: stockDirectory } = useStockDirectory();
+  const {
+    items: stockDirectory,
+    loading: stockDirectoryLoading,
+    error: stockDirectoryError,
+    refresh: refreshStockDirectory,
+  } = useStockDirectory();
 
   const allNotes = useMemo(() => loadNotes(), []);
   const existing = useMemo(
@@ -666,6 +671,11 @@ function ReviewNoteEditorScreen({ noteId }: { noteId: string | null }) {
       refPickerOpen={refPickerOpen}
       onToggleRefPicker={toggleRefPicker}
       lastEditedAt={lastEditedAt}
+      onTradeCreated={(trade) => setTrades((prev) => mergeTradeRecords(prev, trade))}
+      stockDirectoryLoading={stockDirectoryLoading}
+      stockDirectoryError={stockDirectoryError}
+      stockDirectoryEmpty={stockDirectory.length === 0}
+      onRefreshStockDirectory={refreshStockDirectory}
     />
   );
 }

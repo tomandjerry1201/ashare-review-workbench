@@ -267,7 +267,7 @@ export function ReviewNotesView({
           }
         />
       ) : isCard ? (
-        <div className="mt-2">
+        <div className="mt-3 grid items-stretch gap-3.5 md:grid-cols-2">
           {sorted.map((note) => (
             <NoteCard
               key={note.id}
@@ -293,6 +293,7 @@ export function ReviewNotesView({
               key={note.id}
               note={note}
               floor={floors.get(note.id)}
+              trades={trades}
               stockTags={tagsByNote.get(note.id) ?? []}
               hide={hide}
               highlight={Boolean(highlightId && highlightId === note.id)}

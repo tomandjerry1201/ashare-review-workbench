@@ -120,20 +120,20 @@ export function cachedStockDirectory(): StockDirectoryItem[] {
   return cache ? cache.items.slice() : [];
 }
 
+const snapshotResult = (cache: DirectoryCache | null): StockDirectoryResult =>
+  cache
+    ? { updated_at: cache.updatedAt, cached: true, stale: false, items: cache.items.slice() }
+    : { updated_at: null, cached: false, stale: false, items: [] };
+
 export function loadStockDirectory(
   opts: { refresh?: boolean; signal?: AbortSignal } = {},
 ): Promise<StockDirectoryResult> {
   const refresh = opts.refresh === true;
+  const signal = opts.signal;
   const now = Date.now();
   const cached = currentCache(now);
 
-  if (opts.signal?.aborted) {
-    return Promise.resolve(
-      cached
-        ? { updated_at: cached.updatedAt, cached: true, stale: false, items: cached.items.slice() }
-        : { updated_at: null, cached: false, stale: false, items: [] },
-    );
-  }
+  if (signal?.aborted) return Promise.resolve(snapshotResult(cached));
   if (!refresh && cached && now - cached.savedAt <= STOCK_DIRECTORY_FRESH_MS) {
     return Promise.resolve({
       updated_at: cached.updatedAt,
@@ -146,7 +146,9 @@ export function loadStockDirectory(
 
   const run = (async (): Promise<StockDirectoryResult> => {
     try {
-      const res = await backend.stockDirectory({ refresh });
+      const res = await backend.stockDirectory({ refresh }, signal);
+      // 被取消的请求不写缓存、不覆盖新数据
+      if (signal?.aborted) return snapshotResult(currentCache(Date.now()));
       const items = sanitizeItems(res?.items);
       const updatedAt = typeof res?.updated_at === "string" ? res.updated_at : null;
       const degraded = typeof res?.degraded === "string" && res.degraded.trim() ? res.degraded.trim() : undefined;
@@ -174,6 +176,7 @@ export function loadStockDirectory(
         items,
       };
     } catch (e) {
+      if (signal?.aborted) return snapshotResult(currentCache(Date.now()));
       const reason = e instanceof Error ? e.message : String(e);
       const old = currentCache(Date.now());
       if (old) {
@@ -188,6 +191,23 @@ export function loadStockDirectory(
     if (inflight === run) inflight = null;
   });
   return run;
+}
+
+/**
+ * 应用启动时后台预热股票名称目录（不阻塞、不抛错）：
+ * 已有新鲜缓存直接返回；否则触发一次 loadStockDirectory 让复盘笔记首屏就能按名称识别。
+ */
+export function preloadStockDirectory(): void {
+  try {
+    const now = Date.now();
+    const cache = currentCache(now);
+    if (cache && now - cache.savedAt <= STOCK_DIRECTORY_FRESH_MS) return;
+    void loadStockDirectory().catch(() => {
+      /* 预热失败静默降级：页面里仍可手动重试，代码识别不受影响 */
+    });
+  } catch {
+    /* 预加载失败不影响启动 */
+  }
 }
 
 export interface StockDirectoryState {

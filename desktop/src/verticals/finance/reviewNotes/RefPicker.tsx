@@ -2,13 +2,18 @@
  * 复盘笔记「引用交易记录」选择器（交易专用；股票由正文自动识别，不再有股票选择 / 股票引用）。
  * 纯展示 RefPickerView 负责渲染与纯函数过滤，容器 RefPicker 负责 loadTrades 与状态。
  * 交易列表不展示金额，隐私模式下股数 / 价格遮成 ••••；最多显示最近 50 条。
+ *
+ * 选择器内可直接「添加交易记录」：内联表单（不弹窗）写入本机 trade 台账并自动引用到当前笔记，
+ * 无需跳到交易日志页；交易本身仍只在本机、不进 AI，笔记台账只保存 trade_id。
  */
 import { useEffect, useMemo, useState } from "react";
-import { Loader2, RefreshCw, Search, X } from "lucide-react";
+import { Loader2, Plus, RefreshCw, Search, X } from "lucide-react";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import {
   cachedTrades,
+  createTradeRecord,
   loadTrades,
+  mergeTradeRecords,
   tradeRefLabel,
   tradeSourceKind,
   tradeSourceLabel,
@@ -16,9 +21,13 @@ import {
   tradeTypeLabel,
   type TradeRecord,
 } from "@/lib/ledgerTrade";
+import type { TradeForm } from "@/lib/holdings";
 import { hideIf } from "@/lib/privacy";
+import { useStockDirectory } from "@/lib/stockDirectory";
 import { cleanNoteRefs, type NoteRef } from "@/lib/notes";
 import { cn } from "@/lib/utils";
+import { InlineTradeForm } from "./InlineTradeForm";
+import type { StockDirectoryItem } from "./stockTags";
 
 export type TradeSourceFilter = "all" | "broker" | "manual";
 
@@ -75,6 +84,17 @@ export interface RefPickerViewProps {
   /** 是否在选择器内重复展示已引用 chips（侧栏已有独立引用区时传 false） */
   showRefs?: boolean;
   className?: string;
+  /** 内联新增交易的默认日期（笔记复盘日；不合法则本地今天） */
+  defaultDate?: string;
+  /** SSR 测试用：初始就展开内联添加表单 */
+  initialAdding?: boolean;
+  /** 本地股票目录（用于选择代码后自动带出名称） */
+  stockDirectory?: readonly StockDirectoryItem[];
+  /** 保存内联新增的交易（容器里调 createTradeRecord；成功后返回新记录用于提示） */
+  onCreateTrade?: (form: TradeForm) => Promise<TradeRecord | void> | TradeRecord | void;
+  /** 外部控制的保存中 / 保存错误（SSR 测试用） */
+  creating?: boolean;
+  createError?: string;
 }
 
 export function RefPickerView({
@@ -90,7 +110,16 @@ export function RefPickerView({
   hide = false,
   showRefs = true,
   className,
+  defaultDate,
+  initialAdding = false,
+  stockDirectory,
+  onCreateTrade,
+  creating = false,
+  createError = "",
 }: RefPickerViewProps) {
+  const [adding, setAdding] = useState(Boolean(initialAdding));
+  const [notice, setNotice] = useState("");
+
   const cleanRefs = cleanNoteRefs(refs).filter(
     (ref): ref is Extract<NoteRef, { type: "trade" }> => ref.type === "trade",
   );
@@ -103,11 +132,65 @@ export function RefPickerView({
   const shownTrades = allMatched.slice(0, TRADE_LIST_LIMIT);
   const hasTrades = tradeState.trades.length > 0;
 
+  const toggleAdding = () => {
+    if (!adding) setNotice("");
+    setAdding((prev) => !prev);
+  };
+
+  const handleCreate = async (form: TradeForm) => {
+    const result = onCreateTrade ? await onCreateTrade(form) : undefined;
+    const created = result && typeof result === "object" ? result : null;
+    const label = created
+      ? tradeRefLabel(created)
+      : `${form.date} ${tradeTypeLabel(form.type)} ${form.name.trim() || form.symbol.trim()}`.trim();
+    setNotice(`已添加并引用 ${label}`.trim());
+    setAdding(false);
+  };
+
   return (
     <div className={cn("w-full min-w-0 rounded-lg border border-border/60 bg-background/40 p-2.5", className)}>
-      {cleanRefs.length > 0 && (
-        <div className="mb-2 flex items-center justify-between gap-2">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={toggleAdding}
+          aria-label="添加交易记录"
+          aria-expanded={adding}
+          aria-controls="ref-picker-new-trade"
+          title="直接添加一笔交易记录并引用到当前笔记"
+          className={cn(
+            "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
+            adding
+              ? "border-primary/50 bg-primary/[0.08] text-primary"
+              : "border-border/60 text-muted-foreground hover:border-primary/40 hover:text-foreground",
+          )}
+        >
+          <Plus className="h-3 w-3" aria-hidden="true" /> 添加交易记录
+        </button>
+        {cleanRefs.length > 0 && (
           <span className="text-[11px] text-muted-foreground">已引用 {cleanRefs.length} 笔交易</span>
+        )}
+      </div>
+
+      {notice && (
+        <p
+          role="status"
+          className="mb-2 rounded-md border border-primary/25 bg-primary/[0.06] px-2 py-1.5 text-[11px] leading-4 text-primary"
+        >
+          {notice}
+        </p>
+      )}
+
+      {adding && (
+        <div id="ref-picker-new-trade" className="mb-2.5">
+          <InlineTradeForm
+            defaultDate={defaultDate}
+            hide={hide}
+            stockDirectory={stockDirectory}
+            onSubmit={handleCreate}
+            onCancel={() => setAdding(false)}
+            creating={creating}
+            externalError={createError}
+          />
         </div>
       )}
 
@@ -241,10 +324,23 @@ export interface RefPickerProps {
   hide?: boolean;
   showRefs?: boolean;
   className?: string;
+  /** 内联新增交易的默认日期（笔记复盘日） */
+  defaultDate?: string;
+  /** 新交易写入台账并引用后通知调用方更新 trades（编辑页引用卡片即时显示） */
+  onTradeCreated?: (trade: TradeRecord) => void;
 }
 
 /** 引用选择器容器：挂载时读取交易台账（loadTrades），选中只回调交易引用 */
-export function RefPicker({ refs, onAdd, onRemove, hide = false, showRefs = true, className }: RefPickerProps) {
+export function RefPicker({
+  refs,
+  onAdd,
+  onRemove,
+  hide = false,
+  showRefs = true,
+  className,
+  defaultDate,
+  onTradeCreated,
+}: RefPickerProps) {
   const [tradeSource, setTradeSource] = useState<TradeSourceFilter>("all");
   const [tradeQuery, setTradeQuery] = useState("");
   const [tradeState, setTradeState] = useState<TradeListState>(() => ({
@@ -253,6 +349,7 @@ export function RefPicker({ refs, onAdd, onRemove, hide = false, showRefs = true
     trades: cachedTrades(),
   }));
   const [reloadTick, setReloadTick] = useState(0);
+  const { items: stockDirectory } = useStockDirectory();
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -274,6 +371,18 @@ export function RefPicker({ refs, onAdd, onRemove, hide = false, showRefs = true
     onAdd({ type: "trade", trade_id: t.id });
   };
 
+  const createTrade = async (form: TradeForm) => {
+    const saved = await createTradeRecord(form);
+    setTradeState((prev) => ({
+      loading: false,
+      error: "",
+      trades: mergeTradeRecords(prev.trades, saved),
+    }));
+    onAdd({ type: "trade", trade_id: saved.id });
+    onTradeCreated?.(saved);
+    return saved;
+  };
+
   return (
     <RefPickerView
       refs={refs}
@@ -288,6 +397,9 @@ export function RefPicker({ refs, onAdd, onRemove, hide = false, showRefs = true
       hide={hide}
       showRefs={showRefs}
       className={className}
+      defaultDate={defaultDate}
+      stockDirectory={stockDirectory}
+      onCreateTrade={createTrade}
     />
   );
 }
