@@ -67,6 +67,6 @@ test("平台热榜界面:表格画出综合热度、两个来源排名、涨跌�
     assert.match(text, /1500\.00/);
     assert.match(text, /人气龙头/);
     assert.match(text, /白酒/);
-    assert.match(html, /href="\/research\?symbol=600519"/);
+    assert.match(html, /href="\/stock\/600519"/);
   });
 });

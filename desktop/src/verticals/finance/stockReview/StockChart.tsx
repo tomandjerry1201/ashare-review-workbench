@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CandlestickChart, Loader2, RotateCcw, SlidersHorizontal, X, ZoomIn, ZoomOut } from "lucide-react";
 import { EChart, type ChartDataTable, type EChartInstance } from "@/components/ui/EChart";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { RetryButton } from "@/components/ui/Feedback";
 import { usePalette } from "@/components/ui/chartPalette";
@@ -521,8 +522,8 @@ export function StockChartCard({ date, code, name, mode, onModeChange, data, loa
       <div className="mb-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
         <CandlestickChart className="h-4 w-4 text-primary" />
         <h3 className="font-semibold">个股走势</h3>
-        <span className="text-sm font-medium">{displayName}</span>
-        <span className="font-mono text-sm">{code}</span>
+        <StockLink symbol={code} name={displayName} className="text-sm font-medium">{displayName}</StockLink>
+        <StockLink symbol={code} name={code} className="font-mono text-sm">{code}</StockLink>
         <span className="text-xs text-muted-foreground">{date}</span>
         {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" aria-label="正在取图" />}
         <div className="ml-auto flex flex-wrap items-center gap-2">

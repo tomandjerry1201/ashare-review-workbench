@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { AlertCircle, Flame, RotateCcw, Search, Sparkles, TrendingDown, X } from "lucide-react";
 import { useAiDraft } from "../../../core/ai/pageContext";
 import { cn } from "@/lib/utils";
+import { StockLink } from "@/components/StockLink";
 import { Caliber } from "./Caliber";
 import { EmptyState } from "@/components/ui/Feedback";
 import { Pagination } from "@/components/ui/Pagination";
@@ -270,8 +271,8 @@ function poolCellContent(key: string, s: PoolStock, kind: PoolKind, date: string
     case "name":
       return (
         <>
-          <span className="font-medium">{s.name}</span>{" "}
-          <span className="text-[10px] text-muted-foreground">{s.code}</span>
+          {s.name && <StockLink symbol={s.code} name={s.name} className="font-medium">{s.name}</StockLink>}{" "}
+          <StockLink symbol={s.code} name={s.code} className="text-[10px] text-muted-foreground">{s.code}</StockLink>
           {s.rebound && <span className="ml-1 rounded bg-warning/15 px-1 text-[10px] font-bold text-warning">反包</span>}
           {s.board && s.board !== "10cm" && <span className="ml-1 text-[10px] text-muted-foreground">{s.board}</span>}
         </>

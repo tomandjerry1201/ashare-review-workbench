@@ -10,6 +10,7 @@
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { BadgeAlert, RotateCcw } from "lucide-react";
 import { Caliber } from "@/shortline/Caliber";
+import { StockLink } from "@/components/StockLink";
 import { Pagination } from "@/components/ui/Pagination";
 import { SortTh } from "@/components/ui/SortTh";
 import { cn } from "@/lib/utils";
@@ -278,7 +279,7 @@ function columnsFor(pool: PoolKey): Column[] {
   const codeCol: Column = {
     id: "code", label: "代码", align: "left", sticky: "code",
     cell: (row) => row.code?.trim()
-      ? <span className="font-mono text-foreground">{row.code}</span>
+      ? <StockLink symbol={row.code} name={row.code} className="font-mono text-foreground">{row.code}</StockLink>
       : <span className="text-muted-foreground">{DASH}</span>,
     cellTitle: (row) => row.code?.trim() ? undefined : missingTitle("代码", null),
   };
@@ -287,7 +288,7 @@ function columnsFor(pool: PoolKey): Column[] {
     cell: (row) => row.name?.trim()
       ? (
         <span className="inline-flex items-center gap-1">
-          <span className="max-w-[96px] truncate font-medium" title={row.name}>{row.name}</span>
+          <StockLink symbol={row.code} name={row.name} title={row.name} className="max-w-[96px] truncate font-medium">{row.name}</StockLink>
           {row.is_st && <span className="rounded bg-warning/15 px-1 text-[10px] font-bold leading-4 text-warning" title="ST 股票">ST</span>}
         </span>
       )
@@ -462,9 +463,12 @@ export function StockTable({ data, pool, filter, sort, onSort, onSelect, selecte
                 tabIndex={code ? 0 : undefined}
                 aria-current={selected ? "true" : undefined}
                 data-selected={selected ? "true" : undefined}
-                onClick={pick}
+                onClick={(e) => {
+                  if ((e.target as Element | null)?.closest?.("a,button")) return;
+                  pick();
+                }}
                 onKeyDown={(e) => {
-                  if (!code) return;
+                  if (!code || e.target !== e.currentTarget) return;
                   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); }
                 }}
                 className={cn(

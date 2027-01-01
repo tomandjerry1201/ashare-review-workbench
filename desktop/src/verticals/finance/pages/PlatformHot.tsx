@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import { AlertCircle, Flame, Loader2, RefreshCw } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { EmptyState, LoadingState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { backend } from "@/lib/backend";
@@ -48,8 +48,8 @@ export function PlatformHotTable({ rows }: { rows: PlatformHotRow[] }) {
             <tr key={r.code} className="border-b border-border/30 last:border-0">
               <td className="px-3 py-2 font-mono text-xs text-muted-foreground tabular-nums">{r.rank}</td>
               <td className="px-3 py-2">
-                <Link to={`/research?symbol=${encodeURIComponent(r.code)}`} className="font-medium hover:text-primary">{r.name}</Link>
-                <span className="ml-1.5 font-mono text-[11px] text-muted-foreground">{r.code}</span>
+                <StockLink symbol={r.code} name={r.name} className="font-medium">{r.name}</StockLink>
+                <StockLink symbol={r.code} name={r.code} className="ml-1.5 font-mono text-[11px] text-muted-foreground">{r.code}</StockLink>
               </td>
               <td className="px-3 py-2">
                 <div className="flex items-center gap-2">

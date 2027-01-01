@@ -7,7 +7,7 @@
  */
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { AlertCircle, ClipboardCheck, FileSearch, Loader2, Sparkles, Square } from "lucide-react";
+import { AlertCircle, ClipboardCheck, FileSearch, Loader2, NotebookPen, Sparkles, Square } from "lucide-react";
 import { backend } from "@/lib/backend";
 import { hasLlm } from "@/lib/llm";
 import { cn } from "@/lib/utils";
@@ -309,6 +309,11 @@ export function ReviewView({ r, onChanged, pick: pickProp, onPick }: { r: Review
               {versions.length ? "再写一版" : `让 AI 复盘 ${r.date}`}
             </button>
           )}
+          <Link to={`/review-notes?new=1&date=${encodeURIComponent(r.date)}`}
+            title="写这一天的复盘笔记"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 text-[13px] text-muted-foreground hover:text-foreground">
+            <NotebookPen className="h-4 w-4" /> 写复盘笔记
+          </Link>
         </div>
         {needConfig && (
           <div className="mt-3 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/5 p-3 text-sm text-muted-foreground">

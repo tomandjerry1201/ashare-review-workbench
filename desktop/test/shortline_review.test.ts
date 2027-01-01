@@ -1,6 +1,7 @@
 // 情绪复盘 · AI 复盘:字段照后端 orchestrator/src/finance/shortline/review.ts,断言用户看得到什么。
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
 import { textOf, withRenderer } from "./helpers/render.ts";
 
 const FILE = "/src/verticals/finance/shortline/ReviewTab.tsx";
@@ -47,13 +48,15 @@ const base = { date: "2026-10-09", sections: SECTIONS, metrics: METRICS, directi
 test("写好的复盘:汇总在前带建议,正文的证据编号换成角标、编出来的标红;数字三档、算式算错标红;没写成的写原因;缺口在下", async () => {
   await withRenderer(async (r) => {
     const { ReviewView } = await r.load(FILE);
-    const html = r.html(ReviewView, { r: { ...base, versions: [SAVED, OLDER] }, onChanged: noop });
+    const { MemoryRouter } = await r.load("react-router-dom");
+    const view = (props: Record<string, unknown>) => r.html(() => createElement(MemoryRouter, null, createElement(ReviewView, props)), {});
+    const html = view({ r: { ...base, versions: [SAVED, OLDER] }, onChanged: noop });
     const t = textOf(html);
     assert.match(t, /再写一版/);
     assert.match(t, /这一天写过 2 版: 10-10 18:46\(最新\) 10-10 17:00/);
     assert.match(t, /Claude订阅 写 · 10-10 18:46 写完/);
     assert.doesNotMatch(t, /还没收盘/, "默认看最新那版(已收盘)");
-    const pickedOld = textOf(r.html(ReviewView, { r: { ...base, versions: [SAVED, OLDER] }, onChanged: noop, pick: "v1", onPick: noop }));
+    const pickedOld = textOf(view({ r: { ...base, versions: [SAVED, OLDER] }, onChanged: noop, pick: "v1", onPick: noop }));
     assert.match(pickedOld, /还没收盘/, "外层传进来的选择照用(外层用同一个选择生成 Agent 上下文)");
     // 汇总排第一,建议的读数和方向用名字写
     assert.ok(t.indexOf("汇总") < t.indexOf("情绪 赚钱效应"));
@@ -82,7 +85,9 @@ test("写好的复盘:汇总在前带建议,正文的证据编号换成角标、
 test("没写过 / 正在写 / 刚才那次没存下来;旧版是没收盘时写的要说", async () => {
   await withRenderer(async (r) => {
     const { ReviewView, ReviewBody, unsavedNote, clock } = await r.load(FILE);
-    const empty = textOf(r.html(ReviewView, { r: base, onChanged: noop }));
+    const { MemoryRouter } = await r.load("react-router-dom");
+    const view = (props: Record<string, unknown>) => r.html(() => createElement(MemoryRouter, null, createElement(ReviewView, props)), {});
+    const empty = textOf(view({ r: base, onChanged: noop }));
     assert.match(empty, /让 AI 复盘 2026-10-09/);
     assert.match(empty, /2026-10-09 还没写过 AI 复盘。/);
     assert.doesNotMatch(empty, /先到设置/, "还没点就不提示");
@@ -94,7 +99,7 @@ test("没写过 / 正在写 / 刚才那次没存下来;旧版是没收盘时写�
         stage("dragon_tiger", { status: "skipped", error: "资料都没取到" }), stage("leader", { status: "pending" }), stage("summary", { status: "pending" })],
       gaps: [], conditions: [], conditions_note: "", done: false, outcome: "running", saved_id: null, save_error: null,
     };
-    const t = textOf(r.html(ReviewView, { r: { ...base, versions: [SAVED], runs: [run] }, onChanged: noop }));
+    const t = textOf(view({ r: { ...base, versions: [SAVED], runs: [run] }, onChanged: noop }));
     assert.match(t, /正在写 2\/6 段 停止/, "写完和跳过的都算");
     assert.doesNotMatch(t, /再写一版/);
     assert.match(t, /Codex订阅版 写 · 10-10 18:43 开始/);
@@ -110,7 +115,7 @@ test("没写过 / 正在写 / 刚才那次没存下来;旧版是没收盘时写�
     assert.equal(unsavedNote({ ...run, done: true, outcome: "completed", save_error: "没存上:sections 不对" }), "10-10 18:43 开始的那次写完了但没存上:sections 不对。");
     assert.equal(unsavedNote({ ...run, done: true, outcome: "completed", saved_id: "x" }), null);
     assert.equal(unsavedNote(run), null);
-    const shown = textOf(r.html(ReviewView, { r: { ...base, versions: [SAVED], runs: [cancelled] }, onChanged: noop }));
+    const shown = textOf(view({ r: { ...base, versions: [SAVED], runs: [cancelled] }, onChanged: noop }));
     assert.match(shown, /10-10 18:43 开始的那次已停止,没存。/);
     assert.match(shown, /Claude订阅 写 · 10-10 18:46 写完/, "没存下的那次不挡住已存的版本");
 

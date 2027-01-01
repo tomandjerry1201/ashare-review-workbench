@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { hideIf } from "@/lib/privacy";
+import { StockLink } from "@/components/StockLink";
 import {
   maskJournalText, moneySigned, pctSigned, ratePct, tone,
   type AttributionView, type ExcursionView, type Inbox, type Quadrant,
@@ -25,7 +26,7 @@ function InboxPanel({ inbox, hide }: { inbox: Inbox; hide: boolean }) {
             <div key={it.key} className="rounded-lg border border-border bg-muted/10 p-2.5">
               <div className="flex flex-wrap items-baseline gap-2 text-[12px]">
                 <span className="tabular-nums text-muted-foreground">{it.date}</span>
-                <b>{it.name || it.symbol}</b>
+                <StockLink symbol={it.symbol} name={it.name || it.symbol} className="font-semibold">{it.name || it.symbol}</StockLink>
                 {it.playbook && <span className="rounded bg-muted px-1.5 py-0.5 text-[10px]">{it.playbook}</span>}
                 <span className={cn("font-semibold tabular-nums", tone(it.pnl_pct))}>{pctSigned(it.pnl_pct)}</span>
                 {!it.closed && <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">还在手上</span>}
@@ -77,7 +78,7 @@ function ExcursionPanel({ st, onRetry, busy }: { st: Load<ExcursionView>; onRetr
                     {x.items.map((r) => (
                       <tr key={r.key} className="border-b border-border/40 last:border-0">
                         <td className="whitespace-nowrap px-2 py-1.5 text-muted-foreground">{r.date}{r.exit_date !== r.date && ` → ${r.exit_date}`}</td>
-                        <td className="px-2 py-1.5">{r.name || r.symbol}</td>
+                        <td className="px-2 py-1.5"><StockLink symbol={r.symbol} name={r.name || r.symbol}>{r.name || r.symbol}</StockLink></td>
                         <td className={cn("px-2 py-1.5 text-right font-semibold", tone(r.realized_pct))}>{pctSigned(r.realized_pct)}</td>
                         {/* 最大浮盈可能是负数:那段最高价从没超过成本,不能写成「+-」也不能涂成涨色 */}
                         <td className={cn("px-2 py-1.5 text-right", r.mfe_pct > 0 ? "text-danger" : "text-muted-foreground")}>
@@ -99,7 +100,7 @@ function ExcursionPanel({ st, onRetry, busy }: { st: Load<ExcursionView>; onRetr
             {x.failures.length > 0 && (
               <details className="mt-2 text-[11px] text-muted-foreground">
                 <summary className="cursor-pointer">没取到行情的 {x.failures.length} 笔</summary>
-                <ul className="mt-1 space-y-0.5">{x.failures.map((f) => <li key={f.key}>{f.date} {f.name || f.symbol}:{f.why}</li>)}</ul>
+                <ul className="mt-1 space-y-0.5">{x.failures.map((f) => <li key={f.key}>{f.date} <StockLink symbol={f.symbol} name={f.name || f.symbol}>{f.name || f.symbol}</StockLink>:{f.why}</li>)}</ul>
               </details>
             )}
           </Panel>

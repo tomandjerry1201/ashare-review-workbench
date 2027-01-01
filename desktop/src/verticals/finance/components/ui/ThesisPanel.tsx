@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Target, CalendarClock, ShieldAlert, Plus } from "lucide-react";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { backend, ApiError, type LedgerRecord } from "@/lib/backend";
 import { THESIS_STATUS_LABEL, verdictLabel } from "@/lib/verdicts";
 
@@ -131,7 +132,7 @@ export function ThesisPanel({ symbol, name }: { symbol: string; name?: string })
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
         <Target className="h-4 w-4 text-primary" />
         <h3 className="font-semibold">我的论点与判据</h3>
-        <span className="text-xs text-muted-foreground">{name ? `${name}（${symbol}）` : symbol}</span>
+        <StockLink symbol={symbol} name={name || symbol} className="text-xs text-muted-foreground">{name ? `${name}（${symbol}）` : symbol}</StockLink>
         {/* 🔴 「下一个必须回来的日子」放在最显眼处 —— 这是整块的用途 */}
         {next && (
           <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-primary/15 px-2.5 py-0.5 text-xs text-primary">

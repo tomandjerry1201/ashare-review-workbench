@@ -1,6 +1,7 @@
 import type { RunListItem, ResearchStatus } from "../lib/backend";
 import { APP_BASE } from "../lib/base";
 import { Loader2, Trash2 } from "lucide-react";
+import { StockLink } from "./StockLink";
 
 export const STATUS: Record<string, string> = {
   complete: "完成", failed: "失败", incomplete: "资料不完整", unvalidated: "未通过校验", stale: "资料过期",
@@ -20,15 +21,26 @@ export function ResearchRunItem({ run, onOpen, onDelete, deleting }: {
   const deletable = TERMINAL.has(run.status ?? "");
   return (
     <div className="group relative flex w-full items-center rounded-md border-b border-border/30 last:border-0 hover:bg-muted/30">
-      <button type="button" onClick={() => onOpen(run.run_id)} title={`运行标识：${run.run_id}`}
-        className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 px-1 py-2.5 pr-9 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
-        <span className="font-medium">{run.name ?? "个股"}</span>
-        <span className="font-mono text-xs text-muted-foreground">{run.symbol ?? "—"}</span>
-        <span className="rounded bg-muted/50 px-2 py-0.5 text-xs">{STATUS[run.status ?? ""] ?? "状态未知"}</span>
-        <span className="w-full text-xs text-muted-foreground sm:ml-auto sm:w-auto">
-          {validDate ? <>开始 <time dateTime={run.started_at!} title={run.started_at!}>{date.toLocaleString("zh-CN", { hour12: false })}</time></> : "时间未记录"}
-        </span>
-      </button>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 px-1 py-2.5 pr-9">
+        {run.symbol ? (
+          <>
+            <StockLink symbol={run.symbol} name={run.name ?? "个股"} className="font-medium">{run.name ?? "个股"}</StockLink>
+            <StockLink symbol={run.symbol} name={run.symbol} className="font-mono text-xs text-muted-foreground">{run.symbol}</StockLink>
+          </>
+        ) : (
+          <>
+            <span className="font-medium">{run.name ?? "个股"}</span>
+            <span className="font-mono text-xs text-muted-foreground">—</span>
+          </>
+        )}
+        <button type="button" onClick={() => onOpen(run.run_id)} title={`运行标识：${run.run_id}`}
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+          <span className="rounded bg-muted/50 px-2 py-0.5 text-xs">{STATUS[run.status ?? ""] ?? "状态未知"}</span>
+          <span className="w-full text-xs text-muted-foreground sm:ml-auto sm:w-auto">
+            {validDate ? <>开始 <time dateTime={run.started_at!} title={run.started_at!}>{date.toLocaleString("zh-CN", { hour12: false })}</time></> : "时间未记录"}
+          </span>
+        </button>
+      </div>
       {onDelete && (
         <button type="button" onClick={() => onDelete(run.run_id)}
           disabled={!deletable || deleting}

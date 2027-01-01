@@ -7,6 +7,7 @@
 import { useState, type ReactNode } from "react";
 import { BarChart3, Building2, Layers, Radio, Wallet, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { StockLink } from "@/components/StockLink";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { Section } from "./FactsPanels";
 import { finite, pctColor, signed, yi } from "./format";
@@ -75,7 +76,12 @@ function Price({ r }: { r: WatchRow }) {
 }
 
 function Name({ r }: { r: WatchRow }) {
-  return <span className="whitespace-nowrap"><span className="font-medium">{r.name}</span> <span className="font-mono text-[11px] text-muted-foreground">{r.code}</span></span>;
+  return (
+    <span className="whitespace-nowrap">
+      <StockLink symbol={r.code} name={r.name} className="font-medium">{r.name}</StockLink>{" "}
+      <StockLink symbol={r.code} name={r.code} className="font-mono text-[11px] text-muted-foreground">{r.code}</StockLink>
+    </span>
+  );
 }
 
 type Col = { key: string; head: string; cell: (r: never) => ReactNode; className?: string };
@@ -142,8 +148,8 @@ function AlertFeed({ v, threshold, scope, onThreshold, onScope }: { v: WatchView
             <li key={`${a.ts}-${a.code}-${a.kind}-${i}`} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
               <span className="font-mono text-muted-foreground">{a.ts}</span>
               <span className={cn("rounded border px-1.5 py-0.5 text-[11px] font-medium", KIND_STYLE[a.kind])}>{a.kind}</span>
-              <span className="font-medium">{a.name}</span>
-              <span className="font-mono text-[11px] text-muted-foreground">{a.code}</span>
+              <StockLink symbol={a.code} name={a.name} className="font-medium">{a.name}</StockLink>
+              <StockLink symbol={a.code} name={a.code} className="font-mono text-[11px] text-muted-foreground">{a.code}</StockLink>
               <span className="text-muted-foreground">{a.msg}</span>
               {a.sources.map((s) => <span key={s} className="rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">{s}</span>)}
             </li>

@@ -3,9 +3,10 @@
  * 热度和龙头谱系移植自 Ashare Review Workbench v2.0.0 的「近5天热度」,口径说明原样保留;颜色改成强 = 红、弱 = 绿。
  * 题材轮动是另一个查询(`shortline_rotation`),各自回来各自显示,一边没取到不影响另一边。
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { CalendarRange, GitBranch } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { StockLink } from "@/components/StockLink";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { LOADING, loadBlocks, type Panel } from "./api";
 import { Section } from "./FactsPanels";
@@ -39,6 +40,25 @@ function leadersText(d: WeeklyDay): string {
   if (!ls.length) return "—";
   const more = (finite(d.leader_total) ?? ls.length) > ls.length ? ` 等 ${d.leader_total} 只` : "";
   return ls.map((l) => `${l.name} ${l.boards ?? "—"}板${l.sector ? ` · ${l.sector}` : ""}`).join(";") + more;
+}
+
+/** 当日并列最高标:股票名可点进个股详情,其余文案与 leadersText 一致 */
+function LeadersCell({ d }: { d: WeeklyDay }) {
+  const ls = safeArray<WeeklyDay["leaders"][number]>(d.leaders);
+  if (!ls.length) return <>—</>;
+  const more = (finite(d.leader_total) ?? ls.length) > ls.length ? ` 等 ${d.leader_total} 只` : "";
+  return (
+    <>
+      {ls.map((l, i) => (
+        <Fragment key={`${l.code}-${i}`}>
+          {i > 0 && ";"}
+          <StockLink symbol={l.code} name={l.name}>{l.name}</StockLink>
+          {` ${l.boards ?? "—"}板${l.sector ? ` · ${l.sector}` : ""}`}
+        </Fragment>
+      ))}
+      {more}
+    </>
+  );
 }
 
 function Sparkline({ l }: { l: LineageItem }) {
@@ -112,7 +132,7 @@ export function WeeklyView({ r, rotation }: { r: WeeklyResult; rotation?: ReactN
                     <td className="py-2 pr-3 text-center font-bold text-danger">{d.highest_board != null ? `${d.highest_board}板` : "—"}</td>
                     <td className="py-2 pr-3 text-right">{rate(d.broken_rate)}</td>
                     <td className="py-2 text-[12px]">
-                      {leadersText(d)}
+                      <LeadersCell d={d} />
                       {d.note && <p className="text-[11px] text-warning">{d.note}</p>}
                     </td>
                   </tr>
@@ -136,8 +156,8 @@ export function WeeklyView({ r, rotation }: { r: WeeklyResult; rotation?: ReactN
                   dd == null ? "border-l-border" : atPeak ? "border-l-danger" : "border-l-success")}>
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="flex flex-wrap items-baseline gap-1.5 text-[15px] font-bold">
-                      {l.name}
-                      <span className="text-xs font-normal text-muted-foreground">{l.code}</span>
+                      <StockLink symbol={l.code} name={l.name}>{l.name}</StockLink>
+                      <StockLink symbol={l.code} name={l.code} className="text-xs font-normal text-muted-foreground">{l.code}</StockLink>
                       {/* 只标「当前最高标」不写板数:后端按复盘日的最高标判,前几天的高标断板了板数也照样最大 */}
                       {l.is_current_top && <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-bold text-primary">当前最高标</span>}
                     </span>

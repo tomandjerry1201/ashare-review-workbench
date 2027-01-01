@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback, type ReactNode } from "react";
 import { backend, type PageBlock, type PageResult } from "@/lib/backend";
 import { Link, useSearchParams } from "react-router-dom";
-import { Sparkles, Loader2, AlertCircle, RefreshCw, RotateCcw, Gauge, TrendingUp, TrendingDown, Flame, Globe, Activity, Coins } from "lucide-react";
+import { Sparkles, Loader2, AlertCircle, RefreshCw, RotateCcw, Gauge, TrendingUp, TrendingDown, Flame, Globe, Activity, Coins, NotebookPen } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { noRemoteImages } from "../../../core/ai/noRemoteImages";
@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { CalendarPicker } from "@/components/ui/CalendarPicker";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { EChart } from "@/components/ui/EChart";
@@ -542,6 +543,13 @@ export function DailyReview() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" title="不用缓存,重新取这一屏">
             <RefreshCw className={cn("h-3.5 w-3.5", !badDay && (selectedDate ? loadedDate !== selectedDate : !dataReady) && "animate-spin")} /> 刷新
           </button>
+          {bizDay && (
+            <Link to={`/review-notes?new=1&date=${encodeURIComponent(bizDay)}`}
+              title="写这一天的复盘笔记"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground">
+              <NotebookPen className="h-3.5 w-3.5" /> 写复盘笔记
+            </Link>
+          )}
         </>}
       />
       {!dataReady && !badDay && <p role="status" className="mb-3 text-xs text-muted-foreground">{metaReady ? "数据分批返回中…" : "正在切换复盘日…"}</p>}
@@ -777,7 +785,7 @@ export function DailyReview() {
                   <tbody>
                     {lianban.slice(0, 40).map((s) => (
                       <tr key={s.code} className="border-b border-border/30">
-                        <td className="whitespace-nowrap px-2 py-2"><span className="font-medium">{s.name || s.code}</span> <span className="text-xs text-muted-foreground">{s.code}</span></td>
+                        <td className="whitespace-nowrap px-2 py-2"><StockLink symbol={s.code} name={s.name || s.code} className="font-medium">{s.name || s.code}</StockLink> <StockLink symbol={s.code} name={s.code} className="text-xs text-muted-foreground">{s.code}</StockLink></td>
                         <td className="whitespace-nowrap px-2 py-2 font-mono font-bold text-primary">{s.boards} 板</td>
                         <td className="px-2 py-2 font-mono text-xs">{s.firstSeal ?? "—"}</td>
                         <td className="px-2 py-2 font-mono">{fmt(s.price)}</td>
@@ -918,7 +926,7 @@ export function DailyReview() {
                   {TV.rows.map((s, i) => (
                     <tr key={s.code} className="border-b border-border/30">
                       <td className="px-2 py-2 font-mono text-xs text-muted-foreground">{i + 1}</td>
-                      <td className="whitespace-nowrap px-2 py-2"><span className="font-medium">{s.name || s.code}</span> <span className="text-xs text-muted-foreground">{s.code}</span></td>
+                      <td className="whitespace-nowrap px-2 py-2"><StockLink symbol={s.code} name={s.name || s.code} className="font-medium">{s.name || s.code}</StockLink> <StockLink symbol={s.code} name={s.code} className="text-xs text-muted-foreground">{s.code}</StockLink></td>
                       <td className="px-2 py-2 font-mono">{fmt(s.price)}</td>
                       <td className={cn("px-2 py-2 font-mono", pctColor(s.pct))}>{pctText(s.pct)}</td>
                       <td className="whitespace-nowrap px-2 py-2 font-mono">{yiText(s.amount)}</td>
@@ -948,7 +956,7 @@ export function DailyReview() {
                     {col.rows.map((x) => (
                       <div key={x.code} className="border-b border-border/30 pb-1.5 text-sm last:border-0">
                         <div className="flex items-center gap-2">
-                          <span className="flex-1 truncate"><span className="font-medium">{x.name || x.code}</span> <span className="text-xs text-muted-foreground">{x.code}</span></span>
+                          <span className="flex-1 truncate"><StockLink symbol={x.code} name={x.name || x.code} className="font-medium">{x.name || x.code}</StockLink> <StockLink symbol={x.code} name={x.code} className="text-xs text-muted-foreground">{x.code}</StockLink></span>
                           <span className={cn("font-mono text-xs", pctColor(x.pct))}>{pctText(x.pct)}</span>
                           <span className={cn("w-24 text-right font-mono text-xs", pctColor(x.net))}>{signedYi(x.net)}</span>
                         </div>

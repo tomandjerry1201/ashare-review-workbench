@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, AlertTriangle, CheckCircle2, Loader2, RefreshCw, SlidersHorizontal } from "lucide-react";
 
 import { EChart } from "@/components/ui/EChart";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { usePalette } from "@/components/ui/chartPalette";
 import { ApiError, backend } from "@/lib/backend";
 import type { Holding } from "@/lib/api";
 import { holdingsSig, holdingValues, valuesDrifted, type HoldingValues } from "@/lib/holdingsDrift";
 import { storageGet, storageSet } from "@/lib/storage";
 import {
-  bucketMembers, correlationOption, DEFAULT_THRESHOLDS, findBreaches, NON_INDUSTRY_BUCKETS, parseThresholds, parseXray, pct, riskShareOption,
+  correlationOption, DEFAULT_THRESHOLDS, findBreaches, NON_INDUSTRY_BUCKETS, parseThresholds, parseXray, pct, riskShareOption,
   THRESHOLDS_KEY, type XrayBreach, type XrayGroup, type XrayResult, type XrayThresholds,
 } from "@/lib/xrayView";
 
@@ -168,13 +169,33 @@ function ThresholdEditor({ value, onChange }: { value: XrayThresholds; onChange:
   );
 }
 
-function Tile({ k, v, sub, title }: { k: string; v: string; sub?: string; title?: string }) {
+function Tile({ k, v, sub, title }: { k: string; v: string; sub?: ReactNode; title?: string }) {
   return (
     <div className="rounded-lg bg-muted/30 p-3" title={title}>
       <p className="text-[11px] text-muted-foreground">{k}</p>
       <p className="mt-0.5 font-mono text-base font-bold">{v}</p>
       {sub && <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">{sub}</p>}
     </div>
+  );
+}
+
+/** 行业桶成员:名字/代码可进个股详情,分隔符与文本版 bucketMembers 一致 */
+function BucketMembers({ g, symbols }: { g: XrayGroup; symbols: string[] }) {
+  const detailed = symbols.some((s) => g.positions.find((x) => x.symbol === s)?.industryDetail);
+  return (
+    <>
+      {symbols.map((s, i) => {
+        const p = g.positions.find((x) => x.symbol === s);
+        const nm = p ? p.name || p.symbol : s;
+        return (
+          <Fragment key={`${s}-${i}`}>
+            {i > 0 && (detailed ? "，" : "、")}
+            <StockLink symbol={s} name={nm}>{nm}</StockLink>
+            {p?.industryDetail ? `·${p.industryDetail}` : ""}
+          </Fragment>
+        );
+      })}
+    </>
   );
 }
 
@@ -193,7 +214,7 @@ function GroupView({ g, palette }: { g: XrayGroup; palette: ReturnType<typeof us
       {m && (
         <>
           <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Tile k="最大一只" v={pct(m.top1?.weight ?? null)} sub={m.top1 ? (m.top1.name || m.top1.symbol) : undefined} />
+            <Tile k="最大一只" v={pct(m.top1?.weight ?? null)} sub={m.top1 ? <StockLink symbol={m.top1.symbol} name={m.top1.name || m.top1.symbol}>{m.top1.name || m.top1.symbol}</StockLink> : undefined} />
             <Tile k="前三只合计" v={pct(m.top3Weight)} sub={g.positions.length <= 3 ? `只有 ${g.positions.length} 只，必然是 100%` : undefined} />
             <Tile k="等效持股数" v={m.effectiveN === null ? "—" : m.effectiveN.toFixed(1)} sub="按集中度折算，相当于平均持有几只"
               title="1 ÷ 各只占比平方和。持 10 只但有一只占一半，等效只有两三只" />
@@ -203,7 +224,13 @@ function GroupView({ g, palette }: { g: XrayGroup; palette: ReturnType<typeof us
               title="过去一年里，有 5% 的交易日，按现在的比例算组合单日跌幅超过这个数" />
             <Tile k="平均相关性" v={m.avgAbsCorr === null ? "—" : m.avgAbsCorr.toFixed(2)} sub="两两相关系数取绝对值后的平均" />
             <Tile k="走势最像的一对" v={m.maxCorrPair?.corr == null ? "—" : m.maxCorrPair.corr.toFixed(2)}
-              sub={m.maxCorrPair ? `${nameOf(m.maxCorrPair.symbols[0])} × ${nameOf(m.maxCorrPair.symbols[1])}` : "只有一只，没有可比的"} />
+              sub={m.maxCorrPair ? (
+                <>
+                  <StockLink symbol={m.maxCorrPair.symbols[0]} name={nameOf(m.maxCorrPair.symbols[0])}>{nameOf(m.maxCorrPair.symbols[0])}</StockLink>
+                  {" × "}
+                  <StockLink symbol={m.maxCorrPair.symbols[1]} name={nameOf(m.maxCorrPair.symbols[1])}>{nameOf(m.maxCorrPair.symbols[1])}</StockLink>
+                </>
+              ) : "只有一只，没有可比的"} />
           </div>
           <div className="mb-4 grid gap-4 lg:grid-cols-2">
             {risk && (
@@ -232,7 +259,7 @@ function GroupView({ g, palette }: { g: XrayGroup; palette: ReturnType<typeof us
                       <div className="h-2 flex-1 rounded bg-muted/40"><div className="h-2 rounded bg-primary/70" style={{ width: `${Math.min(100, (b.weight ?? 0) * 100)}%` }} /></div>
                       <span className="w-14 text-right font-mono">{pct(b.weight)}</span>
                     </div>
-                    <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground sm:pl-[13.5rem]">{bucketMembers(g, b.symbols)}</p>
+                    <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground sm:pl-[13.5rem]"><BucketMembers g={g} symbols={b.symbols} /></p>
                   </div>
                 ))}
               </div>
@@ -244,7 +271,7 @@ function GroupView({ g, palette }: { g: XrayGroup; palette: ReturnType<typeof us
         <div className="mb-3">
           <p className="mb-1 text-xs font-medium">缺口</p>
           <ul className="space-y-0.5 text-[11px] text-muted-foreground">
-            {g.gaps.map((x, i) => <li key={i}><span className="font-mono">{x.name ? `${x.name} ${x.symbol}` : x.symbol}</span>：{x.reason}</li>)}
+            {g.gaps.map((x, i) => <li key={i}><StockLink symbol={x.symbol} name={x.name || x.symbol} className="font-mono">{x.name ? `${x.name} ${x.symbol}` : x.symbol}</StockLink>：{x.reason}</li>)}
           </ul>
         </div>
       )}
@@ -288,7 +315,7 @@ export function PortfolioXrayCard({ x }: { x: PortfolioXrayState }) {
             <div className="border-t border-border/40 pt-3">
               <p className="mb-1 text-xs font-medium">没有纳入体检</p>
               <ul className="space-y-0.5 text-[11px] text-muted-foreground">
-                {r.view.gaps.map((g, i) => <li key={i}><span className="font-mono">{g.name ? `${g.name} ${g.symbol}` : g.symbol}</span>：{g.reason}</li>)}
+                {r.view.gaps.map((g, i) => <li key={i}><StockLink symbol={g.symbol} name={g.name || g.symbol} className="font-mono">{g.name ? `${g.name} ${g.symbol}` : g.symbol}</StockLink>：{g.reason}</li>)}
               </ul>
             </div>
           )}

@@ -1,10 +1,11 @@
 import { Fragment, useState, useEffect, useCallback, useRef, type CSSProperties } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { Plus, ShieldCheck, RefreshCw, Loader2, Trash2, AlertCircle, Archive, ChevronDown, FileUp } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { PageTabs } from "@/components/ui/PageTabs";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { EmptyState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { api, ApiError, SAVED_REFRESH_FAILED, type Holding, type PortfolioData } from "@/lib/api";
@@ -718,8 +719,8 @@ export function Portfolio({ openImport, initialData }: { openImport?: boolean; i
                   <tr key={h.code} className="border-b border-border/30">
                     <td className="px-2 py-2.5">
                       {reorder && <span className="mr-1.5 align-middle"><MoveButtons name={h.name || h.code} first={i === 0} last={i === shownHoldings.length - 1} onMove={(d) => savedHoldOrder.move(shownHoldCodes, h.code, d, holdOrderMasked)} /></span>}
-                      <Link to={`/research?symbol=${encodeURIComponent(h.code)}`} title="在个股页看走势、财报和事件回看" className="font-medium hover:text-primary hover:underline">{h.name || h.code}</Link>
-                      <span className="ml-1.5 font-mono text-xs text-muted-foreground/60">{h.code}</span>
+                      <StockLink symbol={h.code} name={h.name || h.code} title="在个股页看走势、财报和事件回看" className="font-medium">{h.name || h.code}</StockLink>
+                      <StockLink symbol={h.code} name={h.code} className="ml-1.5 font-mono text-xs text-muted-foreground/60">{h.code}</StockLink>
                       <span className="ml-1.5 rounded border border-border px-1 py-0.5 font-mono text-[10px] text-muted-foreground">{h.currency}</span>
                       {h.opened_at && <p className="mt-0.5 whitespace-nowrap text-[11px] text-muted-foreground/60">自 {h.opened_at} 持有</p>}
                     </td>
@@ -790,8 +791,8 @@ export function Portfolio({ openImport, initialData }: { openImport?: boolean; i
                       <td className="whitespace-nowrap px-2 py-2">{TRADE_TYPE_LABELS[t.type as TradeType] ?? t.type}</td>
                       <td className="whitespace-nowrap px-2 py-2 text-xs text-muted-foreground">{accountLabel(t.account)}</td>
                       <td className="px-2 py-2">
-                        <span className="font-medium">{t.name || nameOf(t.symbol)}</span>
-                        <span className="ml-1.5 font-mono text-xs text-muted-foreground/60">{t.symbol}</span>
+                        <StockLink symbol={t.symbol} name={t.name || nameOf(t.symbol)} className="font-medium">{t.name || nameOf(t.symbol)}</StockLink>
+                        <StockLink symbol={t.symbol} name={t.symbol} className="ml-1.5 font-mono text-xs text-muted-foreground/60">{t.symbol}</StockLink>
                       </td>
                       <td className="px-2 py-2 font-mono text-xs text-muted-foreground">{p(tradeDetail(t))}</td>
                       <td className="max-w-xs whitespace-pre-wrap break-words px-2 py-2 text-xs text-muted-foreground">{show(t.note)}</td>
@@ -844,7 +845,10 @@ export function Portfolio({ openImport, initialData }: { openImport?: boolean; i
                 <tbody>
                   {closed.map((x) => (
                     <tr key={x.code} className="border-b border-border/30">
-                      <td className="px-2 py-2.5"><span className="font-medium">{x.name}</span><span className="ml-1.5 font-mono text-xs text-muted-foreground/60">{x.code}</span></td>
+                      <td className="px-2 py-2.5">
+                        <StockLink symbol={x.code} name={x.name || x.code} className="font-medium">{x.name}</StockLink>
+                        <StockLink symbol={x.code} name={x.code} className="ml-1.5 font-mono text-xs text-muted-foreground/60">{x.code}</StockLink>
+                      </td>
                       <td className="px-2 py-2.5 font-mono text-muted-foreground">{x.last_date}</td>
                       <td className={cn("px-2 py-2.5 font-mono", pnlColor(x.realized_pnl))}>{x.currency} {p(signed(x.realized_pnl))}</td>
                       <td className="px-2 py-2.5 font-mono text-muted-foreground">{p(fmt(x.dividends))}</td>
@@ -886,8 +890,8 @@ export function Portfolio({ openImport, initialData }: { openImport?: boolean; i
                     {legacyClosed.map((c) => (
                       <tr key={c.id} className="border-b border-border/30">
                         <td className="px-2 py-2.5">
-                          <span className="font-medium">{c.name}</span>
-                          <span className="ml-1.5 font-mono text-xs text-muted-foreground/60">{c.code}</span>
+                          <StockLink symbol={c.code} name={c.name || c.code} className="font-medium">{c.name}</StockLink>
+                          <StockLink symbol={c.code} name={c.code} className="ml-1.5 font-mono text-xs text-muted-foreground/60">{c.code}</StockLink>
                           {c.note && <p className="mt-1 max-w-sm whitespace-pre-wrap break-words text-xs text-muted-foreground">{show(c.note)}</p>}
                         </td>
                         <td className="px-2 py-2.5 font-mono text-muted-foreground">{c.date}</td>

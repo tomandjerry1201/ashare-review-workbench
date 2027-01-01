@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { Link } from "react-router-dom";
 import { ArrowRight, Globe, RefreshCw, Star, Wallet } from "lucide-react";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { MoveButtons, PRIVATE_SORT_TITLE, ReorderToggle, SortTh } from "@/components/ui/SortTh";
 import { api } from "@/lib/api";
@@ -193,8 +194,8 @@ function WatchCard({ codes, quotes, live }: { codes: string[]; quotes: ReturnTyp
                 return (
                   <tr key={c}>
                     <td className="min-w-[6.5rem] max-w-[10rem]">
-                      <Link to={`/research?symbol=${encodeURIComponent(c)}`} title="在个股深挖看走势、财报和事件回看" className="block truncate font-medium hover:text-primary">{q?.name || c}</Link>
-                      <span className="font-mono text-[10px] text-muted-foreground">{c}</span>
+                      <StockLink symbol={c} name={q?.name || c} title="在个股深挖看走势、财报和事件回看" className="block truncate font-medium">{q?.name || c}</StockLink>
+                      <StockLink symbol={c} name={c} className="font-mono text-[10px] text-muted-foreground">{c}</StockLink>
                     </td>
                     <td className={cn("whitespace-nowrap text-right font-mono tabular-nums", tone(q?.change_pct))}>{q?.price ?? "—"}</td>
                     <td className={cn("whitespace-nowrap text-right font-mono tabular-nums", tone(q?.change_pct))}>{q ? pct(q.change_pct) : "—"}</td>
@@ -305,8 +306,8 @@ export function HoldingsCard({ view, err, rows, live, pending, onRetry }: {
                       <div className="flex items-center gap-1.5">
                         {reorder && <MoveButtons name={r.name} first={i === 0} last={i === shown.length - 1} onMove={(d) => saved.move(shownCodes, r.code, d, orderMasked)} />}
                         <div className="min-w-0">
-                          <Link to={`/research?symbol=${encodeURIComponent(r.code)}`} title={r.name} className="block truncate font-medium hover:text-primary">{r.name}</Link>
-                          <span className="font-mono text-[10px] text-muted-foreground">{r.code} · {p(`${r.shares.toLocaleString("zh-CN")} 股`)}</span>
+                          <StockLink symbol={r.code} name={r.name} title={r.name} className="block truncate font-medium">{r.name}</StockLink>
+                          <span className="font-mono text-[10px] text-muted-foreground"><StockLink symbol={r.code} name={r.code}>{r.code}</StockLink> · {p(`${r.shares.toLocaleString("zh-CN")} 股`)}</span>
                         </div>
                       </div>
                     </td>

@@ -3,6 +3,7 @@ import { History, Loader2, Play, RefreshCw } from "lucide-react";
 
 import { EChart } from "@/components/ui/EChart";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { usePalette } from "@/components/ui/chartPalette";
 import { ApiError, backend } from "@/lib/backend";
 import type { Holding } from "@/lib/api";
@@ -90,7 +91,7 @@ function GapList({ title, gaps }: { title: string; gaps: { symbol: string; name:
     <div className="mt-3">
       <p className="mb-1 text-xs font-medium">{title}</p>
       <ul className="space-y-0.5 text-[11px] text-muted-foreground">
-        {gaps.map((x, i) => <li key={i}><span className="font-mono">{x.name ? `${x.name} ${x.symbol}` : x.symbol}</span>：{x.reason}</li>)}
+        {gaps.map((x, i) => <li key={i}><StockLink symbol={x.symbol} name={x.name || x.symbol} className="font-mono">{x.name ? `${x.name} ${x.symbol}` : x.symbol}</StockLink>：{x.reason}</li>)}
       </ul>
     </div>
   );
@@ -139,7 +140,10 @@ function ScenarioDetail({ s, g, hide, now, palette }: { s: ReplayScenario; g: Re
             <tbody>
               {s.holdings.map((h) => (
                 <tr key={h.symbol} className="border-b border-border/30">
-                  <td className="px-2 py-1.5">{h.name || h.symbol} <span className="font-mono text-muted-foreground">{h.name ? h.symbol : ""}</span></td>
+                  <td className="px-2 py-1.5">
+                    <StockLink symbol={h.symbol} name={h.name || h.symbol}>{h.name || h.symbol}</StockLink>
+                    {h.name && <>{" "}<StockLink symbol={h.symbol} name={h.symbol} className="font-mono text-muted-foreground">{h.symbol}</StockLink></>}
+                  </td>
                   {p && <td className="px-2 py-1.5 text-right font-mono">{share(h.weight)}</td>}
                   <td className={cn("px-2 py-1.5 text-right font-mono", tone(h.ret))}>{pctSigned(h.ret)}</td>
                   {p && <td className={cn("px-2 py-1.5 text-right font-mono", tone(h.contribution))}>{pctSigned(h.contribution)}</td>}

@@ -3,6 +3,7 @@ import { CandlestickChart, Loader2 } from "lucide-react";
 
 import { EChart } from "@/components/ui/EChart";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { RetryButton } from "@/components/ui/Feedback";
 import { usePalette } from "@/components/ui/chartPalette";
@@ -61,8 +62,8 @@ export function KlineCard({ symbol, title, action }: { symbol: string; title?: s
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <CandlestickChart className="h-4 w-4 text-primary" />
         <h3 className="font-semibold">走势</h3>
-        {title && <span className="text-sm font-medium">{title}</span>}
-        <span className="font-mono text-sm">{view?.symbol || symbol}</span>
+        {title && <StockLink symbol={view?.symbol || symbol} name={title} className="text-sm font-medium">{title}</StockLink>}
+        <StockLink symbol={view?.symbol || symbol} name={title || view?.symbol || symbol} className="font-mono text-sm">{view?.symbol || symbol}</StockLink>
         {view && <span className="text-xs text-muted-foreground">{view.marketLabel} · {view.adjustLabel}</span>}
         {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" aria-label="正在取 K 线" />}
         <div className="ml-auto flex flex-wrap items-center gap-2">

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, Loader2, RefreshCw, TrendingUp } from "lucide-react";
 
 import { EChart } from "@/components/ui/EChart";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { usePalette } from "@/components/ui/chartPalette";
 import { ApiError, backend } from "@/lib/backend";
 import type { Trade } from "@/lib/holdings";
@@ -68,7 +69,7 @@ const tone = (v: number | null) => (v == null ? "text-muted-foreground" : v > 0 
 const money = (v: number | null) => (v == null ? "—" : v.toLocaleString("zh-CN", { maximumFractionDigits: 2 }));
 const moneySigned = (v: number | null) => (v == null ? "—" : `${v > 0 ? "+" : ""}${money(v)}`);
 
-function Tile({ k, v, sub, cls, title }: { k: string; v: string; sub?: string; cls?: string; title?: string }) {
+function Tile({ k, v, sub, cls, title }: { k: string; v: string; sub?: ReactNode; cls?: string; title?: string }) {
   return (
     <div className="rounded-lg bg-muted/30 p-3" title={title}>
       <p className="text-[11px] text-muted-foreground">{k}</p>
@@ -120,7 +121,7 @@ function GroupView({ g, hide, palette }: { g: PerfGroup; hide: boolean; palette:
         <div className="mb-3">
           <p className="mb-1 text-xs font-medium">没算进来</p>
           <ul className="space-y-0.5 text-[11px] text-muted-foreground">
-            {g.excluded.map((x, i) => <li key={i}><span className="font-mono">{x.name ? `${x.name} ${x.symbol}` : x.symbol}</span>：{x.reason}</li>)}
+            {g.excluded.map((x, i) => <li key={i}><StockLink symbol={x.symbol} name={x.name || x.symbol} className="font-mono">{x.name ? `${x.name} ${x.symbol}` : x.symbol}</StockLink>：{x.reason}</li>)}
           </ul>
         </div>
       )}
@@ -159,7 +160,7 @@ export function PortfolioPerfCard({ x, hide, legacyPending }: { x: PortfolioPerf
             {(r.view.skipped.length > 0 || r.view.gaps.length > 0) && (
               <div className="border-t border-border/40 pt-3 text-[11px] text-muted-foreground">
                 {r.view.skipped.length > 0 && <p>{r.view.skipped.length} 笔数据不对的流水没算（原因见上面「持仓明细」）。</p>}
-                {r.view.gaps.map((g, i) => <p key={i}><span className="font-mono">{g.symbol}</span>：{g.reason}</p>)}
+                {r.view.gaps.map((g, i) => <p key={i}><StockLink symbol={g.symbol} name={g.symbol} className="font-mono">{g.symbol}</StockLink>：{g.reason}</p>)}
               </div>
             )}
             <div className="space-y-0.5 border-t border-border/40 pt-3 text-[11px] leading-5 text-muted-foreground">

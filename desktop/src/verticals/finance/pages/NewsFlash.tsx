@@ -5,6 +5,7 @@ import {
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { EmptyState, LoadingState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { Pagination } from "@/components/ui/Pagination";
@@ -116,11 +117,13 @@ export function NewsFlashTimeline({
               )}
               {it.stocks.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-1">
-                  {it.stocks.slice(0, 6).map((s) => (
-                    <span key={s} className="rounded border border-border/60 bg-muted/20 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                      {stockTag(s)}
-                    </span>
-                  ))}
+                  {it.stocks.slice(0, 6).map((s) => {
+                    const tag = stockTag(s);
+                    const cls = "rounded border border-border/60 bg-muted/20 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground";
+                    return tag.startsWith("BK")
+                      ? <span key={s} className={cls}>{tag}</span>
+                      : <StockLink key={s} symbol={tag} name={tag} className={cls}>{tag}</StockLink>;
+                  })}
                   {it.stocks.length > 6 && <span className="px-1 py-0.5 text-[10px] text-muted-foreground/60">+{it.stocks.length - 6}</span>}
                 </div>
               )}

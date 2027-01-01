@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { AlertTriangle, CalendarDays, RefreshCw, SearchX } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { MonthCalendar } from "@/components/ui/MonthCalendar";
 import { formatDayLabel, isoOf, monthGrid, partsOf } from "@/components/ui/CalendarPicker";
@@ -49,7 +50,12 @@ export function EventRow({ e }: { e: CalendarEvent }) {
     <span className={cn("w-fit shrink-0 rounded-md border px-1.5 py-0.5 text-[11px] leading-4", meta.tone)}>{KIND_META[e.kind].label}</span>
     <div className="min-w-0 flex-1 basis-48">
       <p className="text-sm">
-        {e.symbol && <span className="mr-1.5 font-medium">{e.name || e.symbol}<span className="ml-1 font-mono text-xs text-muted-foreground">{e.name ? e.symbol : ""}</span></span>}
+        {e.symbol && (
+          <span className="mr-1.5 font-medium">
+            <StockLink symbol={e.symbol} name={e.name || e.symbol}>{e.name || e.symbol}</StockLink>
+            {e.name && <StockLink symbol={e.symbol} name={e.symbol} className="ml-1 font-mono text-xs text-muted-foreground">{e.symbol}</StockLink>}
+          </span>
+        )}
         {/* 宏观 / 事件里的 name 是国家(或地区);标题本身以它开头时不再重复 */}
         {!e.symbol && e.name && !e.title.startsWith(e.name) && <span className="mr-1.5 text-xs text-muted-foreground">{e.name}</span>}
         <span>{e.title}</span>
@@ -263,7 +269,7 @@ function EventInline({ e }: { e: CalendarEvent }) {
   return <>
     <span className="mr-1.5 font-mono text-[11px] text-muted-foreground">{eventTimeLabel(e)}</span>
     <span className={cn("mr-1.5 rounded border px-1 text-[10px]", KIND_META[e.kind].tone)}>{KIND_META[e.kind].label}</span>
-    {e.symbol && <span className="mr-1 font-medium">{e.name || e.symbol}</span>}
+    {e.symbol && <StockLink symbol={e.symbol} name={e.name || e.symbol} className="mr-1 font-medium">{e.name || e.symbol}</StockLink>}
     <span>{e.title}</span>
     {e.detail[0] && <span className="ml-1.5 text-xs text-muted-foreground">{e.detail.join(" · ")}</span>}
     {e.fetched_at && <span className="ml-1.5 text-[11px] text-muted-foreground/70">{e.source} · {shortTime(e.fetched_at)} 取</span>}

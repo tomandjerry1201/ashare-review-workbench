@@ -3,6 +3,7 @@ import { Fragment, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { NotebookPen, Trash2 } from "lucide-react";
 import { EmptyState } from "@/components/ui/Feedback";
+import { StockLink } from "@/components/StockLink";
 import { Pagination } from "@/components/ui/Pagination";
 import { paginate } from "@/lib/pagination";
 import { cn } from "@/lib/utils";
@@ -176,7 +177,8 @@ function TradeTable({ v, env, hide, act }: { v: Ready; env: Load<EnvView>; hide:
                   <tr className="border-b border-border/40 align-top last:border-0">
                     <td className="whitespace-nowrap px-2 py-2">{r.date}</td>
                     <td className="whitespace-nowrap px-2 py-2">
-                      <b>{r.name || r.symbol}</b>{r.name && r.name !== r.symbol && <span className="ml-1 text-[10px] text-muted-foreground">{r.symbol}</span>}
+                      <StockLink symbol={r.symbol} name={r.name || r.symbol} className="font-semibold">{r.name || r.symbol}</StockLink>
+                      {r.name && r.name !== r.symbol && <StockLink symbol={r.symbol} name={r.symbol} className="ml-1 text-[10px] text-muted-foreground">{r.symbol}</StockLink>}
                     </td>
                     <td className="whitespace-nowrap px-2 py-2 text-muted-foreground">
                       {r.kind === "manual" ? <span className="text-muted-foreground/60">—</span> : accountLabel(r.account)}

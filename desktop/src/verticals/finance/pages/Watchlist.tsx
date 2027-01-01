@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import { ArrowRight, Loader2, Plus, X, RefreshCw, Star } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { EmptyState } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { loadWatch, saveWatch, watchDisplayName, watchNameOf } from "@/lib/watchlist";
@@ -348,20 +348,22 @@ export function Watchlist() {
                 {shown.map((c) => {
                   const q = quotes[c];
                   const sel = c === current;
-                  // 整行可点：点哪行，下面的 K 线换成哪只。名称是个真按钮，键盘和读屏都能用（读屏会念出「已按下」）
+                  // 整行可点：点哪行，下面的 K 线换成哪只；名称/代码是去个股详情的链接；「K线」按钮留给键盘和读屏选股
                   return (
                     <tr key={c} aria-current={sel ? "true" : undefined} title="点一下，在下面看这只的 K 线"
                       onClick={() => setPicked(c)}
                       className={cn("cursor-pointer border-b border-border/30 transition-colors hover:bg-muted/40",
                         sel && "bg-primary/10 shadow-[inset_2px_0_0_hsl(var(--primary))] hover:bg-primary/15")}>
                       <td className="px-2 py-2.5 font-medium">
+                        <StockLink symbol={c} name={watchDisplayName(c, q?.name)} className={cn("rounded text-left outline-none focus-visible:ring-1 focus-visible:ring-primary/60", sel && "text-primary")}>{watchDisplayName(c, q?.name)}</StockLink>
                         <button type="button" aria-pressed={sel} onClick={(e) => { e.stopPropagation(); setPicked(c); }}
                           title={`在下面看 ${watchDisplayName(c, q?.name)} 的 K 线`}
-                          className={cn("rounded text-left outline-none focus-visible:ring-1 focus-visible:ring-primary/60", sel && "text-primary")}>{watchDisplayName(c, q?.name)}</button>
+                          aria-label={`在下面看 ${watchDisplayName(c, q?.name)} 的 K 线`}
+                          className={cn("ml-1 rounded border border-border/60 px-1 py-0.5 text-[10px] font-normal text-muted-foreground outline-none hover:text-primary focus-visible:ring-1 focus-visible:ring-primary/60", sel && "border-primary/40 text-primary")}>K线</button>
                         {held?.has(c) && <span className="ml-1.5 rounded bg-primary/15 px-1 py-0.5 text-[10px] font-normal text-primary">持有</span>}
                       </td>
                       <td className="whitespace-nowrap px-2 py-2.5 font-mono text-xs text-muted-foreground">
-                        {c}
+                        <StockLink symbol={c} name={c}>{c}</StockLink>
                         {q && <span className="ml-1.5 rounded border border-border px-1 py-0.5 text-[10px]">{q.currency}</span>}
                       </td>
                       <td className={cn(NUM, color(q?.change_pct))}>{q?.price ?? "—"}</td>
@@ -391,8 +393,8 @@ export function Watchlist() {
 
       {current && (
         <KlineCard symbol={normalizeMarketSymbol(current) ?? current} title={quotes[current]?.name || watchNameOf(current) || undefined}
-          action={<Link to={`/research?symbol=${encodeURIComponent(current)}`} title="在个股页看财报、事件回看和研究"
-            className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline">个股页<ArrowRight className="h-3.5 w-3.5" /></Link>} />
+          action={<StockLink symbol={current} title="在个股页看财报、事件回看和研究"
+            className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary">个股页<ArrowRight className="h-3.5 w-3.5" /></StockLink>} />
       )}
 
       <AbnormalCard codes={codes} onData={setAbnormal} />

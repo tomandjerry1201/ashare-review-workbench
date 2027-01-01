@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ClipboardCheck, History } from "lucide-react";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { EmptyState, RetryButton } from "@/components/ui/Feedback";
 import { backend, ApiError } from "@/lib/backend";
 import { TYPE_LABEL, judgedRecord, reopenedRecord, verdictLabel, type Verdict, type VerdictItem, type VerdictResult } from "@/lib/verdicts";
@@ -12,7 +13,12 @@ const BTN = "rounded-lg border border-border/60 px-2.5 py-1 text-xs hover:text-f
 
 function who(symbol: string | null, name: string) {
   if (!symbol) return null;
-  return <span className="mr-1.5 font-medium">{name || symbol}{name && <span className="ml-1 font-mono text-xs text-muted-foreground">{symbol}</span>}</span>;
+  return (
+    <span className="mr-1.5 font-medium">
+      <StockLink symbol={symbol} name={name || symbol}>{name || symbol}</StockLink>
+      {name && <StockLink symbol={symbol} name={symbol} className="ml-1 font-mono text-xs text-muted-foreground">{symbol}</StockLink>}
+    </span>
+  );
 }
 
 /** 公告的取数时间(北京时间):不点「重新取数」时用的是两小时内的快照,要让人看得见是几点的 */

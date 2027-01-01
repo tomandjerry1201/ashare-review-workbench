@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { hideIf } from "@/lib/privacy";
 import { EChart } from "@/components/ui/EChart";
+import { StockLink } from "@/components/StockLink";
 import { usePalette } from "@/components/ui/chartPalette";
 import {
   equityChart, maskJournalText, money, moneySigned, pctSigned, priceText, ratePct, ruleValueText, sharesText, tone, violationText,
@@ -39,7 +40,13 @@ function AtRiskPanel({ a, settings, hide, act }: { a: AtRisk; settings: JournalS
       )}
       {!!a.over_per_trade_limit?.length && (
         <p className="mt-1 text-[12px] text-warning">
-          单笔在险超过你的上限({a.rules.max_loss_per_trade_pct}%):{a.over_per_trade_limit.map((o) => `${o.name || o.code} ${o.pct_of_equity}%`).join("、")}
+          单笔在险超过你的上限({a.rules.max_loss_per_trade_pct}%):
+          {a.over_per_trade_limit.map((o, i) => (
+            <span key={`${o.code}-${i}`}>
+              {i > 0 && "、"}
+              <StockLink symbol={o.code} name={o.name || o.code}>{o.name || o.code}</StockLink> {o.pct_of_equity}%
+            </span>
+          ))}
         </p>
       )}
       <div className="mt-3"><EquityBaseEditor value={a.equity_base} hide={hide} hint={a.equity_base_hint} act={act} /></div>
@@ -56,7 +63,10 @@ function AtRiskPanel({ a, settings, hide, act }: { a: AtRisk; settings: JournalS
             {a.positions.map((p) => (
               <tr key={p.key} className="border-b border-border/40 last:border-0">
                 <td className="px-2 py-1.5 text-muted-foreground">{p.date}</td>
-                <td className="px-2 py-1.5">{p.name || p.symbol}{p.name && p.name !== p.symbol && <span className="ml-1 text-[10px] text-muted-foreground">{p.symbol}</span>}</td>
+                <td className="px-2 py-1.5">
+                  <StockLink symbol={p.symbol} name={p.name || p.symbol}>{p.name || p.symbol}</StockLink>
+                  {p.name && p.name !== p.symbol && <StockLink symbol={p.symbol} name={p.symbol} className="ml-1 text-[10px] text-muted-foreground">{p.symbol}</StockLink>}
+                </td>
                 <td className="px-2 py-1.5 text-right">{hideIf(hide, sharesText(p.shares))}</td>
                 <td className="px-2 py-1.5 text-right">{hideIf(hide, priceText(p.avg_cost))}</td>
                 <td className={cn("px-2 py-1.5 text-right", !p.bounded && "text-warning")}>

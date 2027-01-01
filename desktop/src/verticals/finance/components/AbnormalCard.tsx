@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Gauge, RefreshCw } from "lucide-react";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { backend, ApiError } from "@/lib/backend";
 import {
   DIR_LABEL, TRIGGER_LABEL, levelText, levelTone, limitText, reachedWhen, ruleLine, showPair, splitRows,
@@ -23,8 +24,8 @@ function Row({ r, res }: { r: AbnormalRow; res: AbnormalResult }) {
   const when = reachedWhen(p, res);
   return <tr className="border-b border-border/30 last:border-0">
     <td className="px-2 py-2 align-top">
-      <span className="block whitespace-nowrap font-medium">{r.name || "—"}</span>
-      <span className="block whitespace-nowrap font-mono text-[11px] text-muted-foreground">{r.symbol} · {r.board_label}</span>
+      <span className="block whitespace-nowrap font-medium">{r.name ? <StockLink symbol={r.symbol} name={r.name}>{r.name}</StockLink> : "—"}</span>
+      <span className="block whitespace-nowrap font-mono text-[11px] text-muted-foreground"><StockLink symbol={r.symbol} name={r.symbol}>{r.symbol}</StockLink> · {r.board_label}</span>
       {p.notes.map((n) => <span key={n} className="block text-[11px] text-muted-foreground/80">{n}</span>)}
     </td>
     <CritCell c={p.abnormal} when={when} />
@@ -118,14 +119,14 @@ export function AbnormalCard({ codes, onData }: { codes: string[]; onData: (r: A
         <h4 className="mb-1 text-xs font-semibold">最近 30 个交易日按规则推算达到过的</h4>
         <ul className="space-y-1 text-xs text-muted-foreground">
           {recent.map(({ r, t }) => <li key={`${r.symbol}-${t.date}-${t.kind}`}>
-            <span className="text-foreground/90">{r.name ? `${r.name} ` : ""}{r.symbol}</span> · {t.date} {TRIGGER_LABEL[t.kind]}({DIR_LABEL[t.dir]}):{t.why}
+            <StockLink symbol={r.symbol} name={r.name || r.symbol} className="text-foreground/90">{r.name ? `${r.name} ` : ""}{r.symbol}</StockLink> · {t.date} {TRIGGER_LABEL[t.kind]}({DIR_LABEL[t.dir]}):{t.why}
           </li>)}
         </ul>
       </div>}
 
       {parts.skipped.length > 0 && <div className="mt-4">
         <h4 className="mb-1 text-xs font-semibold">没算出来的({parts.skipped.length})</h4>
-        <ul className="space-y-1 text-xs text-muted-foreground">{parts.skipped.map((r) => <li key={r.symbol}>{r.name ? `${r.name} ` : ""}{r.symbol}:{r.skipped}</li>)}</ul>
+        <ul className="space-y-1 text-xs text-muted-foreground">{parts.skipped.map((r) => <li key={r.symbol}><StockLink symbol={r.symbol} name={r.name || r.symbol}>{r.name ? `${r.name} ` : ""}{r.symbol}</StockLink>:{r.skipped}</li>)}</ul>
       </div>}
 
       {data.gaps.length > 0 && <div className="mt-4">

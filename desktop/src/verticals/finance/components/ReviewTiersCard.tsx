@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Layers, RefreshCw } from "lucide-react";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { TIERS, ladderText, prevText, stockText, topOf, topText, type ReviewTiersResult, type TierId } from "@/lib/reviewTiers";
 import { shortTime } from "@/lib/chatSources";
 import { cn } from "@/lib/utils";
@@ -63,8 +64,10 @@ export function ReviewTiersCard({ data, loading, error, bizDay, onRefresh }: {
                   <span className="font-medium">{g.industry}</span>
                   <span className="text-xs tabular-nums text-muted-foreground">今天 {g.today} 只 · 前两个交易日 {prevText(g)}</span>
                 </div>
-                {topOf(g) && <p className="mt-0.5 text-[11px] text-muted-foreground">最高板 <span className="text-foreground/90">{topText(topOf(g)!)}</span> · 梯队 {ladderText(g)}</p>}
-                <p className="mt-0.5 text-xs leading-5 text-foreground/85">{g.stocks.map(stockText).join("、")}</p>
+                {topOf(g) && <p className="mt-0.5 text-[11px] text-muted-foreground">最高板 <span className="text-foreground/90"><StockLink symbol={topOf(g)!.symbol} name={topOf(g)!.name || topOf(g)!.symbol}>{topText(topOf(g)!)}</StockLink></span> · 梯队 {ladderText(g)}</p>}
+                <p className="mt-0.5 text-xs leading-5 text-foreground/85">
+                  {g.stocks.map((s, i) => <Fragment key={s.symbol}>{i > 0 && "、"}<StockLink symbol={s.symbol} name={s.name || s.symbol}>{stockText(s)}</StockLink></Fragment>)}
+                </p>
                 {g.tags.length > 0 && <p className="text-[11px] text-muted-foreground">同花顺题材标签:{g.tags.map((x) => `${x.tag}×${x.count}`).join("、")}</p>}
                 {g.note && <p className="text-[11px] text-warning">{g.note}</p>}
               </li>)}
@@ -76,7 +79,7 @@ export function ReviewTiersCard({ data, loading, error, bizDay, onRefresh }: {
           <p className="text-xs leading-5 text-muted-foreground">{singles.map((g) => g.industry).join("、")}</p>
           <button type="button" aria-expanded={showSingle} onClick={() => setShowSingle((v) => !v)} className={cn(BTN, "mt-1.5")}>{showSingle ? "收起" : "看每只"}</button>
           {showSingle && <ul className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
-            {singles.map((g) => <li key={g.industry}>{g.industry}:{g.stocks.map(stockText).join("、")}{g.stocks[0]?.tags.length ? `(${g.stocks[0].tags.join("、")})` : ""}</li>)}
+            {singles.map((g) => <li key={g.industry}>{g.industry}:{g.stocks.map((s, i) => <Fragment key={s.symbol}>{i > 0 && "、"}<StockLink symbol={s.symbol} name={s.name || s.symbol}>{stockText(s)}</StockLink></Fragment>)}{g.stocks[0]?.tags.length ? `(${g.stocks[0].tags.join("、")})` : ""}</li>)}
           </ul>}
         </section>}
       </div>

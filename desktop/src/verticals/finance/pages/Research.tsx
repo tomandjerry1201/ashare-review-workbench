@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { PageTabs } from "@/components/ui/PageTabs";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { EmptyState, RetryButton } from "@/components/ui/Feedback";
 import { Disclaimer } from "@/components/ui/Disclaimer";
 import { useAiPage } from "../../../core/ai/pageContext";
@@ -420,8 +421,8 @@ export function Research() {
           </button>
           {chartSymbol && (
             <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 pb-1.5 text-sm">
-              <span className="font-semibold">{stockName || chartSymbol}</span>
-              {stockName && <span className="font-mono text-xs text-muted-foreground">{chartSymbol}</span>}
+              <StockLink symbol={chartSymbol} name={stockName || chartSymbol} className="font-semibold">{stockName || chartSymbol}</StockLink>
+              {stockName && <StockLink symbol={chartSymbol} name={chartSymbol} className="font-mono text-xs text-muted-foreground">{chartSymbol}</StockLink>}
               {market && <span className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">{MARKET_CN[market]}</span>}
               {q?.price != null && (
                 <span className={cn("font-mono text-xs", q.change_pct == null ? "text-muted-foreground" : q.change_pct > 0 ? "text-danger" : q.change_pct < 0 ? "text-success" : "text-muted-foreground")}>
@@ -487,7 +488,7 @@ export function Research() {
       <GlassCard className="mb-4">
         <div className="mb-3 flex items-center gap-2">
           <FlaskConical className="h-4 w-4 text-primary" />
-          <h3 className="font-semibold">跑一次研究{chartSymbol && <span className="ml-1.5 font-normal text-muted-foreground">· {stockName ? `${stockName}（${chartSymbol}）` : chartSymbol}</span>}</h3>
+          <h3 className="font-semibold">跑一次研究{chartSymbol && <span className="ml-1.5 font-normal text-muted-foreground">· {stockName ? <><StockLink symbol={chartSymbol} name={stockName}>{stockName}</StockLink>（<StockLink symbol={chartSymbol} name={chartSymbol}>{chartSymbol}</StockLink>）</> : <StockLink symbol={chartSymbol} name={chartSymbol}>{chartSymbol}</StockLink>}</span>}</h3>
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <label className="space-y-1.5">

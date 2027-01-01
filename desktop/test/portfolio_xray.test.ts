@@ -282,5 +282,5 @@ test("港美股行业暴露：GICS 一级分桶，桶里列出是哪几只和东
   const b = findBreaches(v, { single: null, top3: null, industry: 0.1, corr: null });
   assert.deepEqual(b.map((x) => x.text.split("行业占")[0]), ["信息技术"], "没有行业资料那一桶（20%）不当成单一行业");
   const card = readFileSync(new URL("../src/verticals/finance/components/PortfolioXray.tsx", import.meta.url), "utf8");
-  assert.ok(card.includes("{bucketMembers(g, b.symbols)}") && !card.includes("目前只有 A 股有行业分类"));
+  assert.ok(card.includes("<BucketMembers g={g} symbols={b.symbols} />") && !card.includes("目前只有 A 股有行业分类"));
 });

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Check, Filter, Minus, RefreshCw, SearchX, X } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { backend, ApiError } from "@/lib/backend";
 import { Pagination } from "@/components/ui/Pagination";
 import { paginate } from "@/lib/pagination";
@@ -172,8 +173,8 @@ export function Candidates() {
               </thead>
               <tbody>
                 {shown.map((r) => <tr key={r.symbol} className="border-b border-border/30 last:border-0">
-                  <td className="px-3 py-2 align-top font-mono text-xs">{r.symbol}</td>
-                  <td className="whitespace-nowrap px-3 py-2 align-top">{r.name || "—"}</td>
+                  <td className="px-3 py-2 align-top font-mono text-xs"><StockLink symbol={r.symbol} name={r.symbol}>{r.symbol}</StockLink></td>
+                  <td className="whitespace-nowrap px-3 py-2 align-top">{r.name ? <StockLink symbol={r.symbol} name={r.name}>{r.name}</StockLink> : "—"}</td>
                   {data.conditions.map((c) => <CheckCell key={c.id} c={r.checks.find((x) => x.id === c.id)} />)}
                   <td className="px-3 py-2 align-top"><Link to={`/research?symbol=${encodeURIComponent(r.symbol)}`} className="whitespace-nowrap text-xs text-primary hover:underline">去研究</Link></td>
                 </tr>)}

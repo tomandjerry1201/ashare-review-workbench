@@ -8,6 +8,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { useArchiveThenRefresh } from "../../../core/data/useArchiveThenRefresh";
 import { GlassCard } from "@/components/ui/GlassCard";
+import { StockLink } from "@/components/StockLink";
 import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
 import { StaleBadge } from "@/components/ui/StaleBadge";
 import { Disclaimer } from "@/components/ui/Disclaimer";
@@ -436,14 +437,17 @@ function WatchlistFeed({ kind }: { kind: "filings" | "news" }) {
       ) : (
         <div className="space-y-2">
           {rows.map((r, i) => (
-            <a key={i} href={r.url || undefined} target={r.url ? "_blank" : undefined} rel="noreferrer"
+            <div key={i}
               className={cn("group flex items-baseline gap-3 border-b border-border/30 pb-2 text-sm last:border-0", r.url && "cursor-pointer")}>
               <span className="w-20 shrink-0 font-mono text-xs text-muted-foreground/70">{(r.when || "").slice(kind === "filings" ? 0 : 5, kind === "filings" ? 10 : 16)}</span>
-              <span className="w-16 shrink-0 truncate text-xs text-primary/90" title={r.code}>{r.name}</span>
+              <StockLink symbol={r.code} name={r.name} title={r.code} className="w-16 shrink-0 truncate text-xs text-primary/90">{r.name}</StockLink>
               {kind === "filings" && r.meta && <span className="hidden w-20 shrink-0 truncate text-xs text-muted-foreground sm:block">{r.meta}</span>}
-              <span className="flex-1 group-hover:text-primary">{r.title}</span>
-              {r.url && <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground/0 group-hover:text-primary/60" />}
-            </a>
+              <a href={r.url || undefined} target={r.url ? "_blank" : undefined} rel="noreferrer"
+                className="flex min-w-0 flex-1 items-baseline gap-2">
+                <span className="flex-1 group-hover:text-primary">{r.title}</span>
+                {r.url && <ExternalLink className="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground/0 group-hover:text-primary/60" />}
+              </a>
+            </div>
           ))}
         </div>
       )}

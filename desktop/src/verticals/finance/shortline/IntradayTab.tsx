@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { Camera, ClipboardCheck, Gavel, Route } from "lucide-react";
 import { backend } from "@/lib/backend";
 import { cn } from "@/lib/utils";
+import { StockLink } from "@/components/StockLink";
 import { useAiPage } from "../../../core/ai/pageContext";
 import { cleanReason } from "./api";
 import { Section } from "./FactsPanels";
@@ -90,7 +91,8 @@ function Auction({ snap, reason, basisLabel }: { snap: Snapshot | null; reason: 
           <div className="flex flex-wrap gap-2">
             {c.top_boards.map((t) => (
               <span key={t.code} className="rounded-lg border border-border px-2.5 py-1 text-[12px]">
-                <b>{t.name}</b> <span className="text-muted-foreground">{t.code}{t.sector ? ` · ${t.sector}` : ""}</span>
+                <StockLink symbol={t.code} name={t.name} className="font-bold">{t.name}</StockLink>{" "}
+                <StockLink symbol={t.code} name={t.code} className="text-muted-foreground">{t.code}{t.sector ? ` · ${t.sector}` : ""}</StockLink>
                 <b className={cn("ml-1.5 tabular-nums", pctColor(t.pct))}>{signed(t.pct)}</b>
               </span>
             ))}
