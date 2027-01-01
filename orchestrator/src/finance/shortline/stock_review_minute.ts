@@ -28,6 +28,18 @@ export interface MinuteBar {
 
 export const minuteLabel = (mode: MinuteMode): string => (mode === "m1" ? "1 分钟" : "5 分钟");
 
+/**
+ * A 股个股代码 → 带交易所前缀的同花顺写法(如 000688 → sz000688)。
+ * 不能把裸 6 位码直接交给 ths_kline:000016 / 000300 / 000688 / 000852 / 000905 同时是沪市指数代码,
+ * 同花顺取数层会把裸码解析成沪市指数(例如 000688 → 科创50 指数 1200 多点),静默拿到错标的。
+ */
+export function thsStockSymbol(code: string): string {
+  const digits = String(code).replace(/\D/g, "").slice(-6);
+  if (digits.startsWith("92") || digits.startsWith("4") || digits.startsWith("8")) return `bj${digits}`;
+  if (digits.startsWith("5") || digits.startsWith("6") || digits.startsWith("9")) return `sh${digits}`;
+  return `sz${digits}`;
+}
+
 /** 磁盘上的分钟目录名是 min1 / min5(与查询参数 m1 / m5 不同) */
 export function minuteDirName(mode: MinuteMode): "min1" | "min5" {
   return mode === "m1" ? "min1" : "min5";
@@ -257,6 +269,8 @@ function readThsCache(ctx: ServiceContext, date: string, code: string, mode: Min
   try {
     const doc = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
     if (doc.date !== date || doc.code !== code || doc.mode !== mode) return null;
+    // 旧缓存没有 symbol(前缀校验)字段:直接视为未命中重新取,避免遗留的错配数据(如把指数当个股)继续被读到
+    if (doc.symbol !== thsStockSymbol(code)) return null;
     return parseBars(doc.bars);
   } catch {
     return null;
@@ -268,7 +282,7 @@ function writeThsCache(ctx: ServiceContext, date: string, code: string, mode: Mi
     const file = cacheFilePath(ctx, date, code, mode);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     safePath(ctx, "stock-review", "minute", date, `${code}_${mode}.json`);
-    const doc = { date, code, mode, source: "ths_kline", fetched_at: new Date().toISOString(), bars };
+    const doc = { date, code, mode, symbol: thsStockSymbol(code), source: "ths_kline", fetched_at: new Date().toISOString(), bars };
     fs.writeFileSync(file, JSON.stringify(doc), { encoding: "utf8", mode: 0o644 });
     try { fs.chmodSync(file, 0o644); } catch { /* ignore */ }
   } catch {
@@ -284,7 +298,7 @@ export interface ThsFetchResult {
   raw_file?: string;
 }
 
-function parseThsRows(doc: unknown, date: string, code: string): MinuteBar[] | null {
+function parseThsRows(doc: unknown, date: string, code: string, symbol = ""): MinuteBar[] | null {
   const rows = Array.isArray(doc)
     ? doc
     : doc && typeof doc === "object" && Array.isArray((doc as { rows?: unknown }).rows)
@@ -302,8 +316,12 @@ function parseThsRows(doc: unknown, date: string, code: string): MinuteBar[] | n
     if (t.slice(0, 10) !== date) continue;
     const rawCode = r.code;
     if (rawCode !== undefined && rawCode !== null && String(rawCode).trim()) {
-      const digits = String(rawCode).replace(/\D/g, "");
-      if (digits && !digits.endsWith(code)) continue;
+      const raw = String(rawCode).trim().toLowerCase();
+      const digits = raw.replace(/\D/g, "");
+      if (!digits || !digits.endsWith(code)) continue;
+      // 上游带了交易所前缀时必须与请求一致,否则就是把 sh000688(指数)当成 sz000688(个股)
+      const prefix = /^(sh|sz|bj)/.exec(raw)?.[1];
+      if (prefix && symbol && prefix !== symbol.slice(0, 2)) continue;
     }
     const o = finiteNum(r.open), h = finiteNum(r.high), l = finiteNum(r.low), c = finiteNum(r.close);
     if (o === null || h === null || l === null || c === null) continue;
@@ -355,11 +373,12 @@ export async function fetchThsMinute(
   const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
   timer.unref?.();
   try {
+    const symbol = thsStockSymbol(code);
     let result;
     try {
       result = await fetchEndpoint(ctx, {
         endpoint: "ths_kline",
-        symbol: code,
+        symbol,
         args: { period: mode, adjust: "", start: date, end: date },
         session: "stock-review",
         consistency: { mode: "prefer_cache" },
@@ -394,7 +413,7 @@ export async function fetchThsMinute(
         if (!st || st.isSymbolicLink() || !st.isFile()) continue;
         try {
           const doc = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
-          const parsed = parseThsRows(doc, date, code);
+          const parsed = parseThsRows(doc, date, code, symbol);
           if (parsed?.length) {
             bars = parsed;
             rawFile = path.relative(path.resolve(ctx.dataRoot), path.resolve(file)).split(path.sep).join("/");

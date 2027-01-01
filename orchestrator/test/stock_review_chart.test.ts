@@ -84,8 +84,19 @@ before(async () => {
   fake = makeFakeRepo("vra-stock-chart-repo-");
   fake.setCfg({
     ths_kline: {
-      "000001": { rows: m1Closes.map((x) => ({ code: "000001", datetime: `2026-08-07 ${x.hhmm}`, open: x.c, high: x.c, low: x.c, close: x.c, volume: 1000, amount: 1000 * x.c })) },
-      "000003": { failed: true, reason: "同花顺没有该区间 m1 K 线" },
+      "sz000001": { rows: m1Closes.map((x) => ({ code: "sz000001", datetime: `2026-08-07 ${x.hhmm}`, open: x.c, high: x.c, low: x.c, close: x.c, volume: 1000, amount: 1000 * x.c })) },
+      "sz000003": { failed: true, reason: "同花顺没有该区间 m1 K 线" },
+      // 000688 同时是沪市科创50指数:裸码会被同花顺解析成 sh000688,这里给 sh000688 假数据验证不会被当成个股
+      "sz000688": {
+        rows: m1Closes.map((x) => ({ code: "sz000688", datetime: `2026-08-07 ${x.hhmm}`, open: x.c, high: x.c, low: x.c, close: x.c, volume: 1000, amount: 1000 * x.c })),
+      },
+      "sh000688": {
+        rows: m1Closes.map((x) => ({ code: "sh000688", datetime: `2026-08-07 ${x.hhmm}`, open: 1207.63, high: 1207.63, low: 1207.63, close: 1207.63, volume: 3815100, amount: 354105420 })),
+      },
+      // 请求 sz000016 但上游串成沪市指数返回:必须被前缀校验拦下
+      "sz000016": {
+        rows: m1Closes.map((x) => ({ code: "sh000016", datetime: `2026-08-07 ${x.hhmm}`, open: 2800, high: 2800, low: 2800, close: 2800, volume: 1000, amount: 2800000 })),
+      },
     },
   });
   process.env[HISTORY_DB_ENV] = dbFile;
@@ -207,7 +218,7 @@ test("日期 > 本地分钟库最大日期:按需从 ths_kline 取并缓存;第�
   assert.equal(r.bars[r.bars.length - 1]!.t, "2026-08-07 15:00");
   assert.equal(r.bars[0]!.amount, 10000, "10 × 1000");
   assert.equal(r.auction?.source, "minute_bars");
-  const callsAfterFirst = fake.calls().filter((c) => c.ep === "ths_kline" && c.sym === "000001").length;
+  const callsAfterFirst = fake.calls().filter((c) => c.ep === "ths_kline" && c.sym === "sz000001").length;
   assert.ok(callsAfterFirst > 0);
   // 缓存文件落在 <dataRoot>/stock-review/minute/<date>/<code>_<mode>.json
   const cacheFile = path.join(fake.ctx.dataRoot, "stock-review", "minute", "2026-08-07", "000001_m1.json");
@@ -218,9 +229,49 @@ test("日期 > 本地分钟库最大日期:按需从 ths_kline 取并缓存;第�
   assert.equal(r2.cached, true);
   assert.ok(r2.notes.some((n) => /缓存/.test(n)));
   assert.deepEqual(r2.bars.map((b) => b.t), r.bars.map((b) => b.t));
-  const callsAfterSecond = fake.calls().filter((c) => c.ep === "ths_kline" && c.sym === "000001").length;
+  const callsAfterSecond = fake.calls().filter((c) => c.ep === "ths_kline" && c.sym === "sz000001").length;
   assert.equal(callsAfterSecond, callsAfterFirst, "第二次走文件缓存,不再调取数器");
   void before;
+});
+
+test("歧义代码(000688):按深市个股 sz000688 取数,不带前缀会被解析成科创50指数", async () => {
+  const r = await stockReviewChart(fake.ctx, { date: "2026-08-07", code: "000688", mode: "m1" }, sig(), NOW);
+  assert.equal(r.source, "ths_kline");
+  assert.equal(r.bars.length, 241);
+  assert.ok(r.bars.every((b) => b.c < 100), "不能拿到 sh000688 指数的 1200 多点");
+  const calls = fake.calls().filter((c) => c.ep === "ths_kline" && c.args?.period === "m1");
+  assert.ok(calls.some((c) => c.sym === "sz000688"));
+  assert.ok(!calls.some((c) => c.sym === "000688" || c.sym === "sh000688"));
+});
+
+test("THS 返回的市场前缀与请求不一致时按取不到处理,不静默画错标的", async () => {
+  // 请求 sz000016,上游返回的却是 sh000016(沪市指数);若校验缺失就会把指数当成深市个股
+  const r = await stockReviewChart(fake.ctx, { date: "2026-08-07", code: "000016", mode: "m1" }, sig(), NOW);
+  assert.deepEqual(r.bars, []);
+  assert.equal(r.source, "none");
+  assert.ok(r.gaps.some((g) => /同花顺/.test(g)));
+});
+
+test("旧缓存缺少 symbol 字段时不信任,重新取数并补写", async () => {
+  // 模拟修复前写入的错配缓存(sh000688 价格写在 000688 名下)
+  const dir = path.join(fake.ctx.dataRoot, "stock-review", "minute", "2026-08-07");
+  fs.mkdirSync(dir, { recursive: true });
+  const legacy = path.join(dir, "000695_m1.json");
+  fs.writeFileSync(legacy, JSON.stringify({
+    date: "2026-08-07", code: "000695", mode: "m1", source: "ths_kline",
+    bars: [{ t: "2026-08-07 09:30", o: 1210, h: 1210, l: 1210, c: 1210, v: 100, amount: 121000 }],
+  }));
+  fake.setCfg({
+    ...JSON.parse(fs.readFileSync(path.join((fake.ctx.repoRoot), "cfg.json"), "utf8")),
+    ths_kline: {
+      ...JSON.parse(fs.readFileSync(path.join((fake.ctx.repoRoot), "cfg.json"), "utf8")).ths_kline,
+      "sz000695": { rows: [{ code: "sz000695", datetime: "2026-08-07 09:31", open: 10.31, high: 10.31, low: 10.31, close: 10.31, volume: 100, amount: 1031 }] },
+    },
+  });
+  const r = await stockReviewChart(fake.ctx, { date: "2026-08-07", code: "000695", mode: "m1" }, sig(), NOW);
+  assert.equal(r.bars[0]?.c, 10.31, "旧缓存被忽略,用新取到的正确价格");
+  const rewritten = JSON.parse(fs.readFileSync(path.join(dir, "000695_m1.json"), "utf8")) as { symbol?: string };
+  assert.equal(rewritten.symbol, "sz000695");
 });
 
 test("THS 取不到:返回 200 空 bars + gaps 与深度建议;更早日期同样优雅报错", async () => {
