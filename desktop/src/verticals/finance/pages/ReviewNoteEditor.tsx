@@ -31,6 +31,7 @@ import {
 import { removeNoteAsset, uploadNoteAsset } from "@/lib/noteAssets";
 import { cachedTrades, loadTrades, type TradeRecord } from "@/lib/ledgerTrade";
 import { storageObject } from "@/lib/storage";
+import { useStockDirectory } from "@/lib/stockDirectory";
 import {
   ReviewNoteEditorView,
   type EditorMode,
@@ -63,7 +64,14 @@ import {
   type MarkdownAction,
 } from "../reviewNotes/markdownEdit";
 import { localTodayIso } from "../reviewNotes/format";
-import { readReviewQuery, refsFromQuery, sameRef, tagCounts } from "../reviewNotes/filter";
+import {
+  readReviewQuery,
+  refsFromQuery,
+  sameRef,
+  stockPrefillMarkdown,
+  stockTagFromQuery,
+} from "../reviewNotes/filter";
+import { noteStockTags, stockTagDetectorFor } from "../reviewNotes/stockTags";
 
 export function ReviewNoteEditor() {
   const { id } = useParams<{ id?: string }>();
@@ -77,6 +85,7 @@ function ReviewNoteEditorScreen({ noteId }: { noteId: string | null }) {
   const [searchParams] = useSearchParams();
   const queryString = searchParams.toString();
   const { on: hide } = usePrivacyMode();
+  const { items: stockDirectory } = useStockDirectory();
 
   const allNotes = useMemo(() => loadNotes(), []);
   const existing = useMemo(
@@ -90,7 +99,9 @@ function ReviewNoteEditorScreen({ noteId }: { noteId: string | null }) {
     const q = readReviewQuery(new URLSearchParams(queryString));
     const date = isValidReviewDate(q.date) ? q.date : localTodayIso();
     const refs = refsFromQuery(q.stock, q.trade);
-    return prefillSnapshot({ reviewDate: date, refs });
+    const prefill = prefillSnapshot({ reviewDate: date, refs });
+    const stockTag = stockTagFromQuery(q.stock, q.stockName);
+    return stockTag ? { ...prefill, content: stockPrefillMarkdown(stockTag) } : prefill;
   }, [editing, existing, queryString]);
 
   const [title, setTitle] = useState(baseline.title);
@@ -137,7 +148,11 @@ function ReviewNoteEditorScreen({ noteId }: { noteId: string | null }) {
   const draftAvailableRef = useRef(true);
 
   const draftKey = draftStorageKey(noteId);
-  const tagSuggestions = useMemo(() => tagCounts(allNotes).map((c) => c.tag), [allNotes]);
+  const detector = useMemo(() => stockTagDetectorFor(stockDirectory), [stockDirectory]);
+  const recognizedStockTags = useMemo(
+    () => noteStockTags({ title, content, refs, symbol: existing?.symbol }, detector),
+    [title, content, refs, existing?.symbol, detector],
+  );
 
   const snapshot = useMemo<EditorSnapshot>(
     () => ({ title, content, reviewDate, tags, refs, attachments, pinned, layout }),
@@ -334,22 +349,8 @@ function ReviewNoteEditorScreen({ noteId }: { noteId: string | null }) {
     markChanged();
   };
 
-  const handleAddTag = (raw: string) => {
-    const value = String(raw ?? "").trim();
-    if (!value) return;
-    const next = cleanNoteTags([...tags, value]);
-    if (next.length === tags.length) return;
-    setTags(next);
-    markChanged();
-  };
-
-  const handleRemoveTag = (tag: string) => {
-    if (!tags.includes(tag)) return;
-    setTags((prev) => prev.filter((t) => t !== tag));
-    markChanged();
-  };
-
   const handleAddRef = (ref: NoteRef) => {
+    if (!ref || ref.type !== "trade") return;
     const next = cleanNoteRefs([...refs, ref]);
     if (next.length === refs.length) return;
     setRefs(next);
@@ -365,12 +366,6 @@ function ReviewNoteEditorScreen({ noteId }: { noteId: string | null }) {
 
   const handlePinnedChange = (value: boolean) => {
     setPinned(value);
-    markChanged();
-  };
-
-  const handleLayoutChange = (value: NoteLayout) => {
-    if (value === layout) return;
-    setLayout(value);
     markChanged();
   };
 
@@ -536,7 +531,7 @@ function ReviewNoteEditorScreen({ noteId }: { noteId: string | null }) {
         content,
         reviewDate,
         tags: cleanNoteTags(tags),
-        refs: cleanNoteRefs(refs),
+        refs: cleanNoteRefs(refs.filter((r) => r.type === "trade")),
         attachments: cleanNoteAttachments(attachments),
         pinned,
         layout,
@@ -633,19 +628,15 @@ function ReviewNoteEditorScreen({ noteId }: { noteId: string | null }) {
       title={title}
       content={content}
       reviewDate={reviewDate}
-      tags={tags}
-      tagSuggestions={tagSuggestions}
       refs={refs}
+      recognizedStockTags={recognizedStockTags}
       attachments={attachments}
       pinned={pinned}
-      layout={layout}
       trades={trades}
       hide={hide}
       onTitleChange={handleTitleChange}
       onContentChange={handleContentChange}
       onReviewDateChange={handleReviewDateChange}
-      onAddTag={handleAddTag}
-      onRemoveTag={handleRemoveTag}
       onAddRef={handleAddRef}
       onRemoveRef={handleRemoveRef}
       onPickFiles={handlePickFiles}
@@ -653,7 +644,6 @@ function ReviewNoteEditorScreen({ noteId }: { noteId: string | null }) {
       uploading={uploading}
       uploadError={uploadError}
       onPinnedChange={handlePinnedChange}
-      onLayoutChange={handleLayoutChange}
       mode={mode}
       onModeChange={setMode}
       focusMode={focusMode}

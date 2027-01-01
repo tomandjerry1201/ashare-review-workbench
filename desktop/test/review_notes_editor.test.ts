@@ -90,34 +90,32 @@ function baseViewProps(over: Record<string, unknown> = {}): Record<string, unkno
     note: makeNote(),
     missing: false,
     title: "2026-01-01 复盘 · 高位分歧",
-    content: "今日**大盘**震荡。\n\n- 观察一\n- 观察二",
+    content: "今日**大盘**震荡，关注紫金矿业。\n\n- 观察一\n- 观察二",
     reviewDate: "2026-01-01",
-    tags: ["大盘", "情绪"],
-    tagSuggestions: ["大盘", "情绪", "新标签"],
     refs: [
       { type: "stock", symbol: "600519", name: "贵州茅台" },
       { type: "trade", trade_id: "t1" },
       { type: "trade", trade_id: "t-missing" },
+    ],
+    recognizedStockTags: [
+      { symbol: "601899", name: "紫金矿业" },
+      { symbol: "600519", name: "贵州茅台" },
     ],
     attachments: [
       { id: IMG_ID, name: "盘面截图.png", kind: "image", size: 2048, mime: "image/png" },
       { id: FILE_ID, name: "交割单.pdf", kind: "file", size: 4096, mime: "application/pdf" },
     ],
     pinned: true,
-    layout: "full",
     trades: [trade],
     hide: false,
     onTitleChange: () => {},
     onContentChange: () => {},
     onReviewDateChange: () => {},
-    onAddTag: () => {},
-    onRemoveTag: () => {},
     onAddRef: () => {},
     onRemoveRef: () => {},
     onPickFiles: () => {},
     onRemoveAttachment: () => {},
     onPinnedChange: () => {},
-    onLayoutChange: () => {},
     mode: "write",
     onModeChange: () => {},
     focusMode: false,
@@ -263,17 +261,13 @@ test("本地草稿：key / 序列化解析 / 清洗 / 过期 / 与基线比较�
   };
   assert.equal(sameSnapshot(reordered, base), true);
 
-  // 新建模式：预填基线
+  // 新建模式：预填基线（股票不再生成引用，只保留交易引用）
   const prefill = prefillSnapshot({
     reviewDate: "2026-01-03",
     refs: refsFromQuery(["sh600519", "00700"], ["t1", "t1"]),
   });
   assert.equal(prefill.reviewDate, "2026-01-03");
-  assert.deepEqual(prefill.refs, [
-    { type: "stock", symbol: "600519" },
-    { type: "stock", symbol: "00700.HK" },
-    { type: "trade", trade_id: "t1" },
-  ]);
+  assert.deepEqual(prefill.refs, [{ type: "trade", trade_id: "t1" }]);
   assert.equal(shouldOfferDraftRestore(createDraft(prefill, null, now), prefill, { now }), false);
   const newDraft = createDraft({ ...prefill, title: "临时草稿", content: "半截正文" }, null, now);
   assert.equal(newDraft.key, "vr.review-note-draft.v1:new");
@@ -364,7 +358,7 @@ test("独立编辑页首屏（编辑模式）：无弹框、大标题、工具�
     assert.match(titleInput, /value="2026-01-01 复盘 · 高位分歧"/);
 
     // 工具栏：分组按钮、快捷键 title、模式切换
-    for (const label of ["二级标题", "三级标题", "粗体", "斜体", "删除线", "引用", "无序列表", "有序列表", "待办列表", "行内代码", "代码块", "链接", "插入图片", "插入文件", "插入引用"]) {
+    for (const label of ["二级标题", "三级标题", "粗体", "斜体", "删除线", "引用", "无序列表", "有序列表", "待办列表", "行内代码", "代码块", "链接", "插入图片", "插入文件", "插入交易引用"]) {
       assert.ok(html.includes(`aria-label="${label}"`), `缺少工具栏按钮 ${label}`);
     }
     assert.match(html, /title="粗体（⌘\/Ctrl\+B）"/);
@@ -372,6 +366,8 @@ test("独立编辑页首屏（编辑模式）：无弹框、大标题、工具�
     assert.match(html, /title="链接（⌘\/Ctrl\+K）"/);
     assert.match(html, /title="二级标题"/);
     assert.match(html, /aria-label="Markdown 工具栏"/);
+    assert.match(html, /title="插入交易引用（引用交易记录）"/);
+    assert.doesNotMatch(html, /aria-label="插入引用"/);
     assert.match(html, /aria-label="编辑模式"/);
     assert.match(text, /写作/);
     assert.match(text, /分屏/);
@@ -382,7 +378,7 @@ test("独立编辑页首屏（编辑模式）：无弹框、大标题、工具�
     const textarea = html.match(/<textarea[^>]*>/)?.[0] ?? "";
     assert.match(textarea, /aria-label="正文 Markdown"/);
     assert.match(textarea, /placeholder="用 Markdown 写下今天的盘面、判断和明日验证…"/);
-    assert.match(text, /今日\*\*大盘\*\*震荡/);
+    assert.match(text, /今日\*\*大盘\*\*震荡，关注紫金矿业/);
 
     // 元信息与字数统计、底部 utility strip
     const stats = noteStats(String(props.content));
@@ -392,27 +388,38 @@ test("独立编辑页首屏（编辑模式）：无弹框、大标题、工具�
     assert.match(text, /Markdown 提示/);
     assert.match(text, /⌘\/Ctrl\+S 保存/);
 
-    // 右侧笔记信息：复盘日 / 标签 / 引用 / 附件 / 展示 / 置顶 / 笔记信息
+    // 右侧笔记信息：复盘日 / 自动识别的股票 / 引用交易记录 / 附件 / 置顶 / 笔记信息
     assert.match(html, /aria-label="笔记信息"/);
-    for (const section of ["复盘日", "标签", "引用", "附件", "展示", "置顶", "笔记信息"]) {
+    for (const section of ["复盘日", "自动识别的股票", "引用交易记录", "附件", "置顶", "笔记信息"]) {
       assert.ok(text.includes(section), `侧栏缺少「${section}」`);
     }
+    assert.doesNotMatch(text, /已有标签|添加标签/, "不再有手动标签输入 / 推荐");
+    assert.doesNotMatch(html, /aria-label="添加标签"/);
+    assert.doesNotMatch(text, /完整（标题\+正文\+标签）|仅标题\+标签/, "不再有布局选择");
     assert.match(html, /aria-label="复盘日"/);
-    assert.match(text, /#大盘/);
-    assert.match(text, /#情绪/);
-    assert.match(html, /aria-label="移除标签 大盘"/);
-    assert.match(html, /aria-label="添加标签"/);
-    assert.match(text, /已有标签/);
-    assert.match(text, /#新标签/);
 
-    // 引用 chips：股票链接、交易标签、缺失提示、移除按钮、展开按钮
+    // 自动识别的股票：只读 chips 链接到个股页；旧 stock ref 只在这里识别，不进入引用区
+    assert.match(html, /href="\/stock\/601899"/);
     assert.match(html, /href="\/stock\/600519"/);
-    assert.match(text, /贵州茅台 600519/);
-    assert.match(text, /2026-01-01 买入 贵州茅台/);
-    assert.match(text, /交易记录已删除/);
-    assert.match(html, /aria-label="移除引用 600519"/);
-    assert.match(html, /aria-label="移除引用 t1"/);
-    assert.match(html, /aria-expanded="false"[^>]*aria-label="引用股票 \/ 交易"|aria-label="引用股票 \/ 交易"[^>]*aria-expanded="false"/);
+    assert.match(text, /紫金矿业/);
+    assert.match(text, /贵州茅台/);
+    assert.match(html, /title="紫金矿业 601899 个股详情"/);
+    assert.match(html, /title="贵州茅台 600519 个股详情"/);
+    assert.doesNotMatch(text, /#大盘|#情绪/);
+    assert.doesNotMatch(html, /aria-label="移除标签/);
+
+    // 引用交易记录：只列交易 chips，缺失提示、移除按钮；旧 stock ref 不出现在这里
+    const refsStart = html.indexOf('id="editor-sidebar-refs"');
+    const attStart = html.indexOf('id="editor-attachments"');
+    assert.ok(refsStart >= 0 && attStart > refsStart);
+    const refsSection = html.slice(refsStart, attStart);
+    assert.ok(!refsSection.includes("/stock/"), "侧栏引用区不展示股票引用");
+    assert.match(refsSection, /2026-01-01 买入 贵州茅台/);
+    assert.match(refsSection, /交易记录已删除/);
+    assert.match(refsSection, /aria-label="移除引用 t1"/);
+    assert.doesNotMatch(refsSection, /移除引用 600519/);
+    assert.match(refsSection, /aria-expanded="false"[^>]*aria-label="引用交易记录"|aria-label="引用交易记录"[^>]*aria-expanded="false"/);
+    assert.match(refsSection, /引用交易记录\s*<\/button>/);
 
     // 附件：dropzone、上传按钮、文件列表、大小与移除
     assert.match(text, /拖拽、粘贴或点击上传图片 \/ 文件/);
@@ -427,10 +434,8 @@ test("独立编辑页首屏（编辑模式）：无弹框、大标题、工具�
     assert.match(text, /4\.0 KB/);
     assert.match(html, /aria-label="移除附件 盘面截图\.png"/);
 
-    // 展示 / 置顶 / 笔记信息
-    assert.match(text, /完整（标题\+正文\+标签）/);
-    assert.match(text, /仅标题\+标签/);
-    assert.match(html, /<button[^>]*aria-pressed="true"[^>]*>[\s\S]*?完整（标题\+正文\+标签）/);
+    // 置顶 / 笔记信息
+    assert.doesNotMatch(text, /完整（标题\+正文\+标签）|仅标题\+标签/, "不再有布局选择");
     const pinInput = html.match(/<input[^>]*aria-label="置顶"[^>]*>/)?.[0] ?? "";
     assert.ok(pinInput, "应有置顶复选框");
     assert.match(pinInput, /checked=""/);
@@ -450,11 +455,10 @@ test("新建模式：状态机文案、恢复草稿条、错误条与上传状�
       title: "",
       content: "",
       reviewDate: "2026-01-03",
-      tags: [],
       refs: [],
+      recognizedStockTags: [],
       attachments: [],
       pinned: false,
-      layout: "full",
       saveStatus: { state: "new", draftAvailable: true },
       backTo: "/review-notes",
       lastEditedAt: null,
@@ -467,6 +471,7 @@ test("新建模式：状态机文案、恢复草稿条、错误条与上传状�
     assert.match(fresh.text, /写笔记/);
     assert.match(fresh.text, /未保存/);
     assert.match(fresh.text, /还没有正文/);
+    assert.match(fresh.text, /插入图片与交易引用/);
     assert.match(fresh.text, /开始写作/);
     assert.doesNotMatch(fresh.text, /最近编辑/, "新建没有最近编辑时间");
     assert.match(fresh.html, /<input[^>]*aria-label="标题"[^>]*value=""/);
@@ -559,11 +564,15 @@ test("写作 / 分屏 / 预览、隐私遮罩与专注模式（SSR）", async ()
 test("侧栏展开引用选择器、找不到笔记的空状态（SSR）", async () => {
   await withRenderer(async (r) => {
     const open = await renderView(r, baseViewProps({ refPickerOpen: true }));
-    assert.match(open.html, /aria-expanded="true"[^>]*aria-label="引用股票 \/ 交易"|aria-label="引用股票 \/ 交易"[^>]*aria-expanded="true"/);
-    assert.match(open.text, /股票/);
-    assert.match(open.text, /交易记录/);
-    assert.match(open.html, /aria-label="搜索股票并引用"/);
-    assert.match(open.text, /也可以直接输入合法代码/);
+    assert.match(open.html, /aria-expanded="true"[^>]*aria-label="引用交易记录"|aria-label="引用交易记录"[^>]*aria-expanded="true"/);
+    assert.match(open.html, /aria-label="搜索交易记录"/);
+    assert.match(open.html, /aria-label="交易来源"/);
+    assert.match(open.text, /全部/);
+    assert.match(open.text, /交割单/);
+    assert.match(open.text, /自行上传/);
+    assert.doesNotMatch(open.html, /aria-label="搜索股票并引用"|SymbolSearch/, "引用选择器不再有股票搜索");
+    assert.doesNotMatch(open.text, /也可以直接输入合法代码/);
+    assert.doesNotMatch(open.html, />股票<\/button>/, "不再有股票 tab");
     assert.doesNotMatch(open.html, /role="dialog"/, "侧栏内联引用选择器不是弹框");
 
     const missing = await renderView(r, baseViewProps({
@@ -585,7 +594,7 @@ test("页面容器首屏：新建预填 query（date / stock / trade）与编辑
     const newHtml = r.html(
       () => createElement(
         MemoryRouter,
-        { initialEntries: ["/review-notes/new?date=2026-01-02&stock=600519&stock=sh600519&trade=t1"] },
+        { initialEntries: ["/review-notes/new?date=2026-01-02&stock=601899&name=%E7%B4%AB%E9%87%91%E7%9F%BF%E4%B8%9A&trade=t1"] },
         createElement(
           Routes,
           null,
@@ -597,12 +606,29 @@ test("页面容器首屏：新建预填 query（date / stock / trade）与编辑
     const newText = textOf(newHtml);
     assert.doesNotMatch(newHtml, /role="dialog"|aria-modal/);
     assert.match(newText, /2026-01-02/);
-    assert.match(newHtml, /href="\/stock\/600519"/);
-    assert.match(newText, /600519/);
-    assert.match(newHtml, /aria-label="移除引用 600519"/);
+    assert.match(newText, /关联标的：紫金矿业（601899）/, "?stock=&name= 预填正文而不是生成股票引用");
+    assert.match(newHtml, /href="\/stock\/601899"/, "预填正文自动识别股票标签");
+    assert.match(newText, /紫金矿业/);
     assert.match(newHtml, /aria-label="移除引用 t1"/);
+    assert.doesNotMatch(newHtml, /aria-label="移除引用 601899"/, "不生成股票引用");
     assert.match(newHtml, /href="\/review-notes"/);
     assert.match(newText, /未保存/);
+
+    // 只有 ?stock= 没有 name 时也预填代码，自动识别
+    const codeOnlyHtml = r.html(
+      () => createElement(
+        MemoryRouter,
+        { initialEntries: ["/review-notes/new?stock=600519"] },
+        createElement(
+          Routes,
+          null,
+          createElement(Route, { path: "/review-notes/new", element: createElement(ReviewNoteEditor) }),
+        ),
+      ),
+      {},
+    );
+    assert.match(textOf(codeOnlyHtml), /关联标的：600519/);
+    assert.match(codeOnlyHtml, /href="\/stock\/600519"/);
 
     const missingHtml = r.html(
       () => createElement(

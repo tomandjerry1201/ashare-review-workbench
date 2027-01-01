@@ -15,6 +15,7 @@ import { cachedTrades, loadTrades, type TradeRecord } from "@/lib/ledgerTrade";
 import { normalizeMarketSymbol } from "@/lib/marketSymbol";
 import { loadNotes } from "@/lib/notes";
 import { loadWatch, saveWatch } from "@/lib/watchlist";
+import { useStockDirectory } from "@/lib/stockDirectory";
 import { StockDetailView, StockInvalidView } from "@/stockDetail/StockDetailView";
 import { findQuote, notesForStock, tradesForStock } from "@/stockDetail/helpers";
 
@@ -30,6 +31,7 @@ export function StockDetail() {
   const decoded = safeDecode(params.symbol);
   const canonical = normalizeMarketSymbol(decoded) ?? "";
   const { on: hide } = usePrivacyMode();
+  const { items: stockDirectory } = useStockDirectory();
 
   const [query, setQuery] = useState("");
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -49,7 +51,15 @@ export function StockDetail() {
   const [tradesError, setTradesError] = useState<string | null>(null);
   const [tradesTick, setTradesTick] = useState(0);
 
-  const notes = useMemo(() => (canonical ? notesForStock(loadNotes(), canonical) : []), [canonical]);
+  const notes = useMemo(
+    () => (canonical
+      ? notesForStock(loadNotes(), canonical, {
+          directory: stockDirectory,
+          name: quoteFor === canonical ? quote?.name ?? undefined : undefined,
+        })
+      : []),
+    [canonical, stockDirectory, quote, quoteFor],
+  );
 
   // 代码变化时同步更新自选状态
   useEffect(() => {

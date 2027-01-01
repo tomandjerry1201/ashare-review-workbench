@@ -1,20 +1,16 @@
 /**
- * 复盘笔记列表卡片（编辑部式楼层摘要，纯展示，SSR 可测；数据与回调全由外部传入）。
+ * 复盘笔记卡片（编辑部式楼层摘要，可选「卡片」视图；纯展示，SSR 可测）。
  *
- * - 完整模式：元信息 → 标题 → 正文预览（3-4 行 + 渐隐 + 阅读全文）→ 标签 / 引用 / 附件摘要 → 操作；
- * - 全局精简或卡片 layout:"compact" → 默认只显示标题 + 标签，可点「展开正文」；
+ * - 元信息 → 标题 → 正文预览（渐隐 + 阅读全文）→ 自动股票标签 chips / 交易引用数 / 附件数 → 操作；
  * - 标题 / 阅读全文 / 阅读 / 编辑都是链接，卡片本身不是 <a>，避免嵌套交互；
- * - 标签始终显示，点击按标签筛选（aria-pressed）；
- * - 引用摘要：最多 2 个股票 chip，交易引用只显示数量与缺失提示；
+ * - 自动股票标签来自标题 + 正文识别（含旧 stock refs 兼容），点击进入个股详情（StockLink）；
  * - 隐私模式：标题 / 正文过 maskPrivateText；卡片不渲染附件图片。
  */
-import { useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
   BookOpen,
   Copy,
-  Link2,
   Paperclip,
   Pencil,
   Pin,
@@ -24,29 +20,29 @@ import {
   Trash2,
 } from "lucide-react";
 import { StockLink } from "@/components/StockLink";
-import type { Note } from "@/lib/notes";
+import { cleanNoteRefs, type Note } from "@/lib/notes";
 import type { TradeRecord } from "@/lib/ledgerTrade";
 import { maskPrivateText } from "@/lib/privacy";
 import { cn } from "@/lib/utils";
 import { NoteMarkdown } from "./NoteMarkdown";
 import { formatBeijingDateTime } from "./format";
-import { displayRefsOf, reviewNoteEditPath, reviewNotePath, type ReviewDensity } from "./filter";
+import { reviewNoteEditPath, reviewNotePath } from "./filter";
+import { noteStockTags, stockTagLabel, type StockTag } from "./stockTags";
 
 const ACTION_BTN =
-  "inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:bg-muted";
+  "inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50";
 
 export interface NoteCardProps {
   note: Note;
   /** 稳定楼层号（#001），由页面按全部复盘笔记升序编号后传入 */
   floor?: string;
   trades?: TradeRecord[];
-  density?: ReviewDensity;
-  selectedTags?: string[];
+  /** 自动识别的股票标签（由列表页用 detector 一次算好传入；不传时按旧数据兜底） */
+  stockTags?: StockTag[];
   hide?: boolean;
   highlight?: boolean;
   onOpen?: (note: Note) => void;
   onEdit?: (note: Note) => void;
-  onToggleTag?: (tag: string) => void;
   onPin?: (note: Note) => void;
   onShare?: (note: Note) => void;
   onCopy?: (note: Note) => void;
@@ -57,31 +53,24 @@ export function NoteCard({
   note,
   floor,
   trades = [],
-  density = "full",
-  selectedTags = [],
+  stockTags,
   hide = false,
   highlight = false,
   onOpen,
   onEdit,
-  onToggleTag,
   onPin,
   onShare,
   onCopy,
   onDelete,
 }: NoteCardProps) {
-  const [expanded, setExpanded] = useState(false);
-
   const shown = (text: string) => (hide ? maskPrivateText(text) : text);
-  const compactCard = density === "compact" || note.layout === "compact";
-  const collapsed = compactCard && !expanded;
-  const refs = displayRefsOf(note);
-  const stockRefs = refs.filter((r): r is Extract<typeof r, { type: "stock" }> => r.type === "stock");
+  const refs = cleanNoteRefs(note.refs);
   const tradeRefs = refs.filter((r): r is Extract<typeof r, { type: "trade" }> => r.type === "trade");
   const tradeMap = new Map(trades.map((t) => [t.id, t]));
   const missingTrades = tradeRefs.filter((r) => !tradeMap.has(r.trade_id)).length;
   const attachments = note.attachments ?? [];
   const hiddenImages = attachments.filter((a) => a.kind === "image");
-  const tags = note.tags ?? [];
+  const tags = stockTags ?? noteStockTags(note);
   const updated = note.updatedAt && note.updatedAt !== note.ts ? note.updatedAt : null;
   const detailHref = reviewNotePath(note.id);
   const editHref = reviewNoteEditPath(note.id);
@@ -105,9 +94,9 @@ export function NoteCard({
       data-note-id={note.id}
       aria-labelledby={titleId}
       className={cn(
-        "group relative scroll-mt-24 border-b border-border/45 px-1 py-6 transition-colors last:border-b-0 sm:px-2 sm:py-7",
+        "group relative scroll-mt-24 border-b border-border/45 px-1 py-5 transition-colors last:border-b-0 sm:px-2 sm:py-6",
         note.pinned && "pl-4 sm:pl-5",
-        note.pinned && "before:absolute before:bottom-7 before:left-0 before:top-7 before:w-[2px] before:rounded-full before:bg-primary/55",
+        note.pinned && "before:absolute before:bottom-6 before:left-0 before:top-6 before:w-[2px] before:rounded-full before:bg-primary/55",
         highlight && "bg-primary/[0.035]",
       )}
     >
@@ -144,16 +133,16 @@ export function NoteCard({
         </Link>
       </h2>
 
-      {/* 正文预览（精简折叠时不渲染） */}
-      {!collapsed && hasContent && (
+      {/* 正文预览 */}
+      {hasContent && (
         <div className="mt-2.5">
-          <div className="relative max-h-[7.25rem] overflow-hidden">
-            <div className="pb-7">
+          <div className="relative max-h-[5.8rem] overflow-hidden">
+            <div className="pb-6">
               <NoteMarkdown content={shown(note.content)} hide={hide} className="note-prose-compact" />
             </div>
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-9 bg-gradient-to-t from-background via-background/75 to-transparent"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background via-background/75 to-transparent"
             />
           </div>
           <Link
@@ -166,60 +155,33 @@ export function NoteCard({
         </div>
       )}
 
-      {/* 底部：标签 + 引用/附件轻量摘要 / 操作 */}
+      {/* 底部：自动股票标签 + 交易引用/附件轻量摘要 / 操作 */}
       <footer className="mt-4 flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-2">
           {tags.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
-              {tags.map((tag) => {
-                const active = selectedTags.includes(tag);
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => onToggleTag?.(tag)}
-                    className={cn(
-                      "inline-flex items-center rounded-full px-2 py-0.5 text-[11.5px] transition-colors",
-                      active
-                        ? "bg-primary/12 font-medium text-primary"
-                        : "bg-muted/45 text-muted-foreground hover:bg-muted hover:text-foreground",
-                    )}
-                  >
-                    #{tag}
-                  </button>
-                );
-              })}
+              {tags.map((tag) => (
+                <StockLink
+                  key={tag.symbol}
+                  symbol={tag.symbol}
+                  name={tag.name || undefined}
+                  title={tag.name ? `${tag.name} ${tag.symbol} 个股详情` : `${tag.symbol} 个股详情`}
+                  className="inline-flex max-w-[13rem] items-center truncate rounded-full bg-muted/45 px-2 py-0.5 text-[11.5px] text-foreground/85 no-underline hover:bg-muted hover:text-primary"
+                >
+                  {stockTagLabel(tag)}
+                </StockLink>
+              ))}
             </div>
           )}
 
-          {!collapsed && (refs.length > 0 || attachments.length > 0) && (
+          {(tradeRefs.length > 0 || attachments.length > 0) && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11.5px] text-muted-foreground">
-              {refs.length > 0 && (
-                <span className="inline-flex flex-wrap items-center gap-1.5">
-                  <Link2 className="h-3.5 w-3.5 text-muted-foreground/65" aria-hidden="true" />
-                  <span className="text-[11px] text-muted-foreground/75">引用</span>
-                  {stockRefs.slice(0, 2).map((ref) => (
-                    <StockLink
-                      key={`stock:${ref.symbol}`}
-                      symbol={ref.symbol}
-                      name={ref.name}
-                      className="inline-flex max-w-[15rem] items-center truncate rounded-full bg-muted/45 px-2 py-0.5 text-[11.5px] text-foreground/85 no-underline hover:bg-muted hover:text-primary"
-                    >
-                      {ref.name ? `${ref.name} ${ref.symbol}` : ref.symbol}
-                    </StockLink>
-                  ))}
-                  {stockRefs.length > 2 && (
-                    <span className="text-[11px] text-muted-foreground/75">+{stockRefs.length - 2}</span>
-                  )}
-                  {tradeRefs.length > 0 && (
-                    <span className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground/85">
-                      <ReceiptText className="h-3.5 w-3.5 text-muted-foreground/65" aria-hidden="true" />
-                      交易引用 {tradeRefs.length}
-                      {missingTrades > 0 && (
-                        <span className="text-muted-foreground/65">（{missingTrades} 条交易记录已删除）</span>
-                      )}
-                    </span>
+              {tradeRefs.length > 0 && (
+                <span className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground/85">
+                  <ReceiptText className="h-3.5 w-3.5 text-muted-foreground/65" aria-hidden="true" />
+                  交易引用 {tradeRefs.length}
+                  {missingTrades > 0 && (
+                    <span className="text-muted-foreground/65">（{missingTrades} 条交易记录已删除）</span>
                   )}
                 </span>
               )}
@@ -233,17 +195,6 @@ export function NoteCard({
                 </span>
               )}
             </div>
-          )}
-
-          {compactCard && hasContent && (
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              aria-expanded={expanded}
-              className="inline-flex items-center gap-1 pt-0.5 text-xs text-primary/90 hover:text-primary hover:underline hover:underline-offset-2"
-            >
-              {expanded ? "收起正文" : "展开正文"}
-            </button>
           )}
         </div>
 

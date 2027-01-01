@@ -1,4 +1,4 @@
-// 复盘笔记独立阅读页（纯展示 NoteDetailView）SSR 测试：排版、链接、附件去重、隐私与加载/缺失状态。
+// 复盘笔记独立阅读页（纯展示 NoteDetailView）SSR 测试：排版、自动股票标签、交易引用、附件去重、隐私与状态。
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
@@ -11,6 +11,13 @@ const IMG2_ID = "d".repeat(32);
 const FILE_ID = "b".repeat(32);
 const MD_IMG_ID = "c".repeat(32);
 
+const STOCK_DIRECTORY = [
+  { symbol: "601899", name: "紫金矿业" },
+  { symbol: "300308", name: "中际旭创" },
+  { symbol: "600519", name: "贵州茅台" },
+  { symbol: "300750", name: "宁德时代" },
+];
+
 const trade: TradeRecord = {
   id: "t1", symbol: "600519", name: "贵州茅台", type: "buy", date: "2026-01-01",
   broker: "世纪证券", shares: 100, price: 1500, amount: 150000,
@@ -19,7 +26,7 @@ const trade: TradeRecord = {
 const DEFAULT_CONTENT = [
   "## 今日概览",
   "",
-  "大盘 **震荡**，创业板指走弱。",
+  "大盘 **震荡**，创业板指走弱；紫金矿业放量，中际旭创冲高回落。",
   "",
   "> 明日验证：开盘竞价量能与跌停家数",
   "",
@@ -43,7 +50,6 @@ function makeNote(over: Partial<Note> = {}): Note {
     tags: ["大盘", "情绪"],
     refs: [
       { type: "stock", symbol: "600519", name: "贵州茅台" },
-      { type: "stock", symbol: "300308", name: "中际旭创" },
       { type: "trade", trade_id: "t1" },
       { type: "trade", trade_id: "t-missing" },
     ],
@@ -92,12 +98,17 @@ async function withDetail(fn: (
   });
 }
 
-test("阅读页：大标题 / 元信息 / 标签筛选链接 / .note-prose 正文排版 / 引用 / 附件 / 操作与返回", async () => {
+test("阅读页：大标题 / 元信息 / 自动股票标签 / .note-prose 正文 / 仅交易引用 / 附件 / 操作与返回", async () => {
   await withDetail(async (render, r) => {
     const noteAssets = await r.load("/src/verticals/finance/lib/noteAssets.ts");
     const imgUrl = noteAssets.noteAssetUrl(IMG_ID);
     const fileUrl = noteAssets.noteAssetUrl(FILE_ID, { download: true });
-    const { html, text } = await render({ note: makeNote(), floor: "#001", trades: [trade] });
+    const { html, text } = await render({
+      note: makeNote(),
+      floor: "#001",
+      trades: [trade],
+      stockDirectory: STOCK_DIRECTORY,
+    });
 
     // 标题与元信息
     assert.match(html, /<h1[^>]*>2026-01-01 复盘 · 高位分歧<\/h1>/);
@@ -119,12 +130,18 @@ test("阅读页：大标题 / 元信息 / 标签筛选链接 / .note-prose 正�
     assert.ok(/<pre><code class="language-ts">/.test(html), "代码块渲染");
     assert.match(text, /明日验证：开盘竞价量能与跌停家数/);
 
-    // 标签：点击回列表按标签筛选
-    assert.ok(
-      html.includes(`href="/review-notes?tag=${encodeURIComponent("大盘")}"`),
-      `标签应链接回列表筛选，实际：${html.slice(0, 400)}`,
-    );
-    assert.ok(html.includes(`href="/review-notes?tag=${encodeURIComponent("情绪")}"`));
+    // 自动股票标签：标题/正文识别 + 旧 stock ref 合并；点击进个股详情，不显示手动标签
+    assert.match(html, /href="\/stock\/601899"/);
+    assert.match(html, /href="\/stock\/300308"/);
+    assert.match(html, /href="\/stock\/600519"/);
+    assert.match(html, /title="紫金矿业 601899 个股详情"/);
+    assert.match(html, /title="中际旭创 300308 个股详情"/);
+    assert.match(html, /title="贵州茅台 600519 个股详情"/);
+    assert.match(text, /紫金矿业/);
+    assert.match(text, /中际旭创/);
+    assert.match(text, /贵州茅台/);
+    assert.doesNotMatch(text, /#大盘|#情绪/, "不再渲染旧手动标签");
+    assert.doesNotMatch(html, /review-notes\?tag=/, "标签不再链接回旧手动标签筛选");
 
     // 返回与编辑链接（顶部 + 底部）
     assert.match(html, /href="\/review-notes"/);
@@ -139,15 +156,19 @@ test("阅读页：大标题 / 元信息 / 标签筛选链接 / .note-prose 正�
     assert.match(text, /删除/);
     assert.match(html, /aria-pressed="true"/);
 
-    // 引用：股票 / 交易链接 + 缺失交易提示；不暴露缺失交易编号
-    assert.match(html, /href="\/stock\/600519"/);
-    assert.match(html, /href="\/stock\/300308"/);
-    assert.match(text, /贵州茅台 600519/);
-    assert.match(text, /中际旭创 300308/);
+    // 引用区只显示交易记录；旧 stock ref 不进入引用区
+    assert.match(text, /引用交易记录/);
     assert.match(html, /href="\/trade\/t1"/);
     assert.match(text, /2026-01-01 买入 贵州茅台/);
     assert.match(text, /交易记录已删除/);
     assert.doesNotMatch(text, /t-missing/);
+    const refsStart = html.indexOf('id="note-detail-refs"');
+    const attachmentsStart = html.indexOf('id="note-detail-attachments"');
+    assert.ok(refsStart >= 0 && attachmentsStart > refsStart, "引用区应在附件区之前");
+    const refsSection = html.slice(refsStart, attachmentsStart);
+    assert.ok(!refsSection.includes('/stock/'), "股票由自动标签承接，不出现在引用区");
+    assert.ok(!refsSection.includes("贵州茅台 600519"));
+    assert.ok(!refsSection.includes("紫金矿业"));
 
     // 附件：图片网格 + 文件下载
     assert.ok(html.includes("<img"), "图片附件应渲染");
@@ -159,6 +180,43 @@ test("阅读页：大标题 / 元信息 / 标签筛选链接 / .note-prose 正�
     assert.ok(html.includes(fileUrl.replace(/&/g, "&amp;")), "文件下载链接带 download=1");
 
     assertNoNestedInteractive(html);
+  });
+});
+
+test("引用区：只有 stock ref 时显示自动股票标签，不渲染引用区；只有交易引用才显示引用区", async () => {
+  await withDetail(async (render) => {
+    const stockOnly = await render({
+      note: makeNote({
+        id: "n-stock",
+        title: "无交易",
+        content: "",
+        refs: [{ type: "stock", symbol: "sh600519", name: "贵州茅台" }],
+        attachments: [],
+        tags: [],
+      }),
+    });
+    assert.match(stockOnly.html, /href="\/stock\/600519"/);
+    assert.match(stockOnly.text, /贵州茅台/);
+    assert.doesNotMatch(stockOnly.text, /引用交易记录/, "没有交易引用时不渲染引用区");
+    assert.doesNotMatch(stockOnly.html, /href="\/trade\//);
+
+    const tradeOnly = await render({
+      note: makeNote({
+        id: "n-trade",
+        title: "只有交易",
+        content: "",
+        refs: [{ type: "trade", trade_id: "t1" }, { type: "stock", symbol: "300308" }],
+        attachments: [],
+        tags: [],
+      }),
+      trades: [trade],
+    });
+    assert.match(tradeOnly.text, /引用交易记录/);
+    assert.match(tradeOnly.html, /href="\/trade\/t1"/);
+    assert.match(tradeOnly.html, /href="\/stock\/300308"/, "旧 stock ref 仍进自动股票标签");
+    const start = tradeOnly.html.indexOf('id="note-detail-refs"');
+    assert.ok(start >= 0);
+    assert.ok(!tradeOnly.html.slice(start).includes('/stock/300308'), "stock ref 不进引用区");
   });
 });
 

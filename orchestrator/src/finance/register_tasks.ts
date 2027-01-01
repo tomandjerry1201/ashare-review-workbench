@@ -23,6 +23,7 @@ import { shareCard } from "./share_card.ts";
 import { holdingsAct, holdingsPerf, holdingsView } from "./holdings_view.ts";
 import { newsFlashAct, newsFlashView } from "./news_flash.ts";
 import { platformHotView } from "./platform_hot.ts";
+import { stockDirectory } from "./stock_directory.ts";
 import "./shortline/register.ts";
 import "./journal/register.ts";
 import "./lhb/register.ts";
@@ -42,3 +43,4 @@ registerView({ id: "holdings", label: "持仓", run: holdingsView, act: holdings
 registerView({ id: "holdings_perf", label: "持仓收益率", run: holdingsPerf });
 registerView({ id: "news_flash", label: "新闻快讯", run: newsFlashView, act: newsFlashAct });
 registerView({ id: "platform_hot", label: "平台热榜", run: platformHotView });
+registerView({ id: "stock_directory", label: "股票名称目录", run: stockDirectory });

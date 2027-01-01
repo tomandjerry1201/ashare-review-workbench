@@ -22,7 +22,6 @@ import {
   AtSign,
   Bold,
   CalendarDays,
-  Check,
   ChevronRight,
   Clock,
   Code,
@@ -54,7 +53,7 @@ import {
 import { CalendarPicker } from "@/components/ui/CalendarPicker";
 import { EmptyState } from "@/components/ui/Feedback";
 import { StockLink } from "@/components/StockLink";
-import type { Note, NoteAttachment, NoteLayout, NoteRef } from "@/lib/notes";
+import { cleanNoteRefs, type Note, type NoteAttachment, type NoteRef } from "@/lib/notes";
 import { assetKindOf } from "@/lib/noteAssets";
 import { tradeRefLabel, type TradeRecord } from "@/lib/ledgerTrade";
 import { maskPrivateText } from "@/lib/privacy";
@@ -64,6 +63,7 @@ import { NoteMarkdown } from "../NoteMarkdown";
 import { formatBeijingDateTime, formatBytes } from "../format";
 import type { MarkdownAction } from "../markdownEdit";
 import { formatNoteStats, noteStats } from "./stats";
+import { stockTagLabel, type StockTag } from "../stockTags";
 import { formatDraftTime } from "./draft";
 import { MAX_ATTACHMENT_MB } from "./attachments";
 
@@ -91,20 +91,17 @@ export interface ReviewNoteEditorViewProps {
   title: string;
   content: string;
   reviewDate: string;
-  tags: string[];
-  tagSuggestions?: string[];
   refs: NoteRef[];
+  /** 当前标题 + 正文（含旧 stock refs）实时识别出的股票标签（只读展示） */
+  recognizedStockTags?: StockTag[];
   attachments: NoteAttachment[];
   pinned: boolean;
-  layout: NoteLayout;
   trades?: TradeRecord[];
   hide?: boolean;
 
   onTitleChange: (value: string) => void;
   onContentChange: (value: string) => void;
   onReviewDateChange: (value: string) => void;
-  onAddTag: (raw: string) => void;
-  onRemoveTag: (tag: string) => void;
   onAddRef: (ref: NoteRef) => void;
   onRemoveRef: (ref: NoteRef) => void;
   onPickFiles: (files: File[]) => void;
@@ -112,7 +109,6 @@ export interface ReviewNoteEditorViewProps {
   uploading?: boolean;
   uploadError?: string;
   onPinnedChange: (value: boolean) => void;
-  onLayoutChange: (layout: NoteLayout) => void;
 
   mode: EditorMode;
   onModeChange: (mode: EditorMode) => void;
@@ -176,11 +172,6 @@ const MODE_OPTIONS: { key: EditorMode; label: string }[] = [
   { key: "write", label: "写作" },
   { key: "split", label: "分屏" },
   { key: "preview", label: "预览" },
-];
-
-const DISPLAY_OPTIONS: { key: NoteLayout; label: string }[] = [
-  { key: "full", label: "完整（标题+正文+标签）" },
-  { key: "compact", label: "仅标题+标签" },
 ];
 
 const BTN_PRIMARY =
@@ -249,7 +240,7 @@ function PreviewPane({
         <FileText className="h-5 w-5 text-muted-foreground/60" aria-hidden="true" />
         <p className="text-sm text-muted-foreground">还没有正文</p>
         <p className="max-w-xs text-xs leading-relaxed text-muted-foreground/75">
-          在「写作」里写下今天的盘面、判断和明日验证，或用工具栏插入图片与引用。
+          在「写作」里写下今天的盘面、判断和明日验证，或用工具栏插入图片与交易引用。
         </p>
         {onStartWriting && (
           <button type="button" onClick={onStartWriting} className={cn(SIDE_BTN, "mt-1 px-2.5 py-1.5 text-xs")}>
@@ -273,19 +264,15 @@ export function ReviewNoteEditorView({
   title = "",
   content = "",
   reviewDate = "",
-  tags = [],
-  tagSuggestions = [],
   refs = [],
+  recognizedStockTags = [],
   attachments = [],
   pinned = false,
-  layout = "full",
   trades = [],
   hide = false,
   onTitleChange,
   onContentChange,
   onReviewDateChange,
-  onAddTag,
-  onRemoveTag,
   onAddRef,
   onRemoveRef,
   onPickFiles,
@@ -293,7 +280,6 @@ export function ReviewNoteEditorView({
   uploading = false,
   uploadError = "",
   onPinnedChange,
-  onLayoutChange,
   mode = "write",
   onModeChange,
   focusMode = false,
@@ -319,7 +305,6 @@ export function ReviewNoteEditorView({
 }: ReviewNoteEditorViewProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [tagInput, setTagInput] = useState("");
   const [dragging, setDragging] = useState(false);
 
   if (missing) {
@@ -347,7 +332,9 @@ export function ReviewNoteEditorView({
 
   const stats = noteStats(content);
   const tradeMap = new Map(trades.map((t) => [t.id, t]));
-  const suggestions = tagSuggestions.filter((t) => !tags.includes(t)).slice(0, 10);
+  const tradeRefs = cleanNoteRefs(refs).filter(
+    (ref): ref is Extract<NoteRef, { type: "trade" }> => ref.type === "trade",
+  );
   const statusText = saveStatusText(saveStatus);
   const statusIsError = saveStatus.state === "error";
   const draftUnavailable =
@@ -368,12 +355,6 @@ export function ReviewNoteEditorView({
             : saveStatus.state === "saved"
               ? "bg-success/80"
               : "bg-muted-foreground/40";
-
-  const submitTagInput = (raw: string) => {
-    const value = raw.trim();
-    setTagInput("");
-    if (value) onAddTag(value);
-  };
 
   const onFilesPicked = (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
@@ -710,10 +691,10 @@ export function ReviewNoteEditorView({
                       type="button"
                       onClick={() => onToggleRefPicker?.()}
                       disabled={previewDisabled}
-                      aria-label="插入引用"
+                      aria-label="插入交易引用"
                       aria-expanded={refPickerOpen}
                       aria-controls="editor-sidebar-refs"
-                      title="插入引用（股票 / 交易）"
+                      title="插入交易引用（引用交易记录）"
                       className={cn(TOOL_BTN, refPickerOpen && "bg-primary/10 text-primary")}
                     >
                       <AtSign className="h-4 w-4" aria-hidden="true" />
@@ -835,118 +816,60 @@ export function ReviewNoteEditorView({
               </div>
             </section>
 
-            {/* 标签 */}
-            <section className={SECTION} id="editor-tags">
-              <div className="mb-2.5 flex items-center justify-between">
-                <h2 className={cn(SECTION_TITLE, "mb-0")}>标签</h2>
-                <span className="text-[10px] tabular-nums text-muted-foreground/70">{tags.length}/20</span>
+            {/* 自动识别的股票（只读） */}
+            <section className={SECTION} id="editor-stock-tags">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <h2 className={cn(SECTION_TITLE, "mb-0")}>自动识别的股票</h2>
+                {recognizedStockTags.length > 0 && (
+                  <span className="text-[10px] tabular-nums text-muted-foreground/70">{recognizedStockTags.length}</span>
+                )}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/60 bg-background/40 px-2 py-1.5 transition-colors focus-within:border-primary/50">
-                {tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-primary/35 bg-primary/10 px-2 py-0.5 text-[11px] text-primary"
-                  >
-                    <span className="truncate">#{tag}</span>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveTag(tag)}
-                      aria-label={`移除标签 ${tag}`}
-                      title="移除标签"
-                      className="shrink-0 transition-colors hover:text-destructive"
-                    >
-                      <X className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  </span>
-                ))}
-                <input
-                  id="review-note-tags"
-                  value={tagInput}
-                  onChange={(e) => setTagInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return;
-                    if (e.key === "Enter" || e.key === "," || e.key === "，") {
-                      e.preventDefault();
-                      submitTagInput(tagInput);
-                    } else if (e.key === "Backspace" && !tagInput && tags.length) {
-                      e.preventDefault();
-                      onRemoveTag(tags[tags.length - 1]!);
-                    }
-                  }}
-                  onBlur={() => {
-                    if (tagInput.trim()) submitTagInput(tagInput);
-                  }}
-                  placeholder={tags.length ? "继续添加…" : "输入后按 Enter 或逗号"}
-                  aria-label="添加标签"
-                  className="min-w-[96px] flex-1 bg-transparent py-0.5 text-xs outline-none placeholder:text-muted-foreground/55"
-                />
-              </div>
-              {suggestions.length > 0 && (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] text-muted-foreground/80">已有标签</span>
-                  {suggestions.map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => onAddTag(tag)}
-                      className="rounded-full border border-border/60 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-                    >
-                      #{tag}
-                    </button>
+              {recognizedStockTags.length === 0 ? (
+                <p className="text-[11px] leading-relaxed text-muted-foreground/80">
+                  正文提到股票名称或代码后会自动显示在这里，无需手动添加标签。
+                </p>
+              ) : (
+                <ul className="flex flex-wrap gap-1.5" aria-live="polite">
+                  {recognizedStockTags.map((tag) => (
+                    <li key={tag.symbol} className="max-w-full">
+                      <StockLink
+                        symbol={tag.symbol}
+                        name={tag.name || undefined}
+                        title={tag.name ? `${tag.name} ${tag.symbol} 个股详情` : `${tag.symbol} 个股详情`}
+                        className="inline-flex max-w-full items-center truncate rounded-full border border-border/60 bg-muted/20 px-2 py-0.5 text-[11px] text-foreground no-underline hover:border-primary/40 hover:text-primary"
+                      >
+                        {stockTagLabel(tag)}
+                      </StockLink>
+                    </li>
                   ))}
-                </div>
+                </ul>
               )}
             </section>
 
-            {/* 引用 */}
+            {/* 引用交易记录 */}
             <section className={SECTION} id="editor-sidebar-refs">
               <div className="mb-2.5 flex items-center justify-between gap-2">
-                <h2 className={cn(SECTION_TITLE, "mb-0")}>引用</h2>
+                <h2 className={cn(SECTION_TITLE, "mb-0")}>引用交易记录</h2>
                 <button
                   type="button"
                   onClick={() => onToggleRefPicker?.()}
                   aria-expanded={refPickerOpen}
                   aria-controls="editor-ref-picker"
-                  aria-label="引用股票 / 交易"
-                  title="引用股票 / 交易"
+                  aria-label="引用交易记录"
+                  title="引用交易记录"
                   className={cn(
                     SIDE_BTN,
                     refPickerOpen && "border-primary/50 bg-primary/[0.06] text-primary",
                   )}
                 >
-                  <Plus className="h-3 w-3" aria-hidden="true" /> 引用股票 / 交易
+                  <Plus className="h-3 w-3" aria-hidden="true" /> 引用交易记录
                 </button>
               </div>
-              {refs.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground/80">还没有引用股票或交易记录。</p>
+              {tradeRefs.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground/80">还没有引用交易记录。</p>
               ) : (
                 <ul className="flex flex-wrap gap-1.5">
-                  {refs.map((ref) => {
-                    if (ref.type === "stock") {
-                      return (
-                        <li
-                          key={`stock:${ref.symbol}`}
-                          className="inline-flex max-w-full items-center gap-1 rounded-full border border-border/60 bg-muted/20 px-2 py-0.5 text-[11px]"
-                        >
-                          <StockLink
-                            symbol={ref.symbol}
-                            name={ref.name}
-                            className="truncate text-[11px] text-foreground"
-                          >
-                            {ref.name ? `${ref.name} ${ref.symbol}` : ref.symbol}
-                          </StockLink>
-                          <button
-                            type="button"
-                            onClick={() => onRemoveRef(ref)}
-                            aria-label={`移除引用 ${ref.symbol}`}
-                            title="移除引用"
-                            className="shrink-0 text-muted-foreground transition-colors hover:text-destructive"
-                          >
-                            <X className="h-3 w-3" aria-hidden="true" />
-                          </button>
-                        </li>
-                      );
-                    }
+                  {tradeRefs.map((ref) => {
                     const trade = tradeMap.get(ref.trade_id);
                     const label = trade ? tradeRefLabel(trade) : "交易记录已删除";
                     return (
@@ -973,7 +896,7 @@ export function ReviewNoteEditorView({
               )}
               {refPickerOpen && (
                 <div id="editor-ref-picker" className="mt-3 w-full min-w-0">
-                  <RefPicker refs={refs} onAdd={onAddRef} onRemove={onRemoveRef} hide={hide} showRefs={false} />
+                  <RefPicker refs={tradeRefs} onAdd={onAddRef} onRemove={onRemoveRef} hide={hide} showRefs={false} />
                 </div>
               )}
             </section>
@@ -1065,33 +988,6 @@ export function ReviewNoteEditorView({
                   <span className="min-w-0 break-words">{uploadError}</span>
                 </p>
               )}
-            </section>
-
-            {/* 展示 */}
-            <section className={SECTION} id="editor-display">
-              <h2 className={SECTION_TITLE}>展示</h2>
-              <div role="group" aria-label="默认展示" className="grid gap-1.5">
-                {DISPLAY_OPTIONS.map((opt) => {
-                  const active = layout === opt.key;
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      onClick={() => onLayoutChange(opt.key)}
-                      aria-pressed={active}
-                      className={cn(
-                        "flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors",
-                        active
-                          ? "border-primary/50 bg-primary/[0.08] text-foreground"
-                          : "border-border/50 text-muted-foreground hover:border-border hover:text-foreground",
-                      )}
-                    >
-                      <span>{opt.label}</span>
-                      {active && <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />}
-                    </button>
-                  );
-                })}
-              </div>
             </section>
 
             {/* 置顶 */}

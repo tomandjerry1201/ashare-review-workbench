@@ -84,7 +84,10 @@ test("个股详情纯展示:头部名称/代码/市场、操作链接、行情�
       assert.ok(text.includes(s), `应出现「${s}」`);
     }
     assert.match(html, /href="\/research\?symbol=600519"/);
-    assert.match(html, /href="\/review-notes\/new\?stock=600519"/);
+    assert.ok(
+      html.includes(`href="/review-notes/new?stock=600519&amp;name=${encodeURIComponent("贵州茅台")}"`),
+      "写复盘笔记链接带股票名称",
+    );
 
     // 行情指标(全部非空) + fetched_at / stale 提示
     for (const s of ["现价", "1500.00", "涨跌幅", "+2.50%", "昨收", "1463.41", "市盈率TTM", "25.00",
@@ -221,6 +224,33 @@ test("个股详情纯函数:行情 key 规范化匹配、笔记/交易结构容�
   assert.deepEqual(notesForStock(NOTES as any, "sh600519").map((n) => n.id), ["n1", "n2"]);
   assert.deepEqual(tradesForStock(TRADES as any, "600519").map((t) => t.id), ["t1", "t2"]);
   assert.deepEqual(tradesForStock(TRADES as any, "invalid"), []);
+
+  // 自动股票标签：正文写名称 / 代码也能关联；目录与当前名称别名都能补全名称匹配
+  const autoNotes = [
+    { id: "a1", kind: "复盘", title: "紫金矿业放量", content: "", ts: 1 },
+    { id: "a2", kind: "复盘", title: "盘面观察", content: "关注 300308 以及贵州茅台", ts: 2 },
+    { id: "a3", kind: "复盘", title: "另外一只", content: "宁德时代", ts: 3 },
+  ];
+  const directory = [
+    { symbol: "601899", name: "紫金矿业" },
+    { symbol: "300308", name: "中际旭创" },
+    { symbol: "600519", name: "贵州茅台" },
+    { symbol: "300750", name: "宁德时代" },
+  ];
+  assert.equal(noteMatchesStock(autoNotes[0], "601899", { directory }), true);
+  assert.equal(noteMatchesStock(autoNotes[0], "601899"), false, "无目录 / 名称时不能凭中文名猜");
+  assert.equal(noteMatchesStock(autoNotes[1], "300308", { directory }), true);
+  assert.equal(noteMatchesStock(autoNotes[1], "600519", { directory }), true);
+  assert.equal(noteMatchesStock(autoNotes[1], "600519"), false);
+  assert.equal(noteMatchesStock(autoNotes[1], "600519", { name: "贵州茅台" }), true, "传入 name 作为已知别名");
+  assert.equal(noteMatchesStock(autoNotes[2], "300750", { name: "宁德时代" }), true);
+  assert.deepEqual(notesForStock(autoNotes as any, "601899", { directory }).map((n) => n.id), ["a1"]);
+  assert.deepEqual(notesForStock(autoNotes as any, "300308", { directory }).map((n) => n.id), ["a2"]);
+  assert.deepEqual(
+    notesForStock(autoNotes as any, "600519", { directory, name: "贵州茅台" }).map((n) => n.id),
+    ["a2"],
+  );
+  assert.deepEqual(notesForStock(autoNotes as any, "999999", { directory }), []);
 
   assert.equal(noteDateText(NOTES[0]), "2026-12-30");
   assert.equal(noteDateText(NOTES[1]), "2026-12-29");

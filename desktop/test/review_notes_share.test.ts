@@ -207,6 +207,41 @@ test("分享图隐私模式：标题 / 正文 / 标签金额与股数遮成 •�
   assert.equal(reviewShareFilename({ title: '  ' }, "long"), "复盘笔记-未命名-长图.png");
 });
 
+test("分享图自动股票标签：优先 stockTags（标签 chips 用 label，文字版含股票引用），隐私遮名称", () => {
+  const note = makeNote({ tags: ["手动标签"], refs: [{ type: "stock", symbol: "600519", name: "贵州茅台" }, { type: "trade", trade_id: "t1" }] });
+  const stockTags = [
+    { symbol: "601899", name: "紫金矿业" },
+    { symbol: "300308", name: "中际旭创" },
+  ];
+
+  const text = reviewShareText(note, { floor: "#001", now: NOW, stockTags });
+  assert.match(text, /标签：紫金矿业、中际旭创/);
+  assert.doesNotMatch(text, /手动标签/, "有自动股票标签时不再显示旧手动标签");
+  assert.match(text, /股票引用：紫金矿业 601899 · 中际旭创 300308/);
+  assert.doesNotMatch(text, /贵州茅台/, "优先用传入自动标签，不回退旧 stock refs");
+  assert.match(text, /含 1 条交易记录引用/);
+
+  const { ctx, texts } = fakeCtx();
+  drawReviewCard(ctx, note, "portrait", { floor: "#001", now: NOW, stockTags });
+  const all = texts.map((t) => t.text).join("\n");
+  assert.ok(texts.some((t) => t.text === "紫金矿业"), "标签 chips 用自动股票标签 label");
+  assert.ok(texts.some((t) => t.text === "中际旭创"));
+  assert.ok(!all.includes("手动标签"));
+  assert.ok(all.includes("股票引用：紫金矿业 601899 · 中际旭创 300308"));
+  assert.ok(!all.includes("贵州茅台"));
+  checkBounds(texts, 1080, 1440);
+
+  // 隐私模式遮名称里的金额/股数
+  const hidden = makeNote({ title: "隐私", content: "正文", tags: [], refs: [] });
+  const hiddenTags = [{ symbol: "601899", name: "成本 1500" }];
+  const hiddenText = reviewShareText(hidden, { now: NOW, hide: true, stockTags: hiddenTags });
+  assert.match(hiddenText, /成本 ••••/);
+  assert.doesNotMatch(hiddenText, /1500/);
+
+  assert.deepEqual(shareStockLabels(note, false, stockTags).map((s) => s.symbol), ["601899", "300308"]);
+  assert.deepEqual(shareStockLabels(note, false).map((s) => s.symbol), ["600519"], "未传 stockTags 回退旧 refs");
+});
+
 test("Markdown → 可读块：去掉标记，保留标题 / 列表 / 引用 / 代码内容", () => {
   const blocks = markdownBlocks([
     "# 大标题",
@@ -324,7 +359,6 @@ test("引用选择器：过滤函数（来源 / 关键词 / 排序 / 上限 50�
     // 纯展示：交易列表、来源徽标、隐私遮股数 / 价格、已引用禁用
     const html = r.html(() => createElement(MemoryRouter, null, createElement(RefPickerView, {
       refs: [{ type: "trade", trade_id: "t1" }],
-      tab: "trade",
       tradeState: { loading: false, error: "", trades },
       tradeSource: "all",
       tradeQuery: "",
@@ -344,10 +378,10 @@ test("引用选择器：过滤函数（来源 / 关键词 / 排序 / 上限 50�
     assert.match(text, /••••/, "隐私模式遮股数 / 价格");
     assert.doesNotMatch(text, /100 股|1500 元/, "隐私模式不显示股数 / 价格");
     assert.match(text, /已引用/);
+    assert.doesNotMatch(html, /搜索股票|aria-label="引用类型"|>股票<\/button>/, "引用选择器不再有股票 tab / 股票搜索");
 
     const errHtml = r.html(() => createElement(MemoryRouter, null, createElement(RefPickerView, {
       refs: [],
-      tab: "trade",
       tradeState: { loading: false, error: "网络失败", trades: [] },
       onRetryTrades: () => {},
     })), {});
@@ -357,7 +391,6 @@ test("引用选择器：过滤函数（来源 / 关键词 / 排序 / 上限 50�
 
     const noMatch = textOf(r.html(() => createElement(MemoryRouter, null, createElement(RefPickerView, {
       refs: [],
-      tab: "trade",
       tradeState: { loading: false, error: "", trades },
       tradeQuery: "不存在",
     })), {}));
@@ -365,7 +398,6 @@ test("引用选择器：过滤函数（来源 / 关键词 / 排序 / 上限 50�
 
     const loadingText = textOf(r.html(() => createElement(MemoryRouter, null, createElement(RefPickerView, {
       refs: [],
-      tab: "trade",
       tradeState: { loading: true, error: "", trades: [] },
     })), {}));
     assert.match(loadingText, /正在读取交易记录/);

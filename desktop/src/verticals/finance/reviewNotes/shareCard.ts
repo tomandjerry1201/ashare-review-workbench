@@ -12,6 +12,7 @@ import { PRODUCT_NAME } from "../lib/brand.ts";
 import { maskPrivateText } from "../lib/privacy.ts";
 import { cleanNoteRefs, type Note, type NoteRef } from "../lib/notes.ts";
 import { formatBeijingDateTime } from "./format.ts";
+import { stockTagLabel, type StockTag } from "./stockTags.ts";
 
 export type ReviewShareCtx = Pick<
   CanvasRenderingContext2D,
@@ -36,6 +37,8 @@ export interface ReviewCardOptions {
   floor?: string;
   /** 生成时间（测试可传固定值） */
   now?: number | Date;
+  /** 自动识别的股票标签（优先于旧 stock refs；不传时回退旧 refs） */
+  stockTags?: readonly StockTag[];
 }
 
 const PAL = {
@@ -259,7 +262,17 @@ function nowTs(opts: ReviewCardOptions): number {
 
 interface StockLabel { symbol: string; name?: string }
 
-export function shareStockLabels(note: Note, hide = false): StockLabel[] {
+export function shareStockLabels(note: Note, hide = false, stockTags?: readonly StockTag[]): StockLabel[] {
+  if (stockTags && stockTags.length) {
+    const out: StockLabel[] = [];
+    for (const tag of stockTags) {
+      const symbol = String(tag.symbol ?? "").trim();
+      if (!symbol) continue;
+      const name = tag.name ? maskText(hide, tag.name) : undefined;
+      out.push(name ? { symbol, name } : { symbol });
+    }
+    return out;
+  }
   const refs: NoteRef[] = cleanNoteRefs(note.refs);
   const out: StockLabel[] = [];
   for (const ref of refs) {
@@ -268,6 +281,14 @@ export function shareStockLabels(note: Note, hide = false): StockLabel[] {
     out.push(name ? { symbol: ref.symbol, name } : { symbol: ref.symbol });
   }
   return out;
+}
+
+/** 标签 / chips 行：优先自动股票标签 label（名称或代码），无则回退旧手动 tags */
+function shareTagLabels(note: Note, hide: boolean, stockTags?: readonly StockTag[]): string[] {
+  if (stockTags && stockTags.length) {
+    return stockTags.map((tag) => maskText(hide, stockTagLabel(tag)));
+  }
+  return (note.tags ?? []).map((tag) => maskText(hide, tag));
 }
 
 export function shareTradeCount(note: Note): number {
@@ -297,9 +318,9 @@ export function reviewShareText(note: Note, opts: ReviewCardOptions = {}): strin
     else if (b.kind === "code") lines.push(...b.text.split("\n").map((l) => `    ${l}`));
     else lines.push(b.text);
   }
-  const tags = (note.tags ?? []).map((t) => mask(t));
+  const tags = shareTagLabels(note, hide, opts.stockTags);
   lines.push(`标签：${tags.length ? tags.join("、") : "无"}`);
-  const stocks = shareStockLabels(note, hide);
+  const stocks = shareStockLabels(note, hide, opts.stockTags);
   if (stocks.length) lines.push(`股票引用：${stocks.map((s) => (s.name ? `${s.name} ${s.symbol}` : s.symbol)).join(" · ")}`);
   const trades = shareTradeCount(note);
   if (trades > 0) lines.push(`含 ${trades} 条交易记录引用`);
@@ -543,13 +564,13 @@ function layoutCard(ctx: ReviewShareCtx, note: Note, layout: ReviewCardLayout, o
   const blocks = markdownBlocks(mask(note.content)).map((b) => blockLines(ctx, b));
   const bodyHeight = blocks.reduce((sum, b) => sum + b.height, 0);
 
-  // 标签
-  const tagsText = (note.tags ?? []).map((t) => mask(t));
+  // 标签（优先自动股票标签，无则回退旧手动 tags）
+  const tagsText = shareTagLabels(note, hide, opts.stockTags);
   const tags = tagRows(ctx, tagsText, INNER, layout === "portrait" ? 4 : 8);
   const tagsHeight = tags.reduce((sum, r) => sum + r.h, 0);
 
   // 引用区（交易只写数量，不展示明细）
-  const stocks = shareStockLabels(note, hide);
+  const stocks = shareStockLabels(note, hide, opts.stockTags);
   const stockLines = stocks.length
     ? (() => {
         setStyle(ctx, { size: 26 });

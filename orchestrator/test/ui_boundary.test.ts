@@ -91,7 +91,11 @@ test("导航与路由双向对得上 —— 有导航没路由=点了白屏,有�
   const dynamicAliases = [...routerSrc.matchAll(/\{\s*path:\s*"([^"]+)"\s*,\s*lazy:\s*async\s*\(\)\s*=>\s*\(\{\s*Component:\s*\(await\s+import\("@\/pages\/MyStocks"\)\)\.MyStocks/g)].map((m) => m[1]!);
   const staticRedirects = [...routerSrc.matchAll(/\{\s*path:\s*"([^"]+)"\s*,\s*element:\s*<(?:Navigate|Moved)\b/g)].map((m) => m[1]!);
   const redirects = [...staticRedirects, ...dynamicAliases];
-  const orphan = staticRoutes.filter((p) => p !== "/" && !navTos.includes(p) && !redirects.includes(p));
+  // 详情页与新建编辑页（/stock/:symbol、/trade/:id、/review-notes/new）从页面里的链接 / 按钮进入,
+  // 不占侧栏; /review-notes/new 是静态段,单独放行。
+  const detailPrefixes = ["/stock", "/trade"];
+  const actionRoutes = ["/review-notes/new"];
+  const orphan = staticRoutes.filter((p) => p !== "/" && !navTos.includes(p) && !redirects.includes(p) && !actionRoutes.includes(p));
   assert.deepEqual(orphan, [], "有路由不在导航里(永远点不到)");
   // 旧地址要跳到导航里还在的页面,不能跳到另一个旧地址或白屏
   const targets = [...routerSrc.matchAll(/element:\s*<(?:Navigate replace|Moved) to="([^"]+)"/g)].map((m) => m[1]!);
@@ -102,9 +106,6 @@ test("导航与路由双向对得上 —— 有导航没路由=点了白屏,有�
     assert.match(myStocks, /"\/portfolio"\s*:\s*"\/watchlist"/, "旧自选与持仓地址要按 tab 跳到持仓或自选");
   }
 
-  // 参数路由的静态父路径必须真的存在,否则它谁也点不到;
-  // 详情页（/stock/:symbol、/trade/:id）从页面里的股票 / 交易链接进入,不占侧栏,没有静态父页面
-  const detailPrefixes = ["/stock", "/trade"];
   assert.deepEqual(paramPrefixes.filter((p) => p !== "" && !staticRoutes.includes(p) && !detailPrefixes.includes(p)), [],
     "参数路由的静态父路径要有页面");
 });

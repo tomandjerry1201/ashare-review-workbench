@@ -10,9 +10,11 @@ import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { usePrivacyMode } from "@/hooks/usePrivacyMode";
 import { deleteNote, hydrateNotes, loadNotes, saveReviewNote, type Note } from "@/lib/notes";
 import { cachedTrades, loadTrades, type TradeRecord } from "@/lib/ledgerTrade";
+import { useStockDirectory } from "@/lib/stockDirectory";
 import { NoteDetailView } from "../reviewNotes/NoteDetailView";
 import { ShareImageDialog } from "../reviewNotes/ShareImageDialog";
 import { floorNumbers, isReviewNote } from "../reviewNotes/filter";
+import { noteStockTags } from "../reviewNotes/stockTags";
 
 function safeDecode(raw: string | undefined): string {
   const s = typeof raw === "string" ? raw : "";
@@ -30,6 +32,7 @@ export function ReviewNoteDetail() {
   const location = useLocation();
   const id = safeDecode(params.id).trim();
   const { on: hide } = usePrivacyMode();
+  const { items: stockDirectory } = useStockDirectory();
 
   const [note, setNote] = useState<Note | null>(() => (id ? findNoteIn(loadNotes(), id) : null));
   const [allNotes, setAllNotes] = useState<Note[]>(() => loadNotes());
@@ -175,6 +178,7 @@ export function ReviewNoteDetail() {
         note={displayNote}
         floor={floor}
         trades={trades}
+        stockDirectory={stockDirectory}
         hide={hide}
         loading={loading}
         notFound={notFound}
@@ -196,6 +200,7 @@ export function ReviewNoteDetail() {
           note={shareNote}
           floor={floorNumbers(allNotes).get(shareNote.id)}
           hide={hide}
+          stockTags={noteStockTags(shareNote, stockDirectory)}
           onClose={() => setShareNote(null)}
         />
       )}

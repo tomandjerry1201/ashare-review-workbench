@@ -8,6 +8,7 @@ import { Copy, Download, X } from "lucide-react";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { saveBlob } from "@/lib/download";
 import type { Note } from "@/lib/notes";
+import type { StockTag } from "./stockTags";
 import {
   drawReviewCard,
   measureReviewCardHeight,
@@ -24,14 +25,17 @@ export interface ShareImageDialogProps {
   note: Note;
   floor?: string;
   hide?: boolean;
+  /** 自动识别的股票标签（不传则回退旧 stock refs / 旧手动 tags） */
+  stockTags?: readonly StockTag[];
   onClose?: () => void;
 }
 
-export function ShareImageDialog({ note, floor, hide = false, onClose }: ShareImageDialogProps) {
+export function ShareImageDialog({ note, floor, hide = false, stockTags, onClose }: ShareImageDialogProps) {
   const [layout, setLayout] = useState<ReviewCardLayout>("portrait");
   const [notice, setNotice] = useState("");
   const [now] = useState(() => Date.now());
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const stockTagKey = (stockTags ?? []).map((tag) => `${tag.symbol}:${tag.name}`).join("|");
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -47,14 +51,14 @@ export function ShareImageDialog({ note, floor, hide = false, onClose }: ShareIm
     if (!el) return;
     const ctx = el.getContext("2d");
     if (!ctx) return;
-    const opts = { hide, floor, now };
+    const opts = { hide, floor, now, stockTags };
     const height = measureReviewCardHeight(ctx, note, layout, opts);
     el.width = REVIEW_CARD_SIZE[layout].w;
     el.height = height;
     drawReviewCard(ctx, note, layout, opts);
-    // note/layout/hide/floor 变了就重画；canvas 是命令式绘制，不参与 React 渲染
+    // note/layout/hide/floor/自动股票标签变了就重画；canvas 是命令式绘制，不参与 React 渲染
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [note.id, note.title, note.content, note.reviewDate, note.tags, note.refs, note.updatedAt, layout, hide, floor, now]);
+  }, [note.id, note.title, note.content, note.reviewDate, note.tags, note.refs, note.updatedAt, layout, hide, floor, now, stockTagKey]);
 
   const download = () => {
     const el = canvasRef.current;
@@ -96,7 +100,7 @@ export function ShareImageDialog({ note, floor, hide = false, onClose }: ShareIm
 
   const copyText = async () => {
     try {
-      await navigator.clipboard.writeText(reviewShareText(note, { hide, floor, now }));
+      await navigator.clipboard.writeText(reviewShareText(note, { hide, floor, now, stockTags }));
       setNotice("文字版已复制");
     } catch {
       setNotice("浏览器没让写剪贴板，可以在下面「文字版」里手动选中复制");
@@ -159,7 +163,7 @@ export function ShareImageDialog({ note, floor, hide = false, onClose }: ShareIm
         <details className="mt-3 text-xs">
           <summary className="cursor-pointer text-muted-foreground hover:text-foreground">文字版</summary>
           <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded-md bg-muted/30 p-2 font-sans leading-5">
-            {reviewShareText(note, { hide, floor, now })}
+            {reviewShareText(note, { hide, floor, now, stockTags })}
           </pre>
         </details>
       </div>

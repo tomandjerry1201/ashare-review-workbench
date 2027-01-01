@@ -12,7 +12,6 @@ import {
   Clock3,
   Copy,
   FileText,
-  Link2,
   Paperclip,
   Pencil,
   Pin,
@@ -23,15 +22,20 @@ import {
 } from "lucide-react";
 import { StockLink } from "@/components/StockLink";
 import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback";
-import type { Note } from "@/lib/notes";
+import { cleanNoteRefs, type Note, type NoteRef } from "@/lib/notes";
 import { tradeRefLabel, type TradeRecord } from "@/lib/ledgerTrade";
 import { noteAssetUrl } from "@/lib/noteAssets";
 import { maskPrivateText } from "@/lib/privacy";
 import { cn } from "@/lib/utils";
 import { NoteMarkdown } from "./NoteMarkdown";
 import { formatBeijingDateTime, formatBytes, noteCharCount, noteReadingMinutes } from "./format";
-import { displayRefsOf, reviewNoteEditPath } from "./filter";
+import { reviewNoteEditPath } from "./filter";
 import { imageAttachmentsForStrip } from "./attachments";
+import {
+  noteStockTags,
+  stockTagLabel,
+  type StockDirectoryItem,
+} from "./stockTags";
 
 const ACTION =
   "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground disabled:opacity-50";
@@ -40,6 +44,8 @@ export interface NoteDetailViewProps {
   note: Note | null;
   floor?: string;
   trades?: TradeRecord[];
+  /** 股票名称目录（用于把正文里的股票名称识别成标签；缺省时仍按代码 / 旧引用识别） */
+  stockDirectory?: readonly StockDirectoryItem[];
   hide?: boolean;
   loading?: boolean;
   notFound?: boolean;
@@ -59,6 +65,7 @@ export function NoteDetailView({
   note,
   floor,
   trades = [],
+  stockDirectory,
   hide = false,
   loading = false,
   notFound = false,
@@ -168,13 +175,15 @@ export function NoteDetailView({
   }
 
   const shown = (text: string) => (hide ? maskPrivateText(text) : text);
-  const refs = displayRefsOf(note);
+  const stockTags = noteStockTags(note, stockDirectory);
+  const tradeRefs = cleanNoteRefs(note.refs).filter(
+    (ref): ref is Extract<NoteRef, { type: "trade" }> => ref.type === "trade",
+  );
   const tradeMap = new Map(trades.map((t) => [t.id, t]));
   const attachments = note.attachments ?? [];
   // 正文里已经内嵌的图片不在附件区重复渲染缩略图；文件附件照常列出
   const images = imageAttachmentsForStrip(note);
   const files = attachments.filter((a) => a.kind === "file");
-  const tags = note.tags ?? [];
   const updated = note.updatedAt && note.updatedAt !== note.ts ? note.updatedAt : null;
   const chars = noteCharCount(note.content);
   const minutes = noteReadingMinutes(note.content);
@@ -220,17 +229,19 @@ export function NoteDetailView({
           {shown(note.title)}
         </h1>
 
-        {/* 标签 */}
-        {tags.length > 0 && (
+        {/* 自动识别的股票标签 */}
+        {stockTags.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-1.5">
-            {tags.map((tag) => (
-              <Link
-                key={tag}
-                to={`/review-notes?tag=${encodeURIComponent(tag)}`}
-                className="inline-flex items-center rounded-full bg-muted/45 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-primary/12 hover:text-primary"
+            {stockTags.map((tag) => (
+              <StockLink
+                key={tag.symbol}
+                symbol={tag.symbol}
+                name={tag.name || undefined}
+                title={tag.name ? `${tag.name} ${tag.symbol} 个股详情` : `${tag.symbol} 个股详情`}
+                className="inline-flex items-center rounded-full bg-muted/45 px-2.5 py-1 text-xs text-muted-foreground no-underline transition-colors hover:bg-primary/12 hover:text-primary"
               >
-                #{tag}
-              </Link>
+                {stockTagLabel(tag)}
+              </StockLink>
             ))}
           </div>
         )}
@@ -269,26 +280,14 @@ export function NoteDetailView({
           )}
         </div>
 
-        {/* 引用 */}
-        {refs.length > 0 && (
+        {/* 引用交易记录（股票由自动标签承接，这里只显示交易引用） */}
+        {tradeRefs.length > 0 && (
           <section aria-labelledby="note-detail-refs" className="mt-9 border-t border-border/45 pt-5">
             <h2 id="note-detail-refs" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <Link2 className="h-3.5 w-3.5" aria-hidden="true" /> 引用
+              <ReceiptText className="h-3.5 w-3.5" aria-hidden="true" /> 引用交易记录
             </h2>
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
-              {refs.map((ref) => {
-                if (ref.type === "stock") {
-                  return (
-                    <StockLink
-                      key={`stock:${ref.symbol}`}
-                      symbol={ref.symbol}
-                      name={ref.name}
-                      className="inline-flex max-w-full items-center truncate rounded-full bg-muted/45 px-2.5 py-1 text-xs text-foreground/90 hover:bg-muted hover:text-primary"
-                    >
-                      {ref.name ? `${ref.name} ${ref.symbol}` : ref.symbol}
-                    </StockLink>
-                  );
-                }
+              {tradeRefs.map((ref) => {
                 const trade = tradeMap.get(ref.trade_id);
                 if (!trade) {
                   return (
@@ -307,7 +306,7 @@ export function NoteDetailView({
                     className="inline-flex max-w-full items-center gap-1 truncate rounded-full bg-muted/45 px-2.5 py-1 text-xs text-foreground/90 transition-colors hover:bg-muted hover:text-primary"
                   >
                     <ReceiptText className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
-                    <span className="truncate">{maskPrivateText(tradeRefLabel(trade))}</span>
+                    <span className="truncate">{shown(tradeRefLabel(trade))}</span>
                   </Link>
                 );
               })}

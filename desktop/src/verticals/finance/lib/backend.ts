@@ -35,6 +35,7 @@ import type { ReportSource, ToolReceipt } from "./chatSources.ts";
 import type { UpdateActionName, UpdateInfo } from "./update.ts";
 import type { NewsFlashFavoriteResult, NewsFlashResponse, NewsFlashView } from "./newsFlash.ts";
 import type { PlatformHotView } from "./platformHot.ts";
+import type { StockDirectoryResult } from "./stockDirectory.ts";
 import type {
   ChartMode, LinkagePool, LinkageRun, PoolFilter, PoolKey, StockChartResult, StockLinkageResult, StockReviewResult,
 } from "../stockReview/types.ts";
@@ -512,6 +513,9 @@ export const backend = {
   /** 平台热榜:东财/股吧人气榜 + 同花顺热榜的公开关注度聚合;refresh=true 强制重新取数 */
   platformHot: (opts: { refresh?: boolean } = {}, signal?: AbortSignal) =>
     call<PlatformHotView>(`/view/platform_hot${opts.refresh ? "?refresh=1" : ""}`, { signal }, { timeoutMs: REQUEST_TIMEOUT_MS.fetch }),
+  /** 股票名称目录:全市场代码→名称快照(用于复盘笔记自动识别股票名称);refresh=true 强制重新取数 */
+  stockDirectory: (opts: { refresh?: boolean } = {}, signal?: AbortSignal) =>
+    call<StockDirectoryResult>(`/view/stock_directory${opts.refresh ? "?refresh=1" : ""}`, { signal }, { timeoutMs: REQUEST_TIMEOUT_MS.fetch }),
   /** 涨停分档:复盘那天(业务日)的涨停股按行业分档;refresh=true 当天的池不用缓存 */
   /**
    * 短线(Ashare Review Workbench)的五个视图:情绪历史 / 明日验证 / 涨停样本统计 / 结构变化 / 近 5 天。

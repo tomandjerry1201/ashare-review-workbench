@@ -2,9 +2,9 @@
  * 复盘笔记列表页（/review-notes）：URL 保存筛选状态，卡片列表 / 分享图分开。
  * 编辑与阅读是独立页面（/review-notes/new、/review-notes/:id/edit、/review-notes/:id）。
  * 旧的 `?new=1...`、`?note=<id>` 地址在这里兼容跳转到新路径。
- * 页面上下文只把数量、标题、标签、复盘日给 AI；正文与交易引用明细不发给模型。
+ * 页面上下文只把数量、标题、自动股票标签、复盘日给 AI；正文与交易引用明细不发给模型。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { usePrivacyMode } from "@/hooks/usePrivacyMode";
 import { useAiPage } from "../../../core/ai/pageContext";
@@ -16,6 +16,7 @@ import {
   type Note,
 } from "@/lib/notes";
 import { cachedTrades, loadTrades, type TradeRecord } from "@/lib/ledgerTrade";
+import { useStockDirectory } from "@/lib/stockDirectory";
 import { ReviewNotesView } from "../reviewNotes/ReviewNotesView";
 import { ShareImageDialog } from "../reviewNotes/ShareImageDialog";
 import {
@@ -28,8 +29,10 @@ import {
   type ReviewDensity,
   type ReviewSort,
 } from "../reviewNotes/filter";
+import { noteStockTags, stockTagDetectorFor, stockTagLabel } from "../reviewNotes/stockTags";
 
 export { ReviewNotesView } from "../reviewNotes/ReviewNotesView";
+export { NoteRow } from "../reviewNotes/NoteRow";
 export { NoteCard } from "../reviewNotes/NoteCard";
 export { NoteMarkdown } from "../reviewNotes/NoteMarkdown";
 export { NoteDetailView } from "../reviewNotes/NoteDetailView";
@@ -52,13 +55,14 @@ function ReviewNotesPage() {
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const query = readReviewQuery(params);
+  const { items: stockDirectory } = useStockDirectory();
   const initialNotice = (location.state as { notice?: unknown } | null)?.notice;
   const initialNoticeText = typeof initialNotice === "string" ? initialNotice : "";
 
   const [notes, setNotes] = useState<Note[]>(() => loadNotes());
   const [trades, setTrades] = useState<TradeRecord[]>(() => cachedTrades());
   const [sort, setSort] = useState<ReviewSort>("new");
-  const [density, setDensity] = useState<ReviewDensity>("full");
+  const [density, setDensity] = useState<ReviewDensity>("list");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -92,15 +96,17 @@ function ReviewNotesPage() {
 
   const reviewNotes = reviewNotesOf(notes);
   const floors = floorNumbers(notes);
+  const detector = useMemo(() => stockTagDetectorFor(stockDirectory), [stockDirectory]);
 
   const aiContext = reviewNotes.length
     ? `复盘笔记（本地，共 ${reviewNotes.length} 条）：\n` +
       reviewNotes
         .slice(0, 40)
         .map((n) => {
+          const stockLabels = noteStockTags(n, detector).map(stockTagLabel);
           const meta = [
             n.reviewDate ? `复盘日 ${n.reviewDate}` : "",
-            (n.tags ?? []).length ? `标签 ${(n.tags ?? []).join("、")}` : "",
+            stockLabels.length ? `股票标签 ${stockLabels.join("、")}` : "",
           ].filter(Boolean).join(" · ");
           return `- ${n.title}${meta ? `（${meta}）` : ""}`;
         })
@@ -111,7 +117,7 @@ function ReviewNotesPage() {
     key: "review-notes",
     title: "复盘笔记",
     context: aiContext,
-    suggestions: ["帮我按标签梳理这些复盘笔记的主题", "这些复盘里有哪些反复出现的关键词", "哪些复盘笔记还没写复盘日或标签"],
+    suggestions: ["帮我按股票标签梳理这些复盘笔记的主题", "这些复盘里有哪些反复出现的关键词", "哪些复盘笔记还没写复盘日或股票标签"],
   });
 
   const onQueryChange = (value: string) => {
@@ -210,6 +216,7 @@ function ReviewNotesPage() {
       <ReviewNotesView
         notes={notes}
         trades={trades}
+        stockDirectory={stockDirectory}
         q={query.q}
         selectedTags={query.tags}
         sort={sort}
@@ -242,6 +249,7 @@ function ReviewNotesPage() {
           note={shareNote}
           floor={floors.get(shareNote.id)}
           hide={hide}
+          stockTags={noteStockTags(shareNote, detector)}
           onClose={() => setShareNote(null)}
         />
       )}

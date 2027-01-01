@@ -314,7 +314,10 @@ export function StockDetailView({
             <Link to={`/research?symbol=${encodeURIComponent(canonical)}`} className={BTN}>
               <CandlestickChart className="h-3.5 w-3.5" /> 去个股深挖
             </Link>
-            <Link to={`/review-notes/new?stock=${encodeURIComponent(canonical)}`} className={BTN}>
+            <Link
+              to={`/review-notes/new?stock=${encodeURIComponent(canonical)}&name=${encodeURIComponent(displayName)}`}
+              className={BTN}
+            >
               <NotebookPen className="h-3.5 w-3.5" /> 写复盘笔记
             </Link>
           </div>

@@ -4,9 +4,15 @@
  */
 import type { Quote } from "../lib/api.ts";
 import { marketOfSymbol, normalizeMarketSymbol, symbolFromQuoteKey } from "../lib/marketSymbol.ts";
-import type { Note } from "../lib/notes.ts";
+import type { Note, NoteRef } from "../lib/notes.ts";
 import type { TradeRecord } from "../lib/ledgerTrade.ts";
 import { hideIf } from "../lib/privacy.ts";
+import {
+  createStockTagDetector,
+  type StockDirectoryItem,
+  type StockTag,
+  type StockTagDetector,
+} from "../reviewNotes/stockTags.ts";
 
 const fin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
@@ -31,26 +37,84 @@ const refType = (ref: Record<string, unknown>): string => {
   return typeof raw === "string" ? raw.trim().toLowerCase() : "";
 };
 
-/** 笔记是否引用了这只股票:refs 里的 stock 项或顶层 symbol 字段 */
-export function noteMatchesStock(note: unknown, canonical: string): boolean {
-  const target = normalizeMarketSymbol(canonical);
-  if (!target || !note || typeof note !== "object") return false;
-  const n = note as Record<string, unknown>;
-  if (normalizeMarketSymbol(n.symbol) === target) return true;
-  const refs = Array.isArray(n.refs) ? n.refs : [];
-  for (const ref of refs) {
-    if (!ref || typeof ref !== "object" || Array.isArray(ref)) continue;
-    const r = ref as Record<string, unknown>;
-    if (refType(r) !== "stock") continue;
-    if (normalizeMarketSymbol(r.symbol ?? r.code ?? r.value) === target) return true;
-  }
-  return false;
+export interface NoteStockMatchOptions {
+  /** 股票名称目录（正文写到股票名称时也能匹配） */
+  directory?: readonly StockDirectoryItem[];
+  /** 当前页面已知的股票名称别名（如个股页行情返回的名称） */
+  name?: string;
 }
 
-export function notesForStock(notes: readonly Note[], canonical: string): Note[] {
+interface RawNoteParts {
+  title: string;
+  content: string;
+  refs: NoteRef[];
+  symbol: string;
+}
+
+function rawNoteParts(note: unknown): RawNoteParts | null {
+  if (!note || typeof note !== "object" || Array.isArray(note)) return null;
+  const n = note as Record<string, unknown>;
+  const title = typeof n.title === "string" ? n.title : "";
+  const content = typeof n.content === "string"
+    ? n.content
+    : typeof n.body === "string"
+      ? n.body
+      : "";
+  const refs: NoteRef[] = [];
+  const rawRefs = Array.isArray(n.refs) ? n.refs : [];
+  for (const raw of rawRefs) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const r = raw as Record<string, unknown>;
+    if (refType(r) !== "stock") continue;
+    const symbol = normalizeMarketSymbol(r.symbol ?? r.code ?? r.value);
+    if (!symbol) continue;
+    const name = typeof r.name === "string" && r.name.trim() ? r.name.trim() : undefined;
+    refs.push(name ? { type: "stock", symbol, name } : { type: "stock", symbol });
+  }
+  const symbol = normalizeMarketSymbol(n.symbol) ?? "";
+  return { title, content, refs, symbol };
+}
+
+function matchesWithDetector(parts: RawNoteParts, target: string, detector: StockTagDetector): boolean {
+  if (parts.symbol === target) return true;
+  const legacyRefs: NoteRef[] = parts.symbol
+    ? [...parts.refs, { type: "stock", symbol: parts.symbol }]
+    : parts.refs;
+  const tags = detector.detect(parts.title, parts.content, legacyRefs);
+  return tags.some((tag) => tag.symbol === target);
+}
+
+function detectorForStock(target: string, opts: NoteStockMatchOptions): StockTagDetector {
+  const known: StockTag[] = [];
+  const name = typeof opts.name === "string" ? opts.name.trim() : "";
+  if (name) known.push({ symbol: target, name });
+  return createStockTagDetector(opts.directory ?? [], known);
+}
+
+/**
+ * 笔记是否提到这只股票:优先自动股票标签（标题/正文的名称或代码、含旧 stock refs 兼容），
+ * 仍兼容旧顶层 symbol 字段；传入 name 时把当前股票名称作为已知别名加入。
+ */
+export function noteMatchesStock(note: unknown, canonical: string, opts: NoteStockMatchOptions = {}): boolean {
+  const target = normalizeMarketSymbol(canonical);
+  if (!target) return false;
+  const parts = rawNoteParts(note);
+  if (!parts) return false;
+  return matchesWithDetector(parts, target, detectorForStock(target, opts));
+}
+
+/** 关联某只股票的笔记；内部只建一次 detector，避免每条笔记重建名称索引 */
+export function notesForStock(notes: readonly Note[], canonical: string, opts: NoteStockMatchOptions = {}): Note[] {
   const target = normalizeMarketSymbol(canonical);
   if (!target) return [];
-  return notes.filter((note) => noteMatchesStock(note, target));
+  const detector = detectorForStock(target, opts);
+  const out: Note[] = [];
+  for (const note of notes) {
+    const parts = rawNoteParts(note);
+    if (!parts) continue;
+    if (matchesWithDetector(parts, target, detector)) out.push(note);
+  }
+  return out;
 }
 
 export function tradesForStock(trades: readonly TradeRecord[], canonical: string): TradeRecord[] {
