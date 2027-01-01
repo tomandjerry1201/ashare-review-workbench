@@ -7,11 +7,12 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Bell } from "lucide-react";
 import { CalendarPicker } from "@/components/ui/CalendarPicker";
 import { EmptyState } from "@/components/ui/Feedback";
+import { StockLink } from "@/components/StockLink";
 import { cn } from "@/lib/utils";
 import { backend } from "@/lib/backend";
 import { useAiDraft, useAiPage } from "../../../core/ai/pageContext";
 import {
-  errorText, formatCount, formatDate, formatMoney, formatPct, formatSignedMoney, moneyColor, pctColor,
+  BUY_TEXT, errorText, formatCount, formatDate, formatMoney, formatPct, formatSignedMoney, moneyColor, pctColor, SELL_TEXT,
 } from "./format";
 import { AiDraftButton, ErrorBlock, LoadingBlock, NotesList, Section, SideBadge } from "./Shared";
 import { SeatSearchBox, SeatSearchResults, useSeatSearch } from "./SeatSearch";
@@ -75,6 +76,7 @@ export function WatchView({
             max={data.latest_date}
             marked={data.latest_date}
             placeholder={data.date ?? "选择日期"}
+            align="left"
           />
           {onResetDate && data.latest_date && data.date !== data.latest_date && (
             <button type="button" onClick={onResetDate} className={BTN}>回到最新</button>
@@ -222,14 +224,14 @@ export function WatchView({
                         {m.trades.map((t, j) => (
                           <tr key={`${t.date}-${t.code}-${j}`}>
                             <td>
-                              <span className="font-medium">{t.name || "—"}</span>
+                              {t.name ? <StockLink symbol={t.code} name={t.name} className="font-medium">{t.name}</StockLink> : <span className="text-muted-foreground">—</span>}
                               <span className="block font-mono text-[11px] text-muted-foreground">
-                                {t.code}{t.board_type ? ` · ${t.board_type}` : ""}
+                                <StockLink symbol={t.code} name={t.code}>{t.code}</StockLink>{t.board_type ? ` · ${t.board_type}` : ""}
                               </span>
                             </td>
                             <td><SideBadge side={t.side} /></td>
-                            <td className="text-right font-mono">{formatMoney(t.buy_amount)}</td>
-                            <td className="text-right font-mono">{formatMoney(t.sell_amount)}</td>
+                            <td className={cn("text-right font-mono", BUY_TEXT)} data-side="buy">{formatMoney(t.buy_amount)}</td>
+                            <td className={cn("text-right font-mono", SELL_TEXT)} data-side="sell">{formatMoney(t.sell_amount)}</td>
                             <td className={cn("text-right font-mono font-medium", moneyColor(t.net_amount))}>{formatSignedMoney(t.net_amount)}</td>
                             <td className="max-w-[16rem] text-xs">
                               <span>{t.primary_reason || t.reasons?.[0] || "—"}</span>

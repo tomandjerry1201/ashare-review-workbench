@@ -3,12 +3,13 @@
  * 纯展示组件(SeatDetailView / 各 Section,可 SSR 测试) 与数据加载容器(SeatDetailTab)分开。
  * 席位变化时容器整体重挂(key=seat),子页签数据、筛选与双席位对比状态随之重置,旧请求随卸载中止。
  */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Activity, ArrowLeft, ListFilter, Radar, Star, TrendingUp } from "lucide-react";
+import { Activity, ArrowLeft, ListFilter, Radar, RotateCcw, Star, TrendingUp, ZoomIn, ZoomOut } from "lucide-react";
 import { CalendarPicker } from "@/components/ui/CalendarPicker";
 import { EmptyState } from "@/components/ui/Feedback";
-import { EChart, type ChartDataTable } from "@/components/ui/EChart";
+import { StockLink } from "@/components/StockLink";
+import { EChart, type ChartDataTable, type EChartInstance } from "@/components/ui/EChart";
 import { PageTabs, type PageTab } from "@/components/ui/PageTabs";
 import { Pagination } from "@/components/ui/Pagination";
 import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
@@ -17,8 +18,9 @@ import { cn } from "@/lib/utils";
 import { backend } from "@/lib/backend";
 import { useAiDraft, useAiPage } from "../../../core/ai/pageContext";
 import {
-  errorText, formatCount, formatDate, formatLagDays, formatMoney, formatPct, formatPlainPct, formatRatePct, formatSignedMoney, moneyColor, pctColor, shareWidth, toYi,
+  BUY_TEXT, SELL_TEXT, errorText, formatCount, formatDate, formatLagDays, formatMoney, formatPct, formatPlainPct, formatRatePct, formatSignedMoney, moneyColor, pctColor, shareWidth, toYi,
 } from "./format";
+import { SEAT_GRANULARITIES, seatFlowPoints, zoomWindow, type SeatGranularity, type ZoomWindow } from "./seatFlow";
 import { AiDraftButton, ErrorBlock, LoadableSlot, LoadingBlock, NotesList, SeatKindBadge, Section, SideBadge, StatCard, WatchButton } from "./Shared";
 import { SeatSearchBox, SeatSearchResults, useSeatSearch } from "./SeatSearch";
 import { SEAT_AI_SUGGESTIONS, relationsDraftPrompt, seatAiContext, seatDraftPrompt } from "./aiContext";
@@ -29,6 +31,16 @@ import {
 } from "./types";
 
 const BTN = "inline-flex items-center gap-1 rounded-md border border-border/60 px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground disabled:opacity-50";
+const ZOOM_BTN = "inline-flex items-center justify-center rounded-md border border-border/60 p-1.5 text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40";
+const MIN_ZOOM_SPAN = 8;
+
+const FLOW_WORD: Record<SeatGranularity, string> = { day: "日度", week: "周度", month: "月度" };
+const FLOW_EMPTY: Record<SeatGranularity, string> = {
+  day: "还没有日度上榜数据。",
+  week: "还没有周度上榜数据。",
+  month: "还没有月度上榜数据。",
+};
+const FLOW_FIRST_HEADER: Record<SeatGranularity, string> = { day: "日期", week: "周起始日", month: "月份" };
 
 export type SeatSubTab = "trades" | "stocks" | "relations";
 const SEAT_SUBS: PageTab<SeatSubTab>[] = [
@@ -176,8 +188,8 @@ export function SeatSummaryCards({ detail }: { detail: LhbSeatDetail }) {
       <StatCard label="涉及股票数" value={stockCountText} sub={stockCountSub} />
       <StatCard label="上榜事件数" value={formatCount(s.event_count)} sub="同一股票可按多条原因上榜" />
       <StatCard label="买入 / 卖出次数" value={`${formatCount(s.buy_count)} / ${formatCount(s.sell_count)}`} sub="买 / 卖" />
-      <StatCard label="累计买入" value={formatMoney(s.buy_amount)} />
-      <StatCard label="累计卖出" value={formatMoney(s.sell_amount)} />
+      <StatCard label="累计买入" value={<span data-side="buy" className={BUY_TEXT}>{formatMoney(s.buy_amount)}</span>} />
+      <StatCard label="累计卖出" value={<span data-side="sell" className={SELL_TEXT}>{formatMoney(s.sell_amount)}</span>} />
       <StatCard label="累计净额" value={<span className={moneyColor(s.net_amount)}>{formatSignedMoney(s.net_amount)}</span>} />
       <StatCard label="平均上榜涨跌幅" value={<span className={pctColor(st.avg_pct_chg)}>{formatPct(st.avg_pct_chg)}</span>} sub="上榜当日涨跌幅均值" />
       <StatCard label="平均换手率" value={formatPlainPct(st.avg_turnover)} />
@@ -187,18 +199,92 @@ export function SeatSummaryCards({ detail }: { detail: LhbSeatDetail }) {
   );
 }
 
-export function MonthlyChart({ monthly }: { monthly: LhbSeatDetail["monthly"] }) {
+/**
+ * 席位买卖净额图:日 / 周 / 月切换 + 缩放(放大 / 缩小 / 重置)。
+ * 买入红(palette.rise)、卖出绿(palette.fall)、净额折线用主色;默认月度。
+ */
+export function SeatFlowChart({ detail, initialGranularity = "month" }: {
+  detail: LhbSeatDetail;
+  /** 初始粒度(默认 month;测试可指定) */
+  initialGranularity?: SeatGranularity;
+}) {
   const palette = usePalette();
+  const [granularity, setGranularity] = useState<SeatGranularity>(initialGranularity);
+  const [zoom, setZoom] = useState<ZoomWindow>({ start: 0, end: 100 });
+  const zoomRef = useRef<ZoomWindow>({ start: 0, end: 100 });
+  const chartRef = useRef<EChartInstance | null>(null);
+
+  const points = useMemo(() => seatFlowPoints(detail, granularity), [detail, granularity]);
+  const canZoom = points.length > 1;
+  const zoomSpan = zoom.end - zoom.start;
+  const zoomInDisabled = !canZoom || zoomSpan <= MIN_ZOOM_SPAN;
+  const zoomOutDisabled = !canZoom || zoomSpan >= 100;
+  const resetDisabled = !canZoom || (zoom.start <= 0 && zoom.end >= 100);
+
+  const handleReady = useCallback((chart: EChartInstance | null) => {
+    const prev = chartRef.current;
+    if (prev && prev !== chart) prev.off("datazoom");
+    chartRef.current = chart;
+    if (!chart) return;
+    chart.on("datazoom", () => {
+      const opt = chart.getOption() as { dataZoom?: Array<{ start?: number; end?: number }> } | undefined;
+      const dz = opt?.dataZoom?.[0];
+      if (typeof dz?.start === "number" && typeof dz?.end === "number" && Number.isFinite(dz.start) && Number.isFinite(dz.end)) {
+        const next = {
+          start: Math.round(dz.start * 100) / 100,
+          end: Math.round(dz.end * 100) / 100,
+        };
+        zoomRef.current = next;
+        setZoom(next);
+      }
+    });
+  }, []);
+
+  const changeGranularity = (next: SeatGranularity) => {
+    if (next === granularity) return;
+    const reset = { start: 0, end: 100 };
+    zoomRef.current = reset;
+    setZoom(reset);
+    setGranularity(next);
+  };
+
+  const applyZoom = (action: "in" | "out" | "reset") => {
+    if (!canZoom) return;
+    const next = zoomWindow(zoom, action, MIN_ZOOM_SPAN);
+    if (next.start === zoom.start && next.end === zoom.end) return;
+    zoomRef.current = next;
+    setZoom(next);
+    chartRef.current?.dispatchAction({ type: "dataZoom", start: next.start, end: next.end });
+  };
+
   const option = useMemo(() => {
-    const months = monthly.map((m) => m.month);
+    const zoomEnabled = points.length > 1;
+    const currentZoom = zoomRef.current;
     return {
-      title: { text: "月度买卖净额", left: 0, textStyle: { color: palette.text, fontSize: 12 } },
-      tooltip: { trigger: "axis", backgroundColor: palette.tooltipBg, borderColor: palette.grid, textStyle: { color: palette.tooltipText } },
-      legend: { top: 0, right: 0, textStyle: { color: palette.text } },
-      grid: { left: 52, right: 16, top: 38, bottom: 24 },
+      tooltip: {
+        trigger: "axis",
+        backgroundColor: palette.tooltipBg,
+        borderColor: palette.grid,
+        textStyle: { color: palette.tooltipText },
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [params];
+          const idx = Number((list[0] as { dataIndex?: number } | undefined)?.dataIndex);
+          const p = Number.isInteger(idx) ? points[idx] : undefined;
+          if (!p) return "";
+          return [
+            `<div style="margin-bottom:2px;font-weight:600">${p.fullLabel}</div>`,
+            `买入：${formatMoney(p.buy_amount)}`,
+            `卖出：${formatMoney(p.sell_amount)}`,
+            `净额：${formatSignedMoney(p.net_amount)}`,
+            `上榜 ${p.trade_days} 天 · ${p.events} 次`,
+          ].join("<br/>");
+        },
+      },
+      legend: { top: 0, right: 0, data: ["买入额", "卖出额", "净额"], textStyle: { color: palette.text } },
+      grid: { left: 52, right: 16, top: 30, bottom: zoomEnabled ? 42 : 24 },
       xAxis: {
         type: "category",
-        data: months,
+        data: points.map((p) => p.label),
         axisLabel: { color: palette.text, fontSize: 10 },
         axisLine: { lineStyle: { color: palette.axis } },
       },
@@ -209,27 +295,95 @@ export function MonthlyChart({ monthly }: { monthly: LhbSeatDetail["monthly"] })
         axisLabel: { color: palette.text, fontSize: 10 },
         splitLine: { lineStyle: { color: palette.grid } },
       },
+      ...(zoomEnabled
+        ? {
+          dataZoom: [
+            { type: "inside", start: currentZoom.start, end: currentZoom.end, minValueSpan: 1 },
+            { type: "slider", start: currentZoom.start, end: currentZoom.end, height: 14, bottom: 4, showDetail: false },
+          ],
+        }
+        : {}),
       series: [
-        { name: "买入额", type: "bar", data: monthly.map((m) => toYi(m.buy_amount)), itemStyle: { color: palette.rise }, barMaxWidth: 18 },
-        { name: "卖出额", type: "bar", data: monthly.map((m) => toYi(m.sell_amount)), itemStyle: { color: palette.fall }, barMaxWidth: 18 },
+        { name: "买入额", type: "bar", data: points.map((p) => toYi(p.buy_amount)), itemStyle: { color: palette.rise }, barMaxWidth: 18 },
+        { name: "卖出额", type: "bar", data: points.map((p) => toYi(p.sell_amount)), itemStyle: { color: palette.fall }, barMaxWidth: 18 },
         {
-          name: "净额", type: "line", data: monthly.map((m) => toYi(m.net_amount)),
+          name: "净额", type: "line", data: points.map((p) => toYi(p.net_amount)),
           itemStyle: { color: palette.primary }, lineStyle: { color: palette.primary, width: 2 }, symbolSize: 4,
         },
       ],
     };
-  }, [monthly, palette]);
+  }, [points, palette]);
 
-  if (!monthly.length) return <p className="text-xs text-muted-foreground">还没有月度上榜数据。</p>;
+  const chartLabel = `${FLOW_WORD[granularity]}买卖净额`;
   const dataTable: ChartDataTable = {
-    caption: "月度买卖净额",
-    headers: ["月份", "买入额", "卖出额", "净额", "上榜天数", "上榜次数"],
-    rows: monthly.map((m) => [
-      m.month, formatMoney(m.buy_amount), formatMoney(m.sell_amount), formatSignedMoney(m.net_amount), m.trade_days, m.events,
+    caption: chartLabel,
+    headers: [FLOW_FIRST_HEADER[granularity], "买入额", "卖出额", "净额", "上榜天数", "上榜次数"],
+    rows: points.map((p) => [
+      p.fullLabel, formatMoney(p.buy_amount), formatMoney(p.sell_amount), formatSignedMoney(p.net_amount), p.trade_days, p.events,
     ]),
   };
-  return <EChart option={option} height={260} ariaLabel="月度买卖净额" dataTable={dataTable} />;
+
+  return (
+    <div>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <SegmentedToggle
+          label="买卖净额统计周期"
+          value={granularity}
+          options={SEAT_GRANULARITIES.map((g) => ({ key: g.key, label: g.label }))}
+          onChange={changeGranularity}
+        />
+        <span className="text-[11px] text-muted-foreground">红 = 买入，绿 = 卖出</span>
+        <div role="group" aria-label="买卖净额图缩放" className="ml-auto inline-flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="放大买卖净额图"
+            title="放大买卖净额图（显示更少周期）"
+            disabled={zoomInDisabled}
+            onClick={() => applyZoom("in")}
+            className={ZOOM_BTN}
+          >
+            <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="缩小买卖净额图"
+            title="缩小买卖净额图（显示更多周期）"
+            disabled={zoomOutDisabled}
+            onClick={() => applyZoom("out")}
+            className={ZOOM_BTN}
+          >
+            <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="重置买卖净额图缩放"
+            title="重置缩放（显示全部周期）"
+            disabled={resetDisabled}
+            onClick={() => applyZoom("reset")}
+            className={ZOOM_BTN}
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      {points.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{FLOW_EMPTY[granularity]}</p>
+      ) : (
+        <EChart
+          key={granularity}
+          option={option}
+          height={280}
+          ariaLabel={chartLabel}
+          dataTable={dataTable}
+          onReady={handleReady}
+        />
+      )}
+    </div>
+  );
 }
+
+/** 兼容旧引用:界面统一使用 SeatFlowChart */
+export const MonthlyChart = SeatFlowChart;
 
 const PREMIUM_HORIZONS: { key: "d1" | "d2" | "d5" | "d10"; label: string }[] = [
   { key: "d1", label: "上榜后 1 日" },
@@ -318,7 +472,7 @@ export function StyleSection({ style }: { style: LhbSeatDetail["style"] }) {
             <StyleMetric label="平均上榜涨跌幅" value={formatPct(style.avg_pct_chg)} tone={pctColor(style.avg_pct_chg)} />
             <StyleMetric label="平均换手率" value={formatPlainPct(style.avg_turnover)} />
             <StyleMetric label="平均流通市值" value={formatMoney(style.avg_float_market_cap)} />
-            <StyleMetric label="平均买入额" value={formatMoney(style.avg_buy_amount)} />
+            <StyleMetric label="平均买入额" value={formatMoney(style.avg_buy_amount)} tone={BUY_TEXT} />
             <StyleMetric label="平均净额" value={formatSignedMoney(style.avg_net_amount)} tone={moneyColor(style.avg_net_amount)} />
           </div>
         </div>
@@ -371,6 +525,7 @@ export function TradesSection({
             min={controls.minDate ?? null}
             max={controls.maxDate ?? null}
             placeholder="开始日期"
+            align="left"
           />
           <span>到</span>
           <CalendarPicker
@@ -381,6 +536,7 @@ export function TradesSection({
             min={controls.minDate ?? null}
             max={controls.maxDate ?? null}
             placeholder="结束日期"
+            align="left"
           />
         </div>
         {(controls.from || controls.to) && (
@@ -418,14 +574,14 @@ export function TradesSection({
                           <Link to={`/lhb/daily?date=${encodeURIComponent(t.date)}`} className="text-primary hover:underline">{t.date}</Link>
                         </td>
                         <td>
-                          <span className="font-medium">{t.name || "—"}</span>
+                          {t.name ? <StockLink symbol={t.code} name={t.name} className="font-medium">{t.name}</StockLink> : <span className="text-muted-foreground">—</span>}
                           <span className="block font-mono text-[11px] text-muted-foreground">
-                            {t.code}{t.board_type ? ` · ${t.board_type}` : ""}
+                            <StockLink symbol={t.code} name={t.code}>{t.code}</StockLink>{t.board_type ? ` · ${t.board_type}` : ""}
                           </span>
                         </td>
                         <td><SideBadge side={t.side} /></td>
-                        <td className="text-right font-mono">{formatMoney(t.buy_amount)}</td>
-                        <td className="text-right font-mono">{formatMoney(t.sell_amount)}</td>
+                        <td className={cn("text-right font-mono", BUY_TEXT)} data-side="buy">{formatMoney(t.buy_amount)}</td>
+                        <td className={cn("text-right font-mono", SELL_TEXT)} data-side="sell">{formatMoney(t.sell_amount)}</td>
                         <td className={cn("text-right font-mono font-medium", moneyColor(t.net_amount))}>{formatSignedMoney(t.net_amount)}</td>
                         <td className="max-w-[16rem] text-xs">
                           <span>{t.primary_reason || t.reasons?.[0] || "—"}</span>
@@ -507,14 +663,14 @@ export function TopStocksSection({ stocks, onlyRepeat, onToggleOnlyRepeat }: Top
               {rows.map((s, i) => (
                 <tr key={`${s.code}-${i}`}>
                   <td>
-                    <span className="font-medium">{s.name || "—"}</span>
-                    <span className="block font-mono text-[11px] text-muted-foreground">{s.code}</span>
+                    {s.name ? <StockLink symbol={s.code} name={s.name} className="font-medium">{s.name}</StockLink> : <span className="text-muted-foreground">—</span>}
+                    <span className="block font-mono text-[11px] text-muted-foreground"><StockLink symbol={s.code} name={s.code}>{s.code}</StockLink></span>
                   </td>
                   <td className="text-right font-mono" title="买入次数 + 卖出次数">{formatCount(s.buy_count + s.sell_count)}</td>
                   <td className="text-right font-mono">{formatCount(s.buy_count)}</td>
                   <td className="text-right font-mono">{formatCount(s.sell_count)}</td>
-                  <td className="text-right font-mono">{formatMoney(s.total_buy)}</td>
-                  <td className="text-right font-mono">{formatMoney(s.total_sell)}</td>
+                  <td className={cn("text-right font-mono", BUY_TEXT)} data-side="buy">{formatMoney(s.total_buy)}</td>
+                  <td className={cn("text-right font-mono", SELL_TEXT)} data-side="sell">{formatMoney(s.total_sell)}</td>
                   <td className={cn("text-right font-mono font-medium", moneyColor(s.net_amount))}>{formatSignedMoney(s.net_amount)}</td>
                   <td className="font-mono text-xs">
                     <span className="block">{formatDate(s.first_date)}</span>
@@ -732,8 +888,8 @@ export function PairCompare({
                             {pair.common_stocks.map((s, i) => (
                               <tr key={`${s.code}-${i}`}>
                                 <td>
-                                  <span className="font-medium">{s.name || "—"}</span>
-                                  <span className="block font-mono text-[11px] text-muted-foreground">{s.code}</span>
+                                  {s.name ? <StockLink symbol={s.code} name={s.name} className="font-medium">{s.name}</StockLink> : <span className="text-muted-foreground">—</span>}
+                                  <span className="block font-mono text-[11px] text-muted-foreground"><StockLink symbol={s.code} name={s.code}>{s.code}</StockLink></span>
                                 </td>
                                 <td className="text-right font-mono">{formatCount(s.a_buy_count)}</td>
                                 <td className="text-right font-mono">{formatCount(s.b_buy_count)}</td>
@@ -783,12 +939,12 @@ export function PairCompare({
                                         </span>
                                       </td>
                                       <td>
-                                        <span className="font-medium">{x.name || "—"}</span>
-                                        <span className="block font-mono text-[11px] text-muted-foreground">{x.code}</span>
+                                        {x.name ? <StockLink symbol={x.code} name={x.name} className="font-medium">{x.name}</StockLink> : <span className="text-muted-foreground">—</span>}
+                                        <span className="block font-mono text-[11px] text-muted-foreground"><StockLink symbol={x.code} name={x.code}>{x.code}</StockLink></span>
                                       </td>
                                       <td><SideBadge side={x.side} /></td>
-                                      <td className="text-right font-mono">{formatMoney(x.buy_amount)}</td>
-                                      <td className="text-right font-mono">{formatMoney(x.sell_amount)}</td>
+                                      <td className={cn("text-right font-mono", BUY_TEXT)} data-side="buy">{formatMoney(x.buy_amount)}</td>
+                                      <td className={cn("text-right font-mono", SELL_TEXT)} data-side="sell">{formatMoney(x.sell_amount)}</td>
                                       <td className={cn("text-right font-mono font-medium", moneyColor(x.net_amount))}>{formatSignedMoney(x.net_amount)}</td>
                                       <td className="max-w-[16rem] text-xs">{x.primary_reason || "—"}</td>
                                     </tr>
@@ -826,7 +982,10 @@ export function PairCompare({
                             {pair.timeline.map((t, i) => (
                               <tr key={`${t.date}-${t.code}-${t.type}-${i}`}>
                                 <td className="whitespace-nowrap font-mono text-xs">{t.date}</td>
-                                <td>{t.name || "—"} <span className="font-mono text-[11px] text-muted-foreground">{t.code}</span></td>
+                                <td>
+                                  {t.name ? <StockLink symbol={t.code} name={t.name}>{t.name}</StockLink> : "—"}{" "}
+                                  <StockLink symbol={t.code} name={t.code} className="font-mono text-[11px] text-muted-foreground">{t.code}</StockLink>
+                                </td>
                                 <td className="text-xs">{TIMELINE_LABEL[t.type] ?? t.type}</td>
                                 <td className="whitespace-nowrap text-right font-mono text-xs">
                                   {typeof t.lag_days === "number" ? `${formatLagDays(t.lag_days)} 交易日` : "—"}
@@ -977,8 +1136,8 @@ export function SeatDetailView({
       />
       <SeatSummaryCards detail={detail} />
       <div className="grid gap-3 lg:grid-cols-2">
-        <Section title="月度买卖净额" icon={Activity}>
-          <MonthlyChart monthly={detail.monthly} />
+        <Section title="买卖净额" icon={Activity}>
+          <SeatFlowChart detail={detail} />
         </Section>
         <PremiumSection premium={detail.premium} />
       </div>

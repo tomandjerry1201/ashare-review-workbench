@@ -5,6 +5,9 @@ import {
   DAILY_AI_SUGGESTIONS, DRAFT_PROMPTS, LHB_AI_CONTEXT_MAX, SEATS_AI_SUGGESTIONS, SEAT_AI_SUGGESTIONS, WATCH_AI_SUGGESTIONS,
   dailyAiContext, dailyDraftPrompt, relationsDraftPrompt, seatAiContext, seatDraftPrompt, seatsAiContext, watchAiContext, watchDraftPrompt,
 } from "../src/verticals/finance/lhb/aiContext.ts";
+import {
+  applyDailyFilters, dailyFilterNote, DEFAULT_DAILY_FILTERS,
+} from "../src/verticals/finance/lhb/format.ts";
 
 const seatA = { id: "s1", name: "华泰证券股份有限公司深圳益田路荣超商务中心证券营业部", short_name: "益田路", kind: "营业部" };
 const seatB = { id: "s2", name: "中国银河证券股份有限公司绍兴证券营业部", short_name: "绍兴", kind: "营业部" };
@@ -194,6 +197,33 @@ test("dailyAiContext:日期/统计/前 30 只股票/金额/原因/机构/notes,�
   assert.ok(long.includes("样例股30 600029"));
   assert.ok(!long.includes("样例股31 600030"));
   assert.ok(long.includes("共 35 只，已截断只列前 30 只"));
+});
+
+test("dailyAiContext:可选筛选状态说明附在上下文里;传入筛选后数据时统计与列表为筛选口径", () => {
+  const stStock = { ...STOCK_OK, code: "600002", name: "ST样例", is_st: true, is_gem_or_star: false };
+  const raw = {
+    ...DAILY,
+    counts: { ...DAILY.counts, stocks: 2, events: 4 },
+    stocks: [STOCK_OK, stStock],
+  };
+  const filtered = applyDailyFilters(raw, DEFAULT_DAILY_FILTERS);
+  const note = dailyFilterNote(DEFAULT_DAILY_FILTERS);
+  assert.equal(note, "当前筛选：ST 股=隐藏；创业板/科创板=显示");
+  const s = dailyAiContext(filtered, note);
+  FOOTER_CHECK(s);
+  assert.ok(s.includes("当前筛选：ST 股=隐藏；创业板/科创板=显示"));
+  assert.ok(s.includes("上榜股票 1 只"));
+  assert.ok(s.includes("上榜事件 2 条"));
+  assert.ok(s.includes("卓翼科技 002369"));
+  assert.ok(!s.includes("ST样例 600002"));
+
+  // 没带「当前筛选」前缀的说明会补上前缀;空说明不添加
+  const bare = dailyAiContext(DAILY, "ST 股=显示；创业板/科创板=隐藏");
+  FOOTER_CHECK(bare);
+  assert.ok(bare.includes("当前筛选：ST 股=显示；创业板/科创板=隐藏"));
+  assert.ok(bare.includes("上榜股票 2 只"));
+  const none = dailyAiContext(DAILY, "   ");
+  assert.ok(!none.includes("当前筛选"));
 });
 
 test("seatsAiContext:搜索词/排序/总数/当前页席位摘要与口径", () => {

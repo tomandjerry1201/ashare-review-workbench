@@ -30,11 +30,25 @@ export interface LhbDailyReason {
   explain: string | null;
 }
 
+/** 每日榜单里用于列表/图片展示的席位胶囊摘要(金额单位元) */
+export interface LhbSeatPill {
+  seat_id: string;
+  seat_name: string;
+  short_name: string;
+  buy_amount: number;
+  sell_amount: number;
+  net_amount: number;
+}
+
 export interface LhbDailyStock {
   code: string;
   name: string;
   market: string;
   board_type: string | null;
+  /** 是否 ST / 退市整理;旧数据可能缺省,缺失时按名称正则兜底 */
+  is_st?: boolean;
+  /** 是否创业板 / 科创板;旧数据可能缺省,缺失时按板块/代码前缀兜底 */
+  is_gem_or_star?: boolean;
   close: number | null;
   pct_chg: number | null;
   turnover_rate: number | null;
@@ -55,6 +69,10 @@ export interface LhbDailyStock {
   primary_reason: string | null;
   reasons: LhbDailyReason[];
   institution: LhbInstitution | null;
+  /** 当日净额 > 0 的席位按净额降序前 4;旧数据可能缺省 */
+  top_buy_seats?: LhbSeatPill[];
+  /** 当日净额 < 0 的席位按净额升序前 4;旧数据可能缺省 */
+  top_sell_seats?: LhbSeatPill[];
 }
 
 export interface LhbDailyCounts {
@@ -154,6 +172,34 @@ export interface LhbStat {
   missing: number;
 }
 
+/** 席位日度买卖净额(日期升序);旧数据可能缺省 */
+export interface LhbSeatDailyFlow {
+  date: string;
+  buy_amount: number;
+  sell_amount: number;
+  net_amount: number;
+  events: number;
+}
+
+/** 席位周度买卖净额(week 为周一 YYYY-MM-DD,升序);旧数据可能缺省 */
+export interface LhbSeatWeeklyFlow {
+  week: string;
+  buy_amount: number;
+  sell_amount: number;
+  net_amount: number;
+  trade_days: number;
+  events: number;
+}
+
+export interface LhbSeatMonthlyFlow {
+  month: string;
+  buy_amount: number;
+  sell_amount: number;
+  net_amount: number;
+  trade_days: number;
+  events: number;
+}
+
 export interface LhbSeatDetail {
   seat: LhbSeatRef;
   summary: {
@@ -186,14 +232,11 @@ export interface LhbSeatDetail {
     d10: LhbStat;
     note: string;
   };
-  monthly: {
-    month: string;
-    buy_amount: number;
-    sell_amount: number;
-    net_amount: number;
-    trade_days: number;
-    events: number;
-  }[];
+  /** 日度买卖净额;日期升序。旧数据可能缺省 */
+  daily?: LhbSeatDailyFlow[];
+  /** 周度买卖净额;week 为周一 YYYY-MM-DD,升序。旧数据可能缺省 */
+  weekly?: LhbSeatWeeklyFlow[];
+  monthly: LhbSeatMonthlyFlow[];
   top_stocks: {
     code: string;
     name: string;

@@ -40,12 +40,14 @@ function tradeLine(t: LhbSeatTrade): string {
 
 /* ---------------- 每日榜单 ---------------- */
 
-export function dailyAiContext(data: LhbDailyResult): string {
+export function dailyAiContext(data: LhbDailyResult, filterNote?: string | null): string {
   const lines: string[] = [];
   lines.push(
     `【龙虎榜每日榜单】交易日 ${data.date ?? "—"}（最新有数据日 ${data.latest_date ?? "—"}；历史库覆盖：${data.covered ? "是" : "否"}；`
     + `交易日：${data.trading_day === true ? "是" : data.trading_day === false ? "否" : "未知"}）。`,
   );
+  const note = typeof filterNote === "string" ? filterNote.trim() : "";
+  if (note) lines.push(note.startsWith("当前筛选") ? note : `当前筛选：${note}`);
   lines.push(
     `统计：上榜股票 ${formatCount(data.counts.stocks)} 只，上榜事件 ${formatCount(data.counts.events)} 条，`
     + `净买入股票 ${formatCount(data.counts.net_buy_stocks)} 只，净卖出股票 ${formatCount(data.counts.net_sell_stocks)} 只，`

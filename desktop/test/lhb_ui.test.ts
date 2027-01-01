@@ -23,6 +23,16 @@ async function withView(fn: (render: (file: string, name: string, props: Record<
   });
 }
 
+/** 带 data-side 的金额元素(span / td / b),用于断言买红卖绿 */
+function sideTags(html: string, side: "buy" | "sell"): string[] {
+  return html.match(new RegExp(`<(span|td|b)\\b[^>]*data-side="${side}"[^>]*>[\\s\\S]*?<\\/\\1>`, "g")) ?? [];
+}
+
+/** 按 aria-label 找开始标签(用于缩放按钮 disabled 判断) */
+function buttonByAria(html: string, label: string): string {
+  return html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`))?.[0] ?? "";
+}
+
 /* ---------------- 夹具 ---------------- */
 
 const NO_ADVICE = /建议买入|推荐买入|目标价|建议卖出|择时买入/;
@@ -62,6 +72,8 @@ const STOCK_1 = {
   name: "卓翼科技",
   market: "SZ",
   board_type: "主板",
+  is_st: false,
+  is_gem_or_star: false,
   close: 12.34,
   pct_chg: 10.0962,
   turnover_rate: 15.2,
@@ -82,6 +94,13 @@ const STOCK_1 = {
   primary_reason: "日涨幅偏离值达到7%的前5只证券",
   reasons: [REASON_1, REASON_2],
   institution: { inst_buy_count: 2, inst_sell_count: 1, inst_buy_amount: 90000000, inst_sell_amount: 30000000, inst_net_amount: 60000000 },
+  top_buy_seats: [
+    { seat_id: "s1", seat_name: seatA.name, short_name: seatA.short_name, buy_amount: 120000000, sell_amount: 0, net_amount: 120000000 },
+    { seat_id: "s2", seat_name: seatB.name, short_name: seatB.short_name, buy_amount: 80000000, sell_amount: 0, net_amount: 80000000 },
+  ],
+  top_sell_seats: [
+    { seat_id: "s3", seat_name: seatC.name, short_name: seatC.short_name, buy_amount: 0, sell_amount: 60000000, net_amount: -60000000 },
+  ],
 };
 const STOCK_2 = {
   code: "000001",
@@ -189,9 +208,21 @@ const DETAIL = {
     d10: { avg: -3.2, median: -2.5, win_rate: 0.352, sample: 15, missing: 7 },
     note: "上榜后涨跌幅口径参考东财；样本少于 5 次时不给均值。",
   },
+  daily: [
+    { date: "2026-11-02", buy_amount: 200000000, sell_amount: 100000000, net_amount: 100000000, events: 4 },
+    { date: "2026-11-09", buy_amount: 200000000, sell_amount: 100000000, net_amount: 100000000, events: 4 },
+    { date: "2026-12-14", buy_amount: 500000000, sell_amount: 150000000, net_amount: 350000000, events: 6 },
+    { date: "2026-12-28", buy_amount: 334567890, sell_amount: 106789000, net_amount: 227778890, events: 4 },
+  ],
+  weekly: [
+    { week: "2026-11-02", buy_amount: 200000000, sell_amount: 100000000, net_amount: 100000000, trade_days: 1, events: 4 },
+    { week: "2026-11-09", buy_amount: 200000000, sell_amount: 100000000, net_amount: 100000000, trade_days: 1, events: 4 },
+    { week: "2026-12-14", buy_amount: 500000000, sell_amount: 150000000, net_amount: 350000000, trade_days: 1, events: 6 },
+    { week: "2026-12-28", buy_amount: 334567890, sell_amount: 106789000, net_amount: 227778890, trade_days: 1, events: 4 },
+  ],
   monthly: [
-    { month: "2026-11", buy_amount: 400000000, sell_amount: 200000000, net_amount: 200000000, trade_days: 6, events: 8 },
-    { month: "2026-12", buy_amount: 834567890, sell_amount: 256789000, net_amount: 577778890, trade_days: 6, events: 10 },
+    { month: "2026-11", buy_amount: 400000000, sell_amount: 200000000, net_amount: 200000000, trade_days: 2, events: 8 },
+    { month: "2026-12", buy_amount: 834567890, sell_amount: 256789000, net_amount: 577778890, trade_days: 2, events: 10 },
   ],
   top_stocks: [
     {
@@ -327,7 +358,7 @@ test("龙虎榜格式化:元→亿/万、缺失显示「—」不显示 0、百�
 
 /* ---------------- 每日榜单 ---------------- */
 
-test("每日榜单:渲染摘要、股票、原因、机构、缺值「—」与展开明细;不出现荐股措辞", async () => {
+test("每日榜单:渲染摘要 chip、卡片、席位胶囊、原因、机构、缺值「—」与展开明细;不出现荐股措辞", async () => {
   await withView(async (render) => {
     const { html, text } = await render("DailyTab.tsx", "DailyView", {
       data: DAILY,
@@ -336,38 +367,76 @@ test("每日榜单:渲染摘要、股票、原因、机构、缺值「—」与�
       onRetryDetail: noop,
       onDateChange: noop,
       onAiDraft: noop,
+      onExport: noop,
     });
 
     // 日期控制与状态
     assert.match(html, /aria-label="龙虎榜日期"/);
-    for (const s of ["上一交易日", "下一交易日", "数据日期 2026-12-30", "最新有数据日 2026-12-31", "历史库已覆盖", "交易日"]) {
+    for (const s of ["上一交易日", "下一交易日", "数据日期 2026-12-30", "最新有数据日 2026-12-31", "历史库已覆盖", "交易日", "显示 2 / 2 只"]) {
       assert.ok(text.includes(s), `应出现「${s}」`);
     }
+    // 正常情况:notes 收进默认折叠的 details,原文仍在 DOM/页面文本中;warnings 不出现
+    assert.match(text, /数据口径与说明（2 条）/);
+    assert.match(text, /金额单位为元，页面按亿 \/ 万换算。/);
+    assert.match(text, /龙虎榜为交易所公开披露数据，仅用于复盘。/);
+    assert.match(html, /<details(?![^>]*\bopen\b)[^>]*>/);
+    assert.doesNotMatch(html, /<details[^>]*\bopen\b/);
+    assert.doesNotMatch(text, /当前日期不在历史龙虎榜覆盖范围内|当前日期不是交易日/);
+    // 筛选控件:真实 checkbox,默认显示创业板/科创板、隐藏 ST 股
+    for (const s of ["显示创业板/科创板", "显示 ST 股", "导出图片"]) {
+      assert.ok(text.includes(s), `应出现「${s}」`);
+    }
+    const labels = html.match(/<label[^>]*>[\s\S]*?<\/label>/g) ?? [];
+    const gemLabel = labels.find((l) => l.includes("显示创业板/科创板")) ?? "";
+    const stLabel = labels.find((l) => l.includes("显示 ST 股")) ?? "";
+    assert.match(gemLabel, /type="checkbox"[^>]*checked=""/, "默认勾选显示创业板/科创板");
+    assert.doesNotMatch(stLabel, /checked=""/, "默认不勾选显示 ST 股");
     // AI 预填按钮(有 draft 回调时显示)与提示文案
     assert.match(text, /让 AI 复盘今日榜单/);
     assert.match(text, /填入右上角「问 Agent」输入框，你可改后自行发送/);
     assert.match(html, /title="填入右上角「问 Agent」输入框，你可改后自行发送"/);
     assert.match(html, /aria-label="让 AI 复盘今日榜单（填入右上角「问 Agent」输入框，你可改后自行发送）"/);
-    // 摘要卡
-    for (const s of ["上榜股票数", "上榜事件数", "净买入股票数", "净卖出股票数", "主事件合计买入", "主事件合计卖出", "5.50 亿", "2.70 亿"]) {
+    // 轻量摘要(筛选后重算 counts)
+    for (const s of [
+      "上榜 2 只", "事件 2 条", "净买入 1 只", "净卖出 0 只", "主事件合计买入 2.50 亿", "卖出 8,000.00 万",
+      "净买第一 卓翼科技 +1.70 亿", "净卖第一 —",
+    ]) {
       assert.ok(text.includes(s), `摘要应出现「${s}」`);
     }
-    // 股票行 + 金额换算 + 涨跌颜色
+    // 卡片:排名、股票、板块、涨跌幅/状态、次要指标、原因
+    assert.match(html, /aria-label="排名 1"/);
+    assert.match(text, /01/);
     assert.match(text, /卓翼科技/);
-    assert.match(text, /002369 · SZ · 主板/);
+    assert.match(text, /002369/);
+    assert.match(text, /SZ/);
+    assert.match(text, /主板/);
     assert.match(text, /\+10\.10%/);
-    assert.match(text, /\+1\.70 亿/);
-    assert.match(text, /买 2\.50 亿/);
-    assert.match(text, /卖 8,000\.00 万/);
+    assert.match(text, /涨停/);
+    assert.match(text, /换手率 15\.20%/);
+    assert.match(text, /12\.35 亿/);
     assert.match(text, /日涨幅偏离值达到7%的前5只证券/);
     assert.match(text, /共 2 条/);
-    assert.match(text, /12\.35 亿/);
-    assert.match(text, /15\.20%/);
     assert.match(html, /class="[^"]*text-danger[^"]*">\+10\.10%</);
-    // 缺失值显示 —,不显示成 0
+    // 右侧净买额 + 展开按钮
+    assert.match(text, /龙虎榜净买额/);
+    assert.match(text, /\+1\.70 亿/);
+    assert.match(html, /aria-expanded="true"/);
+    assert.match(html, /aria-label="收起 卓翼科技 上榜明细"/);
+    assert.match(html, /title="收起上榜明细"/);
+    // 席位胶囊:买入红、卖出绿、简称+紧凑金额、title 含全名明细、点击跳席位页
+    for (const s of ["益田路 +1.20亿", "绍兴 +8000万", "拉萨团结路 -6000万"]) {
+      assert.ok(text.includes(s), `席位胶囊应出现「${s}」`);
+    }
+    assert.match(html, /title="[^"]*华泰证券股份有限公司深圳益田路荣超商务中心证券营业部[^"]*买入 1\.20 亿[^"]*卖出 0 元[^"]*净额 \+1\.20 亿[^"]*"/);
+    assert.match(html, /class="[^"]*border-danger\/30[^"]*"/);
+    assert.match(html, /class="[^"]*border-success\/30[^"]*"/);
+    assert.match(html, /href="\/lhb\/seat\?seat=s1"/);
+    assert.match(html, /href="\/lhb\/seat\?seat=s3"/);
+    // 缺失值显示 —,不显示成 0;无席位胶囊时显示「展开查看席位明细」
     assert.match(text, /平安银行/);
-    assert.match(text, /000001 · SZ/);
-    const row2 = text.slice(text.indexOf("平安银行"), text.indexOf("平安银行") + 160);
+    assert.match(text, /000001/);
+    const row2Start = text.indexOf("平安银行");
+    const row2 = text.slice(row2Start, row2Start + 220);
     assert.match(row2, /—/);
     assert.doesNotMatch(row2, /\+0\.00%|0\.00 亿|0 只/);
     // 展开明细
@@ -377,12 +446,32 @@ test("每日榜单:渲染摘要、股票、原因、机构、缺值「—」与�
     assert.match(text, /连续三个交易日内收盘价格涨幅偏离值累计达到20%/);
     assert.match(text, /收盘涨幅 10\.10%，偏离值达到上榜标准/);
     assert.match(text, /说明：收盘涨幅 10\.10%，偏离值达到上榜标准/);
-    assert.match(html, /href="\/lhb\/seat\?seat=s1"/);
-    assert.match(html, /href="\/lhb\/seat\?seat=s3"/);
     // 失败的单只明细
     assert.match(text, /上榜明细没取到：东财超时/);
     assert.match(text, /重试/);
     assert.doesNotMatch(text, NO_ADVICE);
+
+    // 买红卖绿:展开明细席位列表、原因 / 机构 / 摘要合计的买入金额带 text-danger、卖出金额带 text-success
+    const dailyBuy = sideTags(html, "buy");
+    const dailySell = sideTags(html, "sell");
+    assert.ok(dailyBuy.length > 0, "应有买入金额元素");
+    assert.ok(dailyBuy.every((el) => /text-danger/.test(el)), "所有买入金额应带 text-danger");
+    assert.ok(dailyBuy.some((el) => el.startsWith("<span") && el.includes("1.20 亿")), "展开明细席位列表买入额应为红色");
+    assert.ok(dailySell.length > 0, "应有卖出金额元素");
+    assert.ok(dailySell.every((el) => /text-success/.test(el)), "所有卖出金额应带 text-success");
+    assert.ok(dailySell.some((el) => el.startsWith("<span") && el.includes("6,000.00 万")), "展开明细席位列表卖出额应为绿色");
+
+    // 未展开的卡片:aria-expanded=false、title 展开上榜明细、无席位时显示「展开查看席位明细」
+    const closed = await render("DailyTab.tsx", "DailyView", {
+      data: DAILY,
+      expanded: {},
+      onToggle: noop,
+      onExport: noop,
+    });
+    assert.match(closed.html, /aria-expanded="false"/);
+    assert.match(closed.html, /aria-label="展开 卓翼科技 上榜明细"/);
+    assert.match(closed.html, /title="展开上榜明细"/);
+    assert.match(closed.text, /展开查看席位明细/);
 
     // 加载中的展开行
     const loading = await render("DailyTab.tsx", "DailyView", {
@@ -406,12 +495,34 @@ test("每日榜单:非覆盖日/空榜单显著显示 notes,不出现「0 家涨
       stocks: [],
       notes: ["2026-09-01 不在历史龙虎榜覆盖范围内（覆盖从 2026-10-01 开始）"],
     };
-    const { text } = await render("DailyTab.tsx", "DailyView", { data: uncovered, expanded: {}, onToggle: noop, onDateChange: noop });
+    const { html, text } = await render("DailyTab.tsx", "DailyView", { data: uncovered, expanded: {}, onToggle: noop, onDateChange: noop });
     assert.match(text, /当前日期不在历史龙虎榜覆盖范围内/);
     assert.match(text, /2026-09-01 不在历史龙虎榜覆盖范围内（覆盖从 2026-10-01 开始）/);
     assert.match(text, /该日期不在龙虎榜历史覆盖范围内/);
     assert.doesNotMatch(text, /上榜股票数|0 家涨停|0 只涨停/);
     assert.match(text, /回到最新（2026-12-31）/);
+    // warning 在顶部直接可见,普通 notes 放进默认折叠的 details,不与 warning 混在一起
+    assert.match(text, /数据口径与说明（1 条）/);
+    assert.match(html, /role="status"[^>]*>[\s\S]*?当前日期不在历史龙虎榜覆盖范围内/);
+    const detailsStart = html.indexOf("<details");
+    assert.ok(detailsStart >= 0, "notes 应放在 details 中");
+    assert.ok(html.indexOf("当前日期不在历史龙虎榜覆盖范围内") < detailsStart, "warning 应直接显示在 details 之前");
+    const detailsHtml = html.slice(detailsStart, html.indexOf("</details>", detailsStart));
+    assert.match(detailsHtml, /2026-09-01 不在历史龙虎榜覆盖范围内（覆盖从 2026-10-01 开始）/);
+    assert.doesNotMatch(detailsHtml, /当前日期不在历史龙虎榜覆盖范围内/, "warning 不应被折叠进 details");
+    assert.doesNotMatch(html, /<details[^>]*\bopen\b/, "details 默认折叠");
+
+    const nonTrading = {
+      ...DAILY,
+      trading_day: false,
+      notes: ["当日休市，无龙虎榜数据。"],
+    };
+    const nt = await render("DailyTab.tsx", "DailyView", { data: nonTrading, expanded: {}, onToggle: noop, onDateChange: noop });
+    assert.match(nt.text, /当前日期不是交易日/);
+    assert.match(nt.text, /数据口径与说明（1 条）/);
+    assert.match(nt.text, /当日休市，无龙虎榜数据。/);
+    assert.match(nt.html, /role="status"[^>]*>[\s\S]*?当前日期不是交易日/);
+    assert.doesNotMatch(nt.html, /<details[^>]*\bopen\b/);
 
     const emptyCovered = {
       ...DAILY,
@@ -422,7 +533,267 @@ test("每日榜单:非覆盖日/空榜单显著显示 notes,不出现「0 家涨
     const empty = await render("DailyTab.tsx", "DailyView", { data: emptyCovered, expanded: {}, onToggle: noop, onDateChange: noop });
     assert.match(empty.text, /这一天没有龙虎榜上榜股票/);
     assert.match(empty.text, /该交易日没有上榜记录/);
+    assert.match(empty.text, /数据口径与说明（1 条）/);
+    assert.doesNotMatch(empty.html, /<details[^>]*\bopen\b/);
     assert.doesNotMatch(empty.text, /0 家涨停/);
+  });
+});
+
+function dailyFilterStocks() {
+  const main = {
+    ...STOCK_1,
+    code: "600001",
+    name: "主板正常",
+    pct_chg: 7.14,
+    lhb_net_amount: 434000000,
+    lhb_buy_amount: 500000000,
+    lhb_sell_amount: 66000000,
+    reasons: [REASON_1],
+    primary_reason: REASON_1.reason_raw,
+  };
+  const st = {
+    ...STOCK_1,
+    code: "600002",
+    name: "ST测试",
+    is_st: true,
+    is_gem_or_star: false,
+    pct_chg: 4.98,
+    lhb_net_amount: 90000000,
+    lhb_buy_amount: 100000000,
+    lhb_sell_amount: 10000000,
+    reasons: [REASON_1],
+    top_buy_seats: [],
+    top_sell_seats: [],
+  };
+  const gem = {
+    ...STOCK_1,
+    code: "300001",
+    name: "创业板测试",
+    board_type: "创业板",
+    is_st: false,
+    is_gem_or_star: true,
+    pct_chg: 19.99,
+    lhb_net_amount: 150000000,
+    lhb_buy_amount: 180000000,
+    lhb_sell_amount: 30000000,
+    reasons: [REASON_1],
+  };
+  const star = {
+    ...STOCK_1,
+    code: "688001",
+    name: "科创板测试",
+    board_type: "科创板",
+    is_st: false,
+    is_gem_or_star: true,
+    pct_chg: -19.99,
+    lhb_net_amount: -120000000,
+    lhb_buy_amount: 30000000,
+    lhb_sell_amount: 150000000,
+    reasons: [REASON_1],
+    top_buy_seats: [],
+    top_sell_seats: [],
+  };
+  return { main, st, gem, star };
+}
+
+test("每日榜单筛选:默认隐藏 ST、默认显示创业板/科创板;切换筛选、空态与重置筛选", async () => {
+  await withView(async (render) => {
+    const { main, st, gem, star } = dailyFilterStocks();
+    const data = {
+      ...DAILY,
+      counts: { stocks: 4, events: 4, net_buy_stocks: 3, net_sell_stocks: 1, total_buy: 810000000, total_sell: 250000000 },
+      stocks: [main, gem, st, star],
+    };
+
+    // 默认筛选:ST 隐藏,创业板/科创板(含科创板)显示
+    const def = await render("DailyTab.tsx", "DailyView", { data, expanded: {}, onToggle: noop, onExport: noop });
+    assert.match(def.text, /主板正常/);
+    assert.match(def.text, /创业板测试/);
+    assert.match(def.text, /科创板测试/);
+    assert.doesNotMatch(def.text, /ST测试/);
+    for (const s of [
+      "显示 3 / 4 只", "上榜 3 只", "事件 3 条", "净买入 2 只", "净卖出 1 只",
+      "主事件合计买入 7.10 亿", "卖出 2.46 亿", "净买第一 主板正常 +4.34 亿", "净卖第一 科创板测试 -1.20 亿",
+    ]) {
+      assert.ok(def.text.includes(s), `默认筛选应出现「${s}」`);
+    }
+    assert.match(htmlLabel(def.html, "显示创业板/科创板"), /checked=""/);
+    assert.doesNotMatch(htmlLabel(def.html, "显示 ST 股"), /checked=""/);
+
+    // 勾选显示 ST:ST 股出现
+    const withSt = await render("DailyTab.tsx", "DailyView", {
+      data, expanded: {}, onToggle: noop, onExport: noop,
+      filters: { showSt: true, showGemStar: true },
+    });
+    assert.match(withSt.text, /ST测试/);
+    assert.match(withSt.text, /显示 4 \/ 4 只/);
+    assert.match(withSt.text, /上榜 4 只/);
+    assert.match(htmlLabel(withSt.html, "显示 ST 股"), /checked=""/);
+    assert.match(withSt.html, /title="ST 股票"/);
+    assert.match(withSt.text, /涨停/);
+
+    // 取消勾选创业板/科创板:只留主板(并且 ST 仍按当前勾选状态)
+    const noGem = await render("DailyTab.tsx", "DailyView", {
+      data, expanded: {}, onToggle: noop, onExport: noop,
+      filters: { showSt: false, showGemStar: false },
+    });
+    assert.match(noGem.text, /主板正常/);
+    assert.doesNotMatch(noGem.text, /创业板测试|科创板测试|ST测试/);
+    assert.match(noGem.text, /显示 1 \/ 4 只/);
+    for (const s of ["上榜 1 只", "事件 1 条", "净买入 1 只", "净卖出 0 只", "净卖第一 —"]) {
+      assert.ok(noGem.text.includes(s), `隐藏创业板/科创板后应出现「${s}」`);
+    }
+  });
+});
+
+function htmlLabel(html: string, labelText: string): string {
+  const labels = html.match(/<label[^>]*>[\s\S]*?<\/label>/g) ?? [];
+  return labels.find((l) => l.includes(labelText)) ?? "";
+}
+
+test("每日榜单筛选:原始有股票但筛选后为空时显示友好空态与「重置筛选」按钮", async () => {
+  await withView(async (render) => {
+    const { st } = dailyFilterStocks();
+    const onlySt = {
+      ...DAILY,
+      counts: { stocks: 1, events: 1, net_buy_stocks: 1, net_sell_stocks: 0, total_buy: 100000000, total_sell: 10000000 },
+      stocks: [st],
+    };
+    const empty = await render("DailyTab.tsx", "DailyView", { data: onlySt, expanded: {}, onToggle: noop, onExport: noop });
+    assert.match(empty.text, /当前筛选下没有上榜股票/);
+    assert.match(empty.text, /该日共有 1 只上榜股票，但被筛选条件隐藏了/);
+    assert.match(empty.text, /当前筛选：ST 股=隐藏；创业板\/科创板=显示/);
+    assert.match(empty.text, /重置筛选/);
+    assert.doesNotMatch(empty.text, /ST测试/);
+    assert.doesNotMatch(empty.text, /这一天没有龙虎榜上榜股票/);
+    assert.match(empty.html, /<button[^>]*>.*重置筛选|重置筛选/);
+    // 筛选后无数据时导出按钮禁用
+    const exportBtn = buttonTag(empty.html, "导出图片");
+    assert.match(exportBtn, /disabled=""/);
+  });
+});
+
+function buttonTag(html: string, text: string): string {
+  const idx = html.indexOf(text);
+  if (idx < 0) return "";
+  const start = html.lastIndexOf("<button", idx);
+  const end = html.indexOf(">", start);
+  return start >= 0 && end >= 0 ? html.slice(start, end + 1) : "";
+}
+
+test("每日榜单导出:按钮状态(导出中/错误提示/无数据禁用)与筛选后导出数据口径", async () => {
+  await withView(async (render) => {
+    const { main, st, gem } = dailyFilterStocks();
+    const data = {
+      ...DAILY,
+      counts: { stocks: 3, events: 3, net_buy_stocks: 2, net_sell_stocks: 1, total_buy: 780000000, total_sell: 190000000 },
+      stocks: [main, gem, st],
+    };
+    const ready = await render("DailyTab.tsx", "DailyView", {
+      data, expanded: {}, onToggle: noop, onExport: noop, exporting: false, exportError: null,
+    });
+    assert.match(ready.text, /导出图片/);
+    assert.doesNotMatch(buttonTag(ready.html, "导出图片"), /disabled=""/);
+    assert.match(buttonTag(ready.html, "导出图片"), /title="导出当前筛选后的榜单前 15 名为 PNG 图片"/);
+
+    const busy = await render("DailyTab.tsx", "DailyView", {
+      data, expanded: {}, onToggle: noop, onExport: noop, exporting: true,
+    });
+    assert.match(busy.text, /导出中…/);
+    assert.match(buttonTag(busy.html, "导出中…"), /disabled=""/);
+
+    const failed = await render("DailyTab.tsx", "DailyView", {
+      data, expanded: {}, onToggle: noop, onExport: noop, exportError: "导出图片失败：Canvas 不可用",
+    });
+    assert.match(failed.text, /导出图片失败：Canvas 不可用/);
+    assert.match(failed.html, /role="alert"/);
+
+    const noData = await render("DailyTab.tsx", "DailyView", {
+      data: { ...DAILY, stocks: [], covered: true },
+      expanded: {}, onToggle: noop, onExport: noop,
+    });
+    assert.match(buttonTag(noData.html, "导出图片"), /disabled=""/);
+  });
+});
+
+test("每日榜单筛选工具与 URL 参数:ST/创业板科创板判定、applyDailyFilters 重算 counts、st/gem 持久化", async () => {
+  const f = await import("../src/verticals/finance/lhb/format.ts");
+  // 优先用后端布尔字段
+  assert.equal(f.isStStock({ ...STOCK_1, name: "*ST 测试", is_st: false }), false);
+  assert.equal(f.isStStock({ ...STOCK_1, name: "平安银行", is_st: true }), true);
+  // 旧数据缺失布尔字段时按名称正则兜底
+  for (const name of ["*ST 测试", "ST 测试", "S*ST测试", "退市整理", "某某退"]) {
+    assert.equal(f.isStStock({ ...STOCK_1, name, is_st: undefined }), true, name);
+  }
+  assert.equal(f.isStStock({ ...STOCK_1, name: "平安银行", is_st: undefined }), false);
+  // 创业板/科创板:优先布尔字段,缺失按 board_type / 代码前缀
+  assert.equal(f.isGemOrStarStock({ ...STOCK_1, board_type: "创业板", is_gem_or_star: false }), false);
+  assert.equal(f.isGemOrStarStock({ ...STOCK_1, board_type: "主板", is_gem_or_star: true }), true);
+  assert.equal(f.isGemOrStarStock({ ...STOCK_1, board_type: "创业板", is_gem_or_star: undefined }), true);
+  assert.equal(f.isGemOrStarStock({ ...STOCK_1, board_type: "科创板", is_gem_or_star: undefined }), true);
+  assert.equal(f.isGemOrStarStock({ ...STOCK_1, code: "300001", board_type: null, is_gem_or_star: undefined }), true);
+  assert.equal(f.isGemOrStarStock({ ...STOCK_1, code: "301001", board_type: null, is_gem_or_star: undefined }), true);
+  assert.equal(f.isGemOrStarStock({ ...STOCK_1, code: "688001", board_type: null, is_gem_or_star: undefined }), true);
+  assert.equal(f.isGemOrStarStock({ ...STOCK_1, code: "689009", board_type: null, is_gem_or_star: undefined }), true);
+  assert.equal(f.isGemOrStarStock({ ...STOCK_1, code: "300001", board_type: "主板", is_gem_or_star: undefined }), false);
+  assert.equal(f.isGemOrStarStock({ ...STOCK_1, code: "600001", board_type: null, is_gem_or_star: undefined }), false);
+
+  // applyDailyFilters:过滤并重算 counts;其他字段与 notes 保留
+  const { main, st, gem, star } = dailyFilterStocks();
+  const raw = {
+    ...DAILY,
+    notes: ["金额单位为元。", "仅用于复盘。"],
+    counts: { stocks: 99, events: 99, net_buy_stocks: 99, net_sell_stocks: 99, total_buy: 1, total_sell: 1 },
+    stocks: [main, gem, st, star],
+  };
+  assert.deepEqual(f.DEFAULT_DAILY_FILTERS, { showSt: false, showGemStar: true });
+  const def = f.applyDailyFilters(raw, f.DEFAULT_DAILY_FILTERS);
+  assert.deepEqual(def.stocks.map((s: { code: string }) => s.code), ["600001", "300001", "688001"]);
+  assert.deepEqual(def.counts, {
+    stocks: 3,
+    events: 3,
+    net_buy_stocks: 2,
+    net_sell_stocks: 1,
+    total_buy: 710000000,
+    total_sell: 246000000,
+  });
+  assert.equal(def.date, raw.date);
+  assert.deepEqual(def.notes, raw.notes);
+  assert.equal(def.money_unit, "yuan");
+  const all = f.applyDailyFilters(raw, { showSt: true, showGemStar: false });
+  assert.deepEqual(all.stocks.map((s: { code: string }) => s.code), ["600001", "600002"]);
+  assert.equal(all.counts.stocks, 2);
+  assert.equal(all.counts.events, 2);
+  // 金额全空时 total_buy/total_sell 为 null,不写成 0
+  const nulls = f.applyDailyFilters({
+    ...DAILY,
+    stocks: [STOCK_2],
+  }, f.DEFAULT_DAILY_FILTERS);
+  assert.equal(nulls.counts.total_buy, null);
+  assert.equal(nulls.counts.total_sell, null);
+  assert.equal(nulls.counts.events, 0);
+  assert.equal(nulls.counts.net_buy_stocks, 0);
+  assert.equal(nulls.counts.net_sell_stocks, 0);
+
+  // URL 参数持久化:st=1 显示 ST(缺省/0 隐藏);gem=0 隐藏创业板/科创板(缺省/1 显示)
+  await withRenderer(async (r) => {
+    const mod = await r.load("/src/verticals/finance/lhb/DailyTab.tsx");
+    assert.deepEqual(mod.parseDailyFilterParams(new URLSearchParams("")), { showSt: false, showGemStar: true });
+    assert.deepEqual(mod.parseDailyFilterParams(new URLSearchParams("date=2026-12-30")), { showSt: false, showGemStar: true });
+    assert.deepEqual(mod.parseDailyFilterParams(new URLSearchParams("st=1&gem=1")), { showSt: true, showGemStar: true });
+    assert.deepEqual(mod.parseDailyFilterParams(new URLSearchParams("st=0&gem=0")), { showSt: false, showGemStar: false });
+    assert.deepEqual(mod.parseDailyFilterParams(new URLSearchParams("st=1&gem=0")), { showSt: true, showGemStar: false });
+
+    const hide = mod.applyDailyFilterParams(new URLSearchParams("date=2026-12-30&foo=bar&st=1&gem=1"), { showSt: false, showGemStar: false });
+    assert.equal(hide.get("date"), "2026-12-30");
+    assert.equal(hide.get("foo"), "bar");
+    assert.equal(hide.has("st"), false);
+    assert.equal(hide.get("gem"), "0");
+    const show = mod.applyDailyFilterParams(new URLSearchParams("date=2026-12-30&gem=0&foo=bar"), { showSt: true, showGemStar: true });
+    assert.equal(show.get("date"), "2026-12-30");
+    assert.equal(show.get("foo"), "bar");
+    assert.equal(show.get("st"), "1");
+    assert.equal(show.has("gem"), false);
   });
 });
 
@@ -474,6 +845,14 @@ test("席位列表:渲染搜索、排序、席位行、关注按钮、金额换�
     assert.match(text, /每页 20 条/);
     assert.match(text, /席位按营业部 \/ 机构专用归类/);
     assert.doesNotMatch(text, NO_ADVICE);
+
+    // 席位列表买入额红、卖出额绿
+    const seatBuy = sideTags(html, "buy").filter((el) => el.startsWith("<td"));
+    const seatSell = sideTags(html, "sell").filter((el) => el.startsWith("<td"));
+    assert.ok(seatBuy.length >= 2 && seatBuy.every((c) => /text-danger/.test(c)), "席位列表买入额应带 text-danger");
+    assert.ok(seatBuy.some((c) => c.includes("12.35 亿")));
+    assert.ok(seatSell.length >= 2 && seatSell.every((c) => /text-success/.test(c)), "席位列表卖出额应带 text-success");
+    assert.ok(seatSell.some((c) => c.includes("4.57 亿")));
 
     const empty = await render("SeatsTab.tsx", "SeatsView", {
       ...baseProps,
@@ -527,7 +906,7 @@ function detailProps(overrides: Record<string, unknown> = {}) {
   };
 }
 
-test("席位详情(交易明细):渲染摘要、月度图替代表、溢价、风格、交易明细与免责口径", async () => {
+test("席位详情(交易明细):渲染摘要、买卖净额图与周期切换、溢价、风格、交易明细与免责口径", async () => {
   await withView(async (render) => {
     const { html, text } = await render("SeatDetailTab.tsx", "SeatDetailView", detailProps({
       switchSearch: { query: "绍兴", onQueryChange: noop, results: [seatB], loading: false, error: null, onPick: noop },
@@ -553,12 +932,45 @@ test("席位详情(交易明细):渲染摘要、月度图替代表、溢价、�
     assert.doesNotMatch(text, /≥30/, "有 stock_count 时不再显示「≥30」");
     assert.match(html, /class="[^"]*text-danger[^"]*">\+2\.34%</);
 
-    // 月度图:EChart 容器 + 可展开数据表(读屏替代)
+    // 买卖净额图:默认月度的 EChart 容器 + 可展开数据表(读屏替代)
     assert.match(html, /role="img" aria-label="月度买卖净额"/);
     assert.match(text, /查看数据表：月度买卖净额/);
     assert.match(text, /2026-12/);
     assert.match(text, /8\.35 亿/);
     assert.match(text, /\+5\.78 亿/);
+
+    // 周期切换工具栏:日 / 周 / 月(默认月),红买入绿卖出提示
+    assert.match(html, /aria-label="买卖净额统计周期"/);
+    assert.match(html, /aria-pressed="false"[^>]*>日<\/button>/);
+    assert.match(html, /aria-pressed="false"[^>]*>周<\/button>/);
+    assert.match(html, /aria-pressed="true"[^>]*>月<\/button>/);
+    assert.match(html, />买卖净额<\/h2>/, "卡片标题应为「买卖净额」");
+    assert.ok(text.includes("红 = 买入，绿 = 卖出"), "应有买红卖绿提示");
+
+    // 缩放按钮:默认 0-100 时放大可用、缩小与重置禁用
+    assert.match(html, /aria-label="放大买卖净额图"/);
+    assert.match(html, /aria-label="缩小买卖净额图"/);
+    assert.match(html, /aria-label="重置买卖净额图缩放"/);
+    assert.match(html, /title="放大买卖净额图（显示更少周期）"/);
+    assert.match(html, /title="缩小买卖净额图（显示更多周期）"/);
+    assert.match(html, /title="重置缩放（显示全部周期）"/);
+    assert.doesNotMatch(buttonByAria(html, "放大买卖净额图"), /disabled=""/);
+    assert.match(buttonByAria(html, "缩小买卖净额图"), /disabled=""/);
+    assert.match(buttonByAria(html, "重置买卖净额图缩放"), /disabled=""/);
+
+    // 交易明细表:买入额红、卖出额绿
+    const tradeBuyCells = sideTags(html, "buy").filter((el) => el.startsWith("<td"));
+    const tradeSellCells = sideTags(html, "sell").filter((el) => el.startsWith("<td"));
+    assert.ok(tradeBuyCells.length >= 2, "交易明细应有买入额单元格");
+    assert.ok(tradeBuyCells.every((c) => /text-danger/.test(c)), "买入额应带 text-danger");
+    assert.ok(tradeBuyCells.some((c) => c.includes("1.20 亿")));
+    assert.ok(tradeSellCells.length >= 2, "交易明细应有卖出额单元格");
+    assert.ok(tradeSellCells.every((c) => /text-success/.test(c)), "卖出额应带 text-success");
+    // 摘要卡片累计买入 / 累计卖出同样买红卖绿
+    const summaryBuy = sideTags(html, "buy").filter((el) => el.startsWith("<span"));
+    const summarySell = sideTags(html, "sell").filter((el) => el.startsWith("<span"));
+    assert.ok(summaryBuy.some((c) => /text-danger/.test(c) && c.includes("12.35 亿")));
+    assert.ok(summarySell.some((c) => /text-success/.test(c) && c.includes("4.57 亿")));
 
     // 溢价口径与统计
     for (const s of [
@@ -576,6 +988,8 @@ test("席位详情(交易明细):渲染摘要、月度图替代表、溢价、�
       assert.ok(text.includes(s), `风格应出现「${s}」`);
     }
     assert.match(text, /风格标签[：:]\s*追涨强势股/);
+    // 平均买入额用买入红色
+    assert.match(html, /平均买入额<\/div>\s*<div class="[^"]*text-danger[^"]*">1\.20 亿<\/div>/, "平均买入额应带 text-danger");
 
     // 子页签与交易明细
     for (const s of ["交易明细", "偏爱股池", "联动席位", "全部", "买入", "卖出", "共 25 条"]) {
@@ -603,6 +1017,60 @@ test("席位详情(交易明细):渲染摘要、月度图替代表、溢价、�
   });
 });
 
+test("席位买卖净额图:日 / 周 / 月切换显示对应数据与可访问标签;无数据 / 单点时禁用缩放并给空态提示", async () => {
+  await withView(async (render) => {
+    const day = await render("SeatDetailTab.tsx", "SeatFlowChart", { detail: DETAIL, initialGranularity: "day" });
+    assert.match(day.html, /aria-pressed="true"[^>]*>日<\/button>/);
+    assert.match(day.html, /aria-pressed="false"[^>]*>周<\/button>/);
+    assert.match(day.html, /aria-pressed="false"[^>]*>月<\/button>/);
+    assert.match(day.html, /role="img" aria-label="日度买卖净额"/);
+    assert.match(day.text, /查看数据表：日度买卖净额/);
+    assert.match(day.text, /2026-11-02/);
+    assert.match(day.text, /2026-12-28/);
+    assert.match(day.text, /日期 买入额 卖出额 净额 上榜天数 上榜次数/);
+    assert.match(day.text, /3\.35 亿/);
+    assert.match(day.text, /1\.07 亿/);
+    assert.match(day.text, /\+2\.28 亿/);
+    const dayRow = day.text.slice(day.text.indexOf("2026-12-28"), day.text.indexOf("2026-12-28") + 80);
+    assert.match(dayRow, /3\.35 亿 1\.07 亿 \+2\.28 亿 1 4/, "日度行上榜天数为 1、次数为 4");
+
+    const week = await render("SeatDetailTab.tsx", "SeatFlowChart", { detail: DETAIL, initialGranularity: "week" });
+    assert.match(week.html, /aria-pressed="true"[^>]*>周<\/button>/);
+    assert.match(week.html, /role="img" aria-label="周度买卖净额"/);
+    assert.match(week.text, /查看数据表：周度买卖净额/);
+    assert.match(week.text, /周起始日 买入额 卖出额 净额 上榜天数 上榜次数/);
+    assert.match(week.text, /2026-11-02 周/);
+    assert.match(week.text, /2026-12-28 周/);
+
+    const month = await render("SeatDetailTab.tsx", "SeatFlowChart", { detail: DETAIL });
+    assert.match(month.html, /aria-pressed="true"[^>]*>月<\/button>/);
+    assert.match(month.html, /role="img" aria-label="月度买卖净额"/);
+    assert.match(month.text, /月份 买入额 卖出额 净额 上榜天数 上榜次数/);
+    assert.match(month.text, /2026-11/);
+    assert.match(month.text, /2026-12/);
+
+    // 旧数据没有 daily / weekly:日 / 周空提示,不渲染图,缩放全部禁用
+    const monthlyOnly = { ...DETAIL, daily: undefined, weekly: undefined };
+    const dayEmpty = await render("SeatDetailTab.tsx", "SeatFlowChart", { detail: monthlyOnly, initialGranularity: "day" });
+    assert.match(dayEmpty.text, /还没有日度上榜数据。/);
+    assert.doesNotMatch(dayEmpty.html, /role="img"/);
+    for (const label of ["放大买卖净额图", "缩小买卖净额图", "重置买卖净额图缩放"]) {
+      assert.match(buttonByAria(dayEmpty.html, label), /disabled=""/, `${label} 无数据时应禁用`);
+    }
+    const weekEmpty = await render("SeatDetailTab.tsx", "SeatFlowChart", { detail: monthlyOnly, initialGranularity: "week" });
+    assert.match(weekEmpty.text, /还没有周度上榜数据。/);
+    const monthOnly = await render("SeatDetailTab.tsx", "SeatFlowChart", { detail: monthlyOnly });
+    assert.match(monthOnly.html, /role="img" aria-label="月度买卖净额"/);
+
+    // 单点数据:可渲染,但缩放按钮全部禁用
+    const onePoint = await render("SeatDetailTab.tsx", "SeatFlowChart", { detail: { ...DETAIL, monthly: [DETAIL.monthly[0]!] } });
+    assert.match(onePoint.html, /role="img" aria-label="月度买卖净额"/);
+    for (const label of ["放大买卖净额图", "缩小买卖净额图", "重置买卖净额图缩放"]) {
+      assert.match(buttonByAria(onePoint.html, label), /disabled=""/, `${label} 单点时禁用`);
+    }
+  });
+});
+
 test("席位详情(偏爱股池):反复买入徽标与「只看反复买入」筛选;缺值显示「—」", async () => {
   await withView(async (render) => {
     const { html, text } = await render("SeatDetailTab.tsx", "SeatDetailView", detailProps({ sub: "stocks" }));
@@ -615,6 +1083,14 @@ test("席位详情(偏爱股池):反复买入徽标与「只看反复买入」�
     assert.match(text, /2026-10-08/);
     assert.match(text, /2026-12-01/);
     assert.doesNotMatch(text, NO_ADVICE);
+
+    // 偏爱股池表:累计买入红、累计卖出绿
+    const topBuy = sideTags(html, "buy").filter((el) => el.startsWith("<td"));
+    const topSell = sideTags(html, "sell").filter((el) => el.startsWith("<td"));
+    assert.ok(topBuy.length >= 2 && topBuy.every((c) => /text-danger/.test(c)), "偏爱股池累计买入应带 text-danger");
+    assert.ok(topBuy.some((c) => c.includes("3.60 亿")));
+    assert.ok(topSell.length >= 2 && topSell.every((c) => /text-success/.test(c)), "偏爱股池累计卖出应带 text-success");
+    assert.ok(topSell.some((c) => c.includes("8,000.00 万")));
 
     const filtered = await render("SeatDetailTab.tsx", "SeatDetailView", detailProps({ sub: "stocks", onlyRepeat: true }));
     assert.match(filtered.text, /卓翼科技/);
@@ -674,6 +1150,14 @@ test("席位详情(联动席位):窗口选择、三组联动滞后、双席位�
     assert.match(html, /href="\/lhb\/seat\?seat=s2"/);
     assert.match(text, /3/);
     assert.doesNotMatch(text, NO_ADVICE);
+
+    // 共同活动表买红卖绿
+    const activityBuy = sideTags(html, "buy").filter((el) => el.startsWith("<td"));
+    const activitySell = sideTags(html, "sell").filter((el) => el.startsWith("<td"));
+    assert.ok(activityBuy.length > 0 && activityBuy.every((c) => /text-danger/.test(c)), "活动表买入额应带 text-danger");
+    assert.ok(activityBuy.some((c) => c.includes("1.20 亿")));
+    assert.ok(activitySell.length > 0 && activitySell.every((c) => /text-success/.test(c)), "活动表卖出额应带 text-success");
+    assert.ok(activitySell.some((c) => c.includes("5,000.00 万")));
   });
 });
 
@@ -938,6 +1422,14 @@ test("关注提醒:渲染 19:10 说明、收件箱链接、回退提示、已关
     assert.match(html, /href="\/lhb\/seat\?seat=s1"/);
     assert.match(text, /每天 19:10 自动检查一次，程序没运行时会补跑。/);
     assert.doesNotMatch(text, NO_ADVICE);
+
+    // 命中交易表:买入额红、卖出额绿
+    const watchBuy = sideTags(html, "buy").filter((el) => el.startsWith("<td"));
+    const watchSell = sideTags(html, "sell").filter((el) => el.startsWith("<td"));
+    assert.ok(watchBuy.length > 0 && watchBuy.every((c) => /text-danger/.test(c)), "命中表买入额应带 text-danger");
+    assert.ok(watchBuy.some((c) => c.includes("1.20 亿")));
+    assert.ok(watchSell.length > 0 && watchSell.every((c) => /text-success/.test(c)), "命中表卖出额应带 text-success");
+    assert.ok(watchSell.some((c) => c.includes("0 元")));
   });
 });
 

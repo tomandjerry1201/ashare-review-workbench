@@ -87,12 +87,14 @@ export interface CalendarPickerProps {
   title?: string;
   disabled?: boolean;
   className?: string;
+  /** 弹层对齐方向:默认靠右;左侧首项传 left,避免 292px 弹层向左溢出被侧栏或 overflow 裁切 */
+  align?: "left" | "right";
   /** 测试 / 故事用:首屏就展开弹层 */
   defaultOpen?: boolean;
 }
 
 export function CalendarPicker({
-  value, onChange, min, max, marked, ariaLabel, placeholder = "选择日期", title, disabled, className, defaultOpen = false,
+  value, onChange, min, max, marked, ariaLabel, placeholder = "选择日期", title, disabled, className, align = "right", defaultOpen = false,
 }: CalendarPickerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(defaultOpen);
@@ -175,7 +177,10 @@ export function CalendarPicker({
           id={panelId}
           role="dialog"
           aria-label="选择日期"
-          className="absolute right-0 top-full z-50 mt-1.5 w-[292px] rounded-xl border border-border bg-card p-3 shadow-xl"
+          className={cn(
+            "absolute top-full z-[80] mt-1.5 w-[292px] rounded-xl border border-border bg-card p-3 shadow-xl",
+            align === "left" ? "left-0" : "right-0",
+          )}
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <button

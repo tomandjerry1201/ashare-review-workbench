@@ -55,3 +55,25 @@ test("CalendarPicker:收起时只有触发按钮;展开时 42 格、选中/默�
     assert.match(textOf(openHtml), /2026年10月8日 周四/);
   });
 });
+
+test("CalendarPicker:弹层层级高于侧栏(z-[80]);align=left 靠左、默认靠右", async () => {
+  await withRenderer(async (r) => {
+    const { CalendarPicker } = await r.load("/src/verticals/finance/components/ui/CalendarPicker.tsx");
+    const base = { value: "2026-10-08", onChange: () => {}, ariaLabel: "复盘日", defaultOpen: true };
+
+    const leftHtml = r.html(CalendarPicker, { ...base, align: "left" });
+    const leftPanel = leftHtml.slice(leftHtml.indexOf('role="dialog"'));
+    assert.match(leftPanel, /class="[^"]*\bz-\[80\][^"]*"/, "角色为 dialog 的弹层要高于左侧栏 z-50");
+    assert.match(leftPanel, /class="[^"]*\bleft-0\b[^"]*"/, "align=left 时贴左对齐");
+    assert.doesNotMatch(leftPanel, /class="[^"]*\bright-0\b[^"]*"/, "align=left 时不再靠右");
+
+    const defaultHtml = r.html(CalendarPicker, base);
+    const defaultPanel = defaultHtml.slice(defaultHtml.indexOf('role="dialog"'));
+    assert.match(defaultPanel, /class="[^"]*\bz-\[80\][^"]*"/);
+    assert.match(defaultPanel, /class="[^"]*\bright-0\b[^"]*"/, "默认 align=right 时贴右对齐");
+    assert.doesNotMatch(defaultPanel, /class="[^"]*\bleft-0\b[^"]*"/);
+
+    const rightHtml = r.html(CalendarPicker, { ...base, align: "right" });
+    assert.match(rightHtml.slice(rightHtml.indexOf('role="dialog"')), /class="[^"]*\bright-0\b[^"]*"/);
+  });
+});

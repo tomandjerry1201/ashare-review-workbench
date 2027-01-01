@@ -11,7 +11,7 @@ import { SegmentedToggle } from "@/components/ui/SegmentedToggle";
 import { cn } from "@/lib/utils";
 import { backend } from "@/lib/backend";
 import { useAiPage } from "../../../core/ai/pageContext";
-import { errorText, formatCount, formatDate, formatMoney, formatSignedMoney, moneyColor } from "./format";
+import { BUY_TEXT, errorText, formatCount, formatDate, formatMoney, formatSignedMoney, moneyColor, SELL_TEXT } from "./format";
 import { ErrorBlock, LoadingBlock, NotesList, SeatKindBadge, Section, WatchButton } from "./Shared";
 import { SeatSearchBox } from "./SeatSearch";
 import { SEATS_AI_SUGGESTIONS, seatsAiContext } from "./aiContext";
@@ -149,8 +149,8 @@ export function SeatsView({
                       <span className="block">买 {formatCount(s.buy_count)} 次</span>
                       <span className="block">卖 {formatCount(s.sell_count)} 次</span>
                     </td>
-                    <td className="text-right font-mono">{formatMoney(s.buy_amount)}</td>
-                    <td className="text-right font-mono">{formatMoney(s.sell_amount)}</td>
+                    <td className={cn("text-right font-mono", BUY_TEXT)} data-side="buy">{formatMoney(s.buy_amount)}</td>
+                    <td className={cn("text-right font-mono", SELL_TEXT)} data-side="sell">{formatMoney(s.sell_amount)}</td>
                     <td className={cn("text-right font-mono font-medium", moneyColor(s.net_amount))}>{formatSignedMoney(s.net_amount)}</td>
                     <td className="text-right font-mono text-xs">
                       <span className="block">{formatDate(s.last_date)}</span>
