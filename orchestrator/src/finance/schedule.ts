@@ -11,6 +11,7 @@ import type { GateResult, JobContext, JobResult, NotifyMessage, ScheduleDef } fr
 import { fetchEndpoint, ledgerList, pageQuery, type PageResult } from "../service.ts";
 import { calendarFromEnvelope } from "./session.ts";
 import { verdictDue } from "./verdicts.ts";
+import { lhbSeatWatchJob } from "./lhb/watch_job.ts";
 
 export const SCHEDULE_TZ = "Asia/Shanghai";
 
@@ -356,6 +357,11 @@ export const FINANCE_SCHEDULE: ScheduleDef = {
       description: "台账里的裁决点 / 证伪条件到了日子,列出写下以来的公司公告标题(A 股),提醒回来标记兑现与否。周末到期的下一个交易日提醒。",
       // 箭头包一层:verdicts.ts 反过来引用本文件,直接写函数名在加载顺序颠倒时会读到未初始化的绑定
       run: (j) => verdictDue(j),
+    },
+    {
+      id: "lhb_seat_watch", label: "龙虎榜关注席位", at: "19:10", defaultEnabled: true,
+      description: "每个交易日盘后检查关注的龙虎榜席位当天是否出现交易记录：有则汇总席位、股票、买入/卖出金额和上榜原因，写入收件箱并按设置推送；没有关注席位或当天无命中时不推送。只列事实，不构成投资建议。",
+      run: (j) => lhbSeatWatchJob(j),
     },
   ],
 };
