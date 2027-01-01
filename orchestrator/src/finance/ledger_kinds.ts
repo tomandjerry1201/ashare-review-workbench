@@ -84,6 +84,8 @@ export const FINANCE_FIELD_LABELS: Record<string, string> = {
   review_by: "复核日期", status: "状态", type: "类型", thesis_id: "关联论点",
   due: "到期日", ref: "关联", tag: "分组", category: "分类", body: "正文",
   judged_at: "判定日", verdict_note: "判定说明",
+  review_date: "复盘日期", tags: "标签", pinned: "置顶", layout: "版式",
+  note_id: "关联笔记", refs: "关联项", attachments: "附件",
   date: "日期", price: "价格", fee: "费用", amount: "金额", ratio: "比例", migrated_from: "迁移自", written_at: "当初写下时间",
   metric: "读数", direction: "预期方向", reason: "理由",
   trade_id: "所属交易", playbook: "打法", as_planned: "按计划", planned_stop: "计划止损价", planned_target: "计划目标价",
@@ -109,8 +111,9 @@ export const FINANCE_ENUM_LABELS: Record<string, string> = {
 };
 
 /**
- * 🔴 `hiddenFromAssistant: true` 的七种(清仓、交易流水、持有、投资账号、交易标注、交易日志设置、模式卡)是用户自己的成交与持仓,
- *    **不交给模型**:聊天助手读台账时看不到它们,页面也不把它们放进发给 AI 的页面上下文(沿用旧版 VA「个人交易记录不接入任何 AI」)。
+ * 🔴 `hiddenFromAssistant: true` 的八种(清仓、交易流水、持有、投资账号、交易标注、交易日志设置、模式卡、复盘笔记关联)
+ *    是用户自己的成交与持仓,或可能带出它们的关联 / 附件元数据,**不交给模型**:
+ *    聊天助手读台账时看不到它们,页面也不把它们放进发给 AI 的页面上下文(沿用旧版 VA「个人交易记录不接入任何 AI」)。
  *    自选、笔记、论点、判据、复盘这些可以给模型看。新增种类时想清楚放哪边。
  */
 export const FINANCE_LEDGER_KINDS: Record<string, LedgerKindDef> = {
@@ -293,8 +296,69 @@ export const FINANCE_LEDGER_KINDS: Record<string, LedgerKindDef> = {
       body: TEXT(100000),
       /** 从旧版导入的(个股深挖),记旧数据的来源,重复导入据此跳过 */
       migrated_from: TEXT(80),
+      /** 复盘笔记:对应的复盘日(留空或真实日历日;旧记录没有这个字段也合法) */
+      review_date: DATE,
+      /** 用户自己打的标签 */
+      tags: {
+        type: "array", maxItems: 20,
+        items: { type: "string", minLength: 1, maxLength: 24, pattern: "\\S" },
+      },
+      pinned: { type: "boolean" },
+      layout: { type: "string", enum: ["full", "compact"] },
     },
     required: ["title"],
+  },
+
+  /**
+   * 复盘笔记的关联与附件元数据。**单独一种、hiddenFromAssistant: true**:
+   * 交易 ref 带 `trade_id`、附件带原文件名(可能含账户 / 交割信息),`note` 本身会原样进 `read_ledger`,
+   * 所以这些字段绝不能放进 `note` 的 schema —— 只能单独存在这里,不交给模型。
+   * 关联项:个股只记代码 / 名称;交易只记 `trade_id`。
+   * 🔴 交易 ref 用 `additionalProperties: false` 锁死为 `type` + `trade_id` ——
+   *    代码 / 名称 / 金额 / 数量 / 方向一律不许抄进来;附件原文件在本机附件存储,这里只存受控元数据。
+   */
+  review_note_extra: {
+    label: "复盘笔记关联",
+    hiddenFromAssistant: true,
+    properties: {
+      note_id: { type: "string", minLength: 1, maxLength: 80, pattern: "^[A-Za-z0-9_-]{1,80}$" },
+      refs: {
+        type: "array", maxItems: 50,
+        items: {
+          oneOf: [
+            {
+              type: "object", additionalProperties: false, required: ["type", "symbol"],
+              properties: {
+                type: { const: "stock" },
+                symbol: REQUIRED_SYMBOL,
+                name: TEXT(40),
+              },
+            },
+            {
+              type: "object", additionalProperties: false, required: ["type", "trade_id"],
+              properties: {
+                type: { const: "trade" },
+                trade_id: { type: "string", pattern: "^[A-Za-z0-9_-]{1,80}$" },
+              },
+            },
+          ],
+        },
+      },
+      attachments: {
+        type: "array", maxItems: 20,
+        items: {
+          type: "object", additionalProperties: false, required: ["id", "name", "kind"],
+          properties: {
+            id: { type: "string", pattern: "^[0-9a-f]{32}$" },
+            name: { type: "string", minLength: 1, maxLength: 120, pattern: "\\S" },
+            kind: { type: "string", enum: ["image", "file"] },
+            mime: TEXT(80),
+            size: { type: "integer", minimum: 1, maximum: 26214400 },
+          },
+        },
+      },
+    },
+    required: ["note_id"],
   },
 
   /**

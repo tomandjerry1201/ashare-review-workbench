@@ -74,11 +74,13 @@ test("清仓名称备注可选、真实保存重读，旧记录兼容，长备�
   assert.equal(listRecords(root, "closed_position").length, 2);
 });
 
-test("整批新增:全部写进去、id 各不相同、录入时间按传入顺序递增;信封字段由 Core 定", () => {
+test("整批新增:全部写进去、id 各不相同、录入时间按传入顺序递增;信封字段由 Core 定", async () => {
   const root = tmpRoot();
   const k = anyKind();
   const one = buildMinimal(k);
   const first = upsertRecord(root, k, one);
+  // 单条写入与整批写入都按真实时钟取时间;两次调用落在同一毫秒会让「后写入晚于前一条」的断言假红
+  await new Promise((resolve) => setTimeout(resolve, 2));
   const added = insertRecords(root, k, [{ ...one }, { ...one, kind: "别的", created_at: "1999-01-01T00:00:00.000Z" }, { ...one }]);
   // 🔴 录入时间按字符串比先后:整批写入要和单条写入同一种写法,否则先录的反而排在后面
   assert.ok(added.every((r) => r.created_at.slice(-6) === first.created_at.slice(-6) && r.created_at > first.created_at), `${first.created_at} / ${added[0]!.created_at}`);
@@ -567,4 +569,137 @@ test("研究记录能完整保存多阶段回测或辩论报告", () => {
   const saved = upsertRecord(root, "note", { category: "debate", title: "长报告", body });
   assert.equal(saved.body, body);
   cleanupDataRoot(root);
+});
+
+test("复盘笔记安全扩展字段:旧记录兼容、新字段可保存、非法值逐项拒绝(refs/attachments 不许进 note)", () => {
+  const root = tmpRoot();
+  try {
+    // 旧记录只有标题,或只有旧字段,都必须继续合法
+    assert.equal(checkRecord("note", { title: "旧笔记" }), null);
+    assert.equal(checkRecord("note", { title: "旧笔记", category: "review", body: "正文", migrated_from: "deepdive/1" }), null);
+
+    const full = {
+      title: "复盘笔记",
+      category: "review",
+      review_date: "2026-12-31",
+      tags: ["情绪", "连板"],
+      pinned: true,
+      layout: "compact",
+    };
+    assert.equal(checkRecord("note", full), null);
+    assert.equal(checkRecord("note", { title: "空复盘日", review_date: "" }), null);
+    assert.equal(checkRecord("note", { title: "闰日", review_date: "2028-02-29" }), null);
+    assert.equal(checkRecord("note", { title: "另一版式", layout: "full", pinned: false }), null);
+
+    const saved = upsertRecord(root, "note", full);
+    const loaded = listRecords(root, "note").find((r) => r.id === saved.id);
+    assert.equal(loaded?.review_date, "2026-12-31");
+    assert.deepEqual(loaded?.tags, ["情绪", "连板"]);
+    assert.equal(loaded?.pinned, true);
+    assert.equal(loaded?.layout, "compact");
+    assert.equal(listRecordsChecked(root, "note").issues.length, 0);
+
+    const rejected: [string, Record<string, unknown>][] = [
+      ["非法日期 2026-02-31", { title: "x", review_date: "2026-02-31" }],
+      ["非法日期 2026-99-99", { title: "x", review_date: "2026-99-99" }],
+      ["日期不是字符串", { title: "x", review_date: 20261231 }],
+      ["tags 不是数组", { title: "x", tags: "标签" }],
+      ["tags 超过 20 项", { title: "x", tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }],
+      ["tag 为空", { title: "x", tags: [""] }],
+      ["tag 纯空白", { title: "x", tags: ["   "] }],
+      ["tag 超过 24 字", { title: "x", tags: ["字".repeat(25)] }],
+      ["tag 不是字符串", { title: "x", tags: [1] }],
+      ["pinned 非布尔", { title: "x", pinned: "yes" }],
+      ["layout 非法", { title: "x", layout: "grid" }],
+      ["note 不许带 refs(会泄露关联)", { title: "x", refs: [{ type: "trade", trade_id: "t1" }] }],
+      ["note 不许带 attachments(文件名可能敏感)", { title: "x", attachments: [{ id: "a".repeat(32), name: "a.png", kind: "image" }] }],
+    ];
+    for (const [why, rec] of rejected) {
+      const problem = checkRecord("note", rec);
+      assert.ok(problem && problem.length > 0, `应拒绝:${why}`);
+      assert.throws(
+        () => upsertRecord(root, "note", rec),
+        (e: unknown) => e instanceof LedgerError && e.code === "bad_record",
+        `应写入拒绝:${why}`,
+      );
+    }
+    assert.equal(listRecords(root, "note").length, 1, "被拒的记录一条都不许落盘");
+  } finally {
+    cleanupDataRoot(root);
+  }
+});
+
+test("复盘笔记关联单独一种(hidden):refs/attachments 可保存,交易 ref 只许 type+trade_id", () => {
+  const root = tmpRoot();
+  try {
+    assert.equal(kinds().review_note_extra?.hiddenFromAssistant, true, "关联种类不交给模型");
+    assert.notEqual(kinds().note?.hiddenFromAssistant, true, "笔记本身仍可给模型");
+
+    const full = {
+      note_id: "note-abc_123",
+      refs: [
+        { type: "stock", symbol: "600519", name: "贵州茅台" },
+        { type: "stock", symbol: "00700.HK" },
+        { type: "stock", symbol: "AAPL", name: "Apple" },
+        { type: "trade", trade_id: "trade-abc_123" },
+      ],
+      attachments: [
+        { id: "a".repeat(32), name: "截图.png", kind: "image", mime: "image/png", size: 1234 },
+        { id: "0".repeat(32), name: "记录.pdf", kind: "file" },
+      ],
+    };
+    assert.equal(checkRecord("review_note_extra", full), null);
+    assert.equal(checkRecord("review_note_extra", { note_id: "n1", refs: [{ type: "trade", trade_id: "t1" }] }), null);
+    const saved = upsertRecord(root, "review_note_extra", full);
+    const loaded = listRecords(root, "review_note_extra").find((r) => r.id === saved.id);
+    assert.deepEqual(loaded?.refs, full.refs);
+    assert.deepEqual(loaded?.attachments, full.attachments);
+    assert.equal(listRecordsChecked(root, "review_note_extra").issues.length, 0);
+
+    const rejected: [string, Record<string, unknown>][] = [
+      ["缺 note_id", { refs: [] }],
+      ["note_id 含空格", { note_id: "n 1" }],
+      ["note_id 超长", { note_id: "a".repeat(81) }],
+      ["refs 不是数组", { note_id: "n1", refs: {} }],
+      ["refs 超过 50 项", { note_id: "n1", refs: Array.from({ length: 51 }, () => ({ type: "trade", trade_id: "t1" })) }],
+      ["stock ref 缺 symbol", { note_id: "n1", refs: [{ type: "stock" }] }],
+      ["stock ref 非法 symbol", { note_id: "n1", refs: [{ type: "stock", symbol: "../600519" }] }],
+      ["stock ref 带多余字段", { note_id: "n1", refs: [{ type: "stock", symbol: "600519", amount: 1 }] }],
+      ["trade ref 缺 trade_id", { note_id: "n1", refs: [{ type: "trade" }] }],
+      ["trade ref 非法 trade_id", { note_id: "n1", refs: [{ type: "trade", trade_id: "a b" }] }],
+      ["trade ref 带金额", { note_id: "n1", refs: [{ type: "trade", trade_id: "t1", amount: 100 }] }],
+      ["trade ref 带数量", { note_id: "n1", refs: [{ type: "trade", trade_id: "t1", shares: 100 }] }],
+      ["trade ref 带价格", { note_id: "n1", refs: [{ type: "trade", trade_id: "t1", price: 10 }] }],
+      ["trade ref 抄 symbol", { note_id: "n1", refs: [{ type: "trade", trade_id: "t1", symbol: "600519" }] }],
+      ["trade ref 抄方向", { note_id: "n1", refs: [{ type: "trade", trade_id: "t1", side: "buy" }] }],
+      ["未知 ref 类型", { note_id: "n1", refs: [{ type: "note", trade_id: "t1" }] }],
+      ["attachments 不是数组", { note_id: "n1", attachments: {} }],
+      ["attachments 超过 20 项", { note_id: "n1", attachments: Array.from({ length: 21 }, () => ({ id: "a".repeat(32), name: "a.png", kind: "image" })) }],
+      ["attachment 缺必填", { note_id: "n1", attachments: [{ id: "a".repeat(32), name: "a.png" }] }],
+      ["attachment id 非 32 位 hex", { note_id: "n1", attachments: [{ id: "A".repeat(32), name: "a.png", kind: "image" }] }],
+      ["attachment id 路径穿越", { note_id: "n1", attachments: [{ id: "../" + "a".repeat(29), name: "a.png", kind: "image" }] }],
+      ["attachment name 纯空白", { note_id: "n1", attachments: [{ id: "a".repeat(32), name: "   ", kind: "image" }] }],
+      ["attachment name 超长", { note_id: "n1", attachments: [{ id: "a".repeat(32), name: "x".repeat(121), kind: "image" }] }],
+      ["attachment kind 非法", { note_id: "n1", attachments: [{ id: "a".repeat(32), name: "a.html", kind: "html" }] }],
+      ["attachment size 为 0", { note_id: "n1", attachments: [{ id: "a".repeat(32), name: "a.png", kind: "image", size: 0 }] }],
+      ["attachment size 超 25MB", { note_id: "n1", attachments: [{ id: "a".repeat(32), name: "a.png", kind: "image", size: 26214401 }] }],
+      ["attachment size 非整数", { note_id: "n1", attachments: [{ id: "a".repeat(32), name: "a.png", kind: "image", size: 1.5 }] }],
+      ["attachment mime 超长", { note_id: "n1", attachments: [{ id: "a".repeat(32), name: "a.png", kind: "image", mime: "m".repeat(81) }] }],
+      ["attachment 带多余字段", { note_id: "n1", attachments: [{ id: "a".repeat(32), name: "a.png", kind: "image", path: "/tmp/x" }] }],
+      ["顶层带多余字段(title 等不许混进来)", { note_id: "n1", title: "x" }],
+      ["顶层带金额", { note_id: "n1", amount: 1 }],
+    ];
+    for (const [why, rec] of rejected) {
+      const problem = checkRecord("review_note_extra", rec);
+      assert.ok(problem && problem.length > 0, `应拒绝:${why}`);
+      assert.throws(
+        () => upsertRecord(root, "review_note_extra", rec),
+        (e: unknown) => e instanceof LedgerError && e.code === "bad_record",
+        `应写入拒绝:${why}`,
+      );
+    }
+    assert.equal(listRecords(root, "review_note_extra").length, 1, "被拒的记录一条都不许落盘");
+  } finally {
+    cleanupDataRoot(root);
+  }
 });

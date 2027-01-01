@@ -19,6 +19,7 @@ import crypto from "node:crypto";
 
 import { IMPORT_MAX_TOTAL_BYTES, ServiceError, auditCheckHead, auditRegister, auditVerify, chatSend, compareRuns, llmProbe, translateHeadlines, evidenceAlerts, guidedToolTurn, listTools, runToolRequest, fetchEndpoint, ingestFiles, debateAdvance, debateStart, ledgerKinds, ledgerLabels, ledgerList, localAgents, productInfo, ledgerRemove, ledgerSnapshot, ledgerUpsert, assertGenericLedgerWrite, pageQuery, getEvidence, credentialStatus, setCodeBuddyLocation, setCredential, testCredential, getReport, knowledgeRecall, listEndpoints, listRuns, readRunFile, redact, reportDelete, reportDownload, reportPreview, reportUpload, reportsList, researchStatus, safePath, serviceContext, deleteRun, startResearch, thermoSeries, type ServiceContext } from "./service.ts";
 import { REPORT_MAX_BYTES } from "./report_library.ts";
+import { NOTE_ASSET_MAX_BYTES, NoteAssetError, addNoteAsset, getNoteAsset, removeNoteAsset } from "./note_assets.ts";
 import { savedCredential } from "./saved_credentials.ts";
 import { NOFOLLOW_FLAG, restrictPrivateFile } from "./fsutil.ts";
 import { resumeUnifiedTask, runUnifiedTask } from "./task_service.ts";
@@ -165,24 +166,47 @@ function writePlainBody(
   return streamResponseBody(res, data);
 }
 
-function sendFile(res: http.ServerResponse, file: string, name: string, type: string): void {
+/** 附件响应:禁脚本 / 表单 / 可执行网页环境(HTML / SVG 本身在上传时已被拒绝) */
+const ASSET_CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox";
+
+function sendFile(
+  res: http.ServerResponse,
+  file: string,
+  name: string,
+  type: string,
+  opts: { disposition?: "inline" | "attachment"; headers?: Record<string, string> } = {},
+): void {
   // 校验和打开必须落在同一个文件描述符上；若在 lstat 与读取之间把文件换成符号链接，
   // 仅靠路径检查仍可能把资料库之外的文件下载出去。
   const fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW_FLAG);
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile()) throw new Error("download target is not a regular file");
+    const disposition = opts.disposition ?? "attachment";
+    // RFC 5987:原文件名按 UTF-8 百分号编码,不放进 ASCII filename 参数
+    const encoded = encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
     res.writeHead(200, {
       "Content-Type": type,
       "Content-Length": stat.size,
-      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+      "Content-Disposition": `${disposition}; filename*=UTF-8''${encoded}`,
       ...SECURITY_HEADERS,
+      ...(opts.headers ?? {}),
     });
     const stream = fs.createReadStream(file, { fd, autoClose: true });
     stream.on("error", () => res.destroy());
     stream.pipe(res);
   } catch (e) {
     fs.closeSync(fd);
+    throw e;
+  }
+}
+
+/** 把附件层的受控错误翻译成 HTTP 层错误(既有 ServiceError 保持 400 契约) */
+async function withNoteAsset<T>(fn: () => T | Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof NoteAssetError) throw new ServiceError(e.code, e.message);
     throw e;
   }
 }
@@ -715,6 +739,37 @@ export function createApiServer(ctx: ServiceContext, opts: ApiServerOptions): ht
       if (req.method === "GET" && parts[0] === "reports" && parts[1] && parts[2] === "preview" && parts.length === 3) {
         const found = reportPreview(ctx, parts[1]);
         return found ? send(res, 200, found) : send(res, 404, { error: "no_such_report" });
+      }
+      // ---- 复盘笔记附件:原文件只落本地存储,笔记记录只经元数据引用 id ----
+      if (req.method === "POST" && url.pathname === "/note-assets") {
+        return await withUploadSlot(async () => {
+          // base64 会把体积放大约 1/3,再留些余量给 JSON 外壳(与 /reports 同口径)
+          const b = await readBody(req, Math.ceil(NOTE_ASSET_MAX_BYTES * 1.4) + 16 * 1024);
+          const meta = await withNoteAsset(() => addNoteAsset(ctx.dataRoot, { name: b.name, content_base64: b.content_base64 }));
+          return send(res, 201, meta);
+        });
+      }
+      if (req.method === "GET" && parts[0] === "note-assets" && parts[1] && parts.length === 2) {
+        const found = await withNoteAsset(() => getNoteAsset(ctx.dataRoot, parts[1]));
+        if (!found) return send(res, 404, { error: "no_such_asset" });
+        const download = q.download === "1" || q.download === "true";
+        try {
+          sendFile(res, found.path, found.name, found.mime, {
+            disposition: found.kind === "image" && !download ? "inline" : "attachment",
+            headers: { "Content-Security-Policy": ASSET_CSP },
+          });
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException)?.code;
+          if (code === "ENOENT") return send(res, 404, { error: "no_such_asset" });
+          if (code === "ELOOP") return send(res, 400, { error: "asset_path_symlink", retryable: false });
+          throw e;
+        }
+        return;
+      }
+      if (req.method === "POST" && parts[0] === "note-assets" && parts[1] && parts[2] === "delete" && parts.length === 3) {
+        await readBody(req);
+        const removed = await withNoteAsset(() => removeNoteAsset(ctx.dataRoot, parts[1]));
+        return send(res, 200, { removed });
       }
       if (req.method === "POST" && url.pathname === "/research") { const b = await readBody(req); return send(res, 202, startResearch(ctx, b as never)); }
       if (req.method === "POST" && url.pathname === "/research/cancel") {
