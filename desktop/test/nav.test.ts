@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { NAV_SECTIONS, isGroup, isNavIcon, movedUrl, navPageOf, navTitle, sectionHome, withSectors } from "../src/verticals/finance/lib/nav.ts";
+import { NAV_SECTIONS, isGroup, isNavIcon, movedUrl, navPageOf, navTitle, sectionHome, sectionPages, withSectors } from "../src/verticals/finance/lib/nav.ts";
 
 const SECTOR_LIST: { key: string; label: string; icon?: string }[] =
   JSON.parse(readFileSync(new URL("../src/verticals/finance/data/sectors.json", import.meta.url), "utf8")).sectors;
@@ -47,8 +47,24 @@ test("当前页归属：本身和子路径都算它，首页只认 /，认不出
   assert.equal(navPageOf("/stock-linkage")?.page.label, "分时联动");
   assert.equal(navPageOf("/stock-linkage")?.page.to, "/stock-linkage");
   assert.equal(navTitle("/stock-linkage"), "分时联动");
-  assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "复盘")!.pages.map((p) => p.to), ["/shortline", "/stock-review", "/stock-linkage", "/daily-review"]);
+  assert.deepEqual(NAV_SECTIONS.find((s) => s.label === "复盘")!.pages.map((p) => p.to), ["/shortline", "/stock-review", "/stock-linkage", "/daily-review", "/review-notes"]);
   assert.equal(sectionHome(NAV_SECTIONS.find((s) => s.label === "复盘")!), "/shortline", "点复盘仍默认进情绪复盘");
+  assert.equal(navPageOf("/review-notes")?.section.label, "复盘");
+  assert.equal(navPageOf("/review-notes")?.page.label, "复盘笔记");
+  assert.equal(navPageOf("/review-notes")?.page.to, "/review-notes");
+  assert.equal(navPageOf("/review-notes")?.page.icon, "NotebookPen");
+  assert.ok(isNavIcon(navPageOf("/review-notes")!.page.icon));
+  assert.equal(navTitle("/review-notes"), "复盘笔记");
+  // 个股详情 / 交易记录详情只给顶栏标题，不算导航页；/stock-review 不能被 /stock/ 误匹配
+  assert.equal(navPageOf("/stock/600519"), null);
+  assert.equal(navPageOf("/trade/trade-xxx"), null);
+  assert.equal(navPageOf("/stock"), null);
+  assert.equal(navPageOf("/trade"), null);
+  assert.equal(navTitle("/stock/600519"), "个股详情");
+  assert.equal(navTitle("/trade/trade-xxx"), "交易记录详情");
+  assert.equal(navTitle("/stock-review"), "个股复盘");
+  const allNavTos = NAV_SECTIONS.flatMap(sectionPages).map((p) => p.to);
+  assert.ok(!allNavTos.some((to) => to === "/stock" || to.startsWith("/stock/") || to === "/trade" || to.startsWith("/trade/")), "个股详情与交易记录详情不进左侧导航");
   // 复盘下的二级分组「龙虎榜」：4 个三级页面，图标都已登记
   const review = NAV_SECTIONS.find((s) => s.label === "复盘")!;
   assert.deepEqual(review.children?.map((c) => c.label), ["龙虎榜"]);
@@ -87,6 +103,11 @@ test("顶栏标题跟着当前页；认不出的显示「工作空间」", () =>
   assert.equal(navTitle("/signals/gpu-rent"), "产业信号");
   assert.equal(navTitle("/research"), "个股深挖");
   assert.equal(navTitle("/debate"), "多空辩论");
+  assert.equal(navTitle("/review-notes"), "复盘笔记");
+  assert.equal(navTitle("/stock/600519"), "个股详情");
+  assert.equal(navTitle("/trade/trade-xxx"), "交易记录详情");
+  assert.equal(navTitle("/stock-review"), "个股复盘");
+  assert.equal(navTitle("/stock/600519/detail"), "工作空间");
   assert.equal(navTitle("/whatever"), "工作空间");
   assert.equal(navTitle("/sectors/pcb", FULL), "PCB");
   assert.equal(navTitle("/sectors", FULL), "板块研究");

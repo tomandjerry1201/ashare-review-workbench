@@ -102,8 +102,10 @@ test("导航与路由双向对得上 —— 有导航没路由=点了白屏,有�
     assert.match(myStocks, /"\/portfolio"\s*:\s*"\/watchlist"/, "旧自选与持仓地址要按 tab 跳到持仓或自选");
   }
 
-  // 参数路由的静态父路径必须真的存在,否则它谁也点不到
-  assert.deepEqual(paramPrefixes.filter((p) => p !== "" && !staticRoutes.includes(p)), [],
+  // 参数路由的静态父路径必须真的存在,否则它谁也点不到;
+  // 详情页（/stock/:symbol、/trade/:id）从页面里的股票 / 交易链接进入,不占侧栏,没有静态父页面
+  const detailPrefixes = ["/stock", "/trade"];
+  assert.deepEqual(paramPrefixes.filter((p) => p !== "" && !staticRoutes.includes(p) && !detailPrefixes.includes(p)), [],
     "参数路由的静态父路径要有页面");
 });
 
@@ -194,7 +196,11 @@ test("个股深挖只有一个入口、多空辩论是研究工具下单独一�
   assert.match(archive, /<ResearchRunItem key=\{r\.run_id\} run=\{r\}/);
   const item = fs.readFileSync(path.join(FINANCE, "components", "ResearchRunItem.tsx"), "utf8");
   assert.match(item, /run\.name\s*\?\?\s*"个股"/);
-  assert.match(item, /run\.symbol\s*\?\?\s*"—"/);
+  // 有代码时股票名/代码用 StockLink 进入个股详情；没代码时兜底显示「—」
+  assert.match(item, /run\.symbol\s*\?\s*\([\s\S]*?<StockLink symbol=\{run\.symbol\} name=\{run\.name \?\? "个股"\}[\s\S]*?<StockLink symbol=\{run\.symbol\} name=\{run\.symbol\}/,
+    "有 run.symbol 时股票名与代码都要用 StockLink 链到个股详情");
+  assert.match(item, /\)\s*:\s*\([\s\S]*?<span className="font-mono text-xs text-muted-foreground">—<\/span>/,
+    "没有 run.symbol 时保留「—」兜底");
   assert.match(item, /run\.status/); assert.match(item, /run\.started_at/);
 });
 

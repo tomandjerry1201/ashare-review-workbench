@@ -12,6 +12,7 @@ export const HOME_FEATURE_GROUPS = [
     { to: "/stock-review", title: "个股复盘", detail: "涨停 / 炸板 / 跌停池与全市场 >5% / <-5% 异动，默认分时图与日K / 分钟K" },
     { to: "/stock-linkage", title: "分时联动", detail: "涨停/炸板/跌停池分钟收益相关、领先滞后、同步异动与跷跷板 AI 解读" },
     { to: "/daily-review", title: "每日复盘", detail: "盘面表现、资金、连板与涨停分档" },
+    { to: "/review-notes", title: "复盘笔记", detail: "卡片流记录复盘，按标签检索，可引用股票与交易记录，一键生成分享图" },
     { to: "/lhb/daily", title: "龙虎榜", detail: "每日榜单、席位列表、席位详情与关注提醒" },
   ] },
   { title: "交易日志", detail: "自己的股票、账号与每一笔单子", features: [

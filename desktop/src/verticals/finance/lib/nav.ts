@@ -12,7 +12,9 @@
  * 顺序按炒股的人每天的先后：先看自己的股票怎么样（首页），再复盘，再看新闻热榜、做产业研究；
  * 候选池放研究工具最后。事件日历和提醒各自是一级栏目（不再挂在「我的股票」下面）。
  * Ashare Review Workbench 偏短线：复盘一组里情绪复盘排第一，点「复盘」直接进情绪复盘；
- * 复盘下再分一组「龙虎榜」（每日榜单 / 席位列表 / 席位详情 / 关注提醒）。
+ * 复盘下再分一组「龙虎榜」（每日榜单 / 席位列表 / 席位详情 / 关注提醒），每日复盘后面接「复盘笔记」。
+ * 个股详情（/stock/<代码>）和交易记录详情（/trade/<编号>）从页面里的链接进入，不占侧栏，
+ * 只在 navTitle 里给顶栏标题，不算 NAV_SECTIONS 里的导航页。
  * 首页和复盘之间加「盯盘」一组（实时动态 / 竞价与盘中），盘中先看这里；
  * 「交易日志」把自选、持仓放在最左边（点组名默认进自选），后面才是交易记录（页内再分记录 / 风险与纪律 / 复查 / 模式卡）。
  */
@@ -53,6 +55,7 @@ export const NAV_SECTIONS: NavSection[] = [
     { to: "/stock-review", label: "个股复盘", icon: "CandlestickChart" },
     { to: "/stock-linkage", label: "分时联动", icon: "Radar" },
     { to: "/daily-review", label: "每日复盘", icon: "Activity" },
+    { to: "/review-notes", label: "复盘笔记", icon: "NotebookPen" },
   ], children: [
     { label: "龙虎榜", icon: "Radar", pages: [
       { to: "/lhb/daily", label: "每日榜单", icon: "CalendarDays" },
@@ -149,8 +152,17 @@ export function navPageOf(pathname: string, sections: NavSection[] = NAV_SECTION
   return best;
 }
 
+/** 不在左侧导航里的详情页顶栏标题（从页面里的股票 / 交易链接进入；/stock-review 不会被 /stock/ 误匹配） */
+const DETAIL_TITLES: readonly [RegExp, string][] = [
+  [/^\/stock\/[^/]+\/?$/, "个股详情"],
+  [/^\/trade\/[^/]+\/?$/, "交易记录详情"],
+];
+
 /** 顶栏显示的当前位置 */
-export const navTitle = (pathname: string, sections: NavSection[] = NAV_SECTIONS) => navPageOf(pathname, sections)?.page.label ?? "工作空间";
+export const navTitle = (pathname: string, sections: NavSection[] = NAV_SECTIONS) =>
+  navPageOf(pathname, sections)?.page.label ??
+  DETAIL_TITLES.find(([pattern]) => pattern.test(pathname))?.[1] ??
+  "工作空间";
 
 /** 搬了家的旧地址跳去哪：原来的查询参数和锚点照带（如 `?symbol=`），再切到新页面里对应的分页（覆盖原来的 tab）。 */
 export function movedUrl(to: string, search: string, hash: string, tab?: string): string {
