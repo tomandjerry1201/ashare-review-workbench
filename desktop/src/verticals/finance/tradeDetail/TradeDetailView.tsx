@@ -14,6 +14,7 @@ import { EmptyState, LoadingState, RetryButton } from "@/components/ui/Feedback"
 import { MASK, hideIf, maskPrivateText } from "@/lib/privacy";
 import type { Note } from "@/lib/notes";
 import { tradeSourceLabel, tradeSourceShort, tradeTypeLabel, type TradeRecord } from "@/lib/ledgerTrade";
+import { reviewNotePath } from "@/reviewNotes/filter";
 import { cn } from "@/lib/utils";
 import {
   fmtMoney, fmtPrice, fmtRatio, fmtShares, noteDateText, parseFeeDetail,
@@ -184,7 +185,7 @@ function DetailBody({ trade, notes, hide, onRetry }: {
                 <li key={noteId || i}>
                   {noteId ? (
                     <Link
-                      to={`/review-notes?note=${encodeURIComponent(noteId)}`}
+                      to={reviewNotePath(noteId)}
                       className="block rounded-lg border border-border/60 px-3 py-2 transition-colors hover:border-primary/50 hover:bg-muted/20"
                     >
                       {body}
@@ -199,7 +200,7 @@ function DetailBody({ trade, notes, hide, onRetry }: {
         )}
         <div className="mt-3 border-t border-border/50 pt-3">
           <Link
-            to={`/review-notes?new=1&trade=${encodeURIComponent(trade.id)}`}
+            to={`/review-notes/new?trade=${encodeURIComponent(trade.id)}`}
             title="写复盘笔记（引用这笔交易）"
             className={LINK_CLS}
           >

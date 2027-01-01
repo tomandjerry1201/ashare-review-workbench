@@ -12,6 +12,7 @@ import type { Quote } from "@/lib/api";
 import { normalizeMarketSymbol } from "@/lib/marketSymbol";
 import type { Note } from "@/lib/notes";
 import { tradeSourceLabel, tradeSourceShort, tradeTypeLabel, type TradeRecord } from "@/lib/ledgerTrade";
+import { reviewNotePath } from "@/reviewNotes/filter";
 import { cn } from "@/lib/utils";
 import {
   fmtAmountYuan, fmtMarketCapYi, fmtMultiple, fmtPct, fmtPctPlain, fmtPrice, fmtTime,
@@ -141,7 +142,7 @@ function NotesSection({ notes }: { notes: readonly Note[] }) {
               <li key={id || i}>
                 {id ? (
                   <Link
-                    to={`/review-notes?note=${encodeURIComponent(id)}`}
+                    to={reviewNotePath(id)}
                     className="block rounded-lg border border-border/60 px-3 py-2 transition-colors hover:border-primary/50 hover:bg-muted/20"
                   >
                     {body}
@@ -313,7 +314,7 @@ export function StockDetailView({
             <Link to={`/research?symbol=${encodeURIComponent(canonical)}`} className={BTN}>
               <CandlestickChart className="h-3.5 w-3.5" /> 去个股深挖
             </Link>
-            <Link to={`/review-notes?new=1&stock=${encodeURIComponent(canonical)}`} className={BTN}>
+            <Link to={`/review-notes/new?stock=${encodeURIComponent(canonical)}`} className={BTN}>
               <NotebookPen className="h-3.5 w-3.5" /> 写复盘笔记
             </Link>
           </div>

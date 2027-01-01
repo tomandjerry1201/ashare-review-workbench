@@ -57,7 +57,7 @@ export function NoteMarkdown({ content, hide, className }: Props) {
           src={noteAssetUrl(id)}
           alt={altText}
           loading="lazy"
-          className="my-2 max-h-96 max-w-full rounded-md border border-border/60"
+          className="my-4 max-h-[28rem] max-w-full rounded-lg border border-border/60"
         />
       );
     },
@@ -100,7 +100,7 @@ export function NoteMarkdown({ content, hide, className }: Props) {
   };
 
   return (
-    <div className={cn("prose prose-sm dark:prose-invert max-w-none break-words text-foreground", className)}>
+    <div className={cn("note-prose max-w-none break-words text-foreground", className)}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={noteUrlTransform}>
         {content}
       </ReactMarkdown>

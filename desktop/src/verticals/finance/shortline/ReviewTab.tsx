@@ -309,7 +309,7 @@ export function ReviewView({ r, onChanged, pick: pickProp, onPick }: { r: Review
               {versions.length ? "再写一版" : `让 AI 复盘 ${r.date}`}
             </button>
           )}
-          <Link to={`/review-notes?new=1&date=${encodeURIComponent(r.date)}`}
+          <Link to={`/review-notes/new?date=${encodeURIComponent(r.date)}`}
             title="写这一天的复盘笔记"
             className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 text-[13px] text-muted-foreground hover:text-foreground">
             <NotebookPen className="h-4 w-4" /> 写复盘笔记

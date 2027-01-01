@@ -311,6 +311,161 @@
   .ai-surface, .ai-chat-trigger, .dark .ai-surface, .dark .ai-chat-trigger { background: Canvas; color: CanvasText; border-color: ButtonText; box-shadow: none; }
 }
 
+/* ============================================================
+   复盘笔记阅读排版（.note-prose）
+   参考 Bear / iA Writer 的安静纸张感：宽行高、克制的标题层级、主色细线引用。
+   只在笔记正文容器内生效；全部用现有 HSL 变量，暗色 / 亮色自动适配。
+   ============================================================ */
+.note-prose {
+  font-size: calc(15.5px * var(--font-scale));
+  line-height: 1.92;
+  color: hsl(var(--foreground));
+  overflow-wrap: anywhere;
+  letter-spacing: 0.003em;
+}
+.note-prose > :first-child { margin-top: 0; }
+.note-prose > :last-child { margin-bottom: 0; }
+.note-prose p { margin: 0.95em 0; }
+.note-prose h1,
+.note-prose h2,
+.note-prose h3,
+.note-prose h4 {
+  font-family: var(--workspace-display-font);
+  color: hsl(var(--foreground));
+  font-weight: 650;
+  line-height: 1.38;
+  letter-spacing: -0.015em;
+  margin: 1.9em 0 0.65em;
+}
+.note-prose h1 { font-size: 1.55em; }
+.note-prose h2 {
+  font-size: 1.32em;
+  padding-bottom: 0.32em;
+  border-bottom: 1px solid hsl(var(--border) / 0.65);
+}
+.note-prose h3 { font-size: 1.14em; }
+.note-prose h4 {
+  font-size: 1em;
+  letter-spacing: 0;
+  color: hsl(var(--muted-foreground));
+}
+.note-prose strong { color: hsl(var(--foreground)); font-weight: 650; }
+.note-prose em { font-style: italic; }
+.note-prose del { color: hsl(var(--muted-foreground)); }
+.note-prose a {
+  color: hsl(var(--primary));
+  text-decoration: underline;
+  text-decoration-color: hsl(var(--primary) / 0.38);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.15s ease;
+}
+.note-prose a:hover { text-decoration-color: hsl(var(--primary)); }
+.note-prose ul,
+.note-prose ol { margin: 0.9em 0; padding-left: 1.5em; }
+.note-prose ul { list-style: disc; }
+.note-prose ol { list-style: decimal; }
+.note-prose li { margin: 0.32em 0; padding-left: 0.15em; }
+.note-prose li > p { margin: 0.35em 0; }
+.note-prose li::marker { color: hsl(var(--muted-foreground) / 0.72); }
+.note-prose blockquote {
+  margin: 1.25em 0;
+  padding: 0.55em 1.1em;
+  border-left: 2px solid hsl(var(--primary) / 0.72);
+  border-radius: 0 6px 6px 0;
+  background: hsl(var(--muted) / 0.45);
+  color: hsl(var(--foreground) / 0.88);
+}
+.note-prose blockquote p { margin: 0.35em 0; }
+.note-prose code {
+  font-family: var(--workspace-mono-font);
+  font-size: 0.88em;
+  padding: 0.12em 0.38em;
+  border-radius: 4px;
+  background: hsl(var(--muted) / 0.78);
+  color: hsl(var(--foreground));
+}
+.note-prose pre {
+  margin: 1.2em 0;
+  padding: 0.95em 1.1em;
+  border: 1px solid hsl(var(--border) / 0.65);
+  border-radius: 8px;
+  background: hsl(var(--muted) / 0.45);
+  overflow-x: auto;
+  line-height: 1.65;
+}
+.note-prose pre code {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.86em;
+  white-space: pre;
+}
+.note-prose hr {
+  margin: 2em 0;
+  border: 0;
+  border-top: 1px solid hsl(var(--border) / 0.7);
+}
+.note-prose table {
+  display: block;
+  width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 1.2em 0;
+  font-size: 0.92em;
+}
+.note-prose th,
+.note-prose td {
+  padding: 0.55em 0.8em;
+  border: 1px solid hsl(var(--border) / 0.75);
+  text-align: left;
+  vertical-align: top;
+}
+.note-prose th {
+  background: hsl(var(--muted) / 0.5);
+  font-weight: 600;
+  color: hsl(var(--foreground));
+  white-space: nowrap;
+}
+.note-prose tbody tr:nth-child(even) { background: hsl(var(--muted) / 0.22); }
+.note-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid hsl(var(--border) / 0.6);
+}
+.note-prose input[type="checkbox"] {
+  margin-right: 0.4em;
+  vertical-align: middle;
+  accent-color: hsl(var(--primary));
+}
+
+/* 列表卡片正文预览：紧凑、低对比，不抢标题；详情页仍用上面的 .note-prose */
+.note-prose.note-prose-compact {
+  font-size: calc(13.5px * var(--font-scale));
+  line-height: 1.78;
+  color: hsl(var(--muted-foreground));
+  letter-spacing: 0;
+}
+.note-prose.note-prose-compact p { margin: 0.45em 0; }
+.note-prose.note-prose-compact h1,
+.note-prose.note-prose-compact h2,
+.note-prose.note-prose-compact h3,
+.note-prose.note-prose-compact h4 {
+  margin: 0.7em 0 0.3em;
+  font-size: 1em;
+  font-weight: 600;
+  border-bottom: 0;
+  padding-bottom: 0;
+  color: hsl(var(--foreground) / 0.9);
+}
+.note-prose.note-prose-compact ul,
+.note-prose.note-prose-compact ol { margin: 0.45em 0; padding-left: 1.35em; }
+.note-prose.note-prose-compact li { margin: 0.15em 0; }
+.note-prose.note-prose-compact blockquote { margin: 0.55em 0; padding: 0.25em 0.75em; }
+.note-prose.note-prose-compact pre { margin: 0.6em 0; padding: 0.55em 0.75em; }
+.note-prose.note-prose-compact table { margin: 0.6em 0; font-size: 0.95em; }
+.note-prose.note-prose-compact img { max-height: 10rem; margin: 0.4em 0; }
+
 /* 字号设置:Tailwind 的 text-xs 等按 rem 跟随根字号;这里把写死 px 的任意字号也接上同一个倍数。
    选择器用属性匹配 class 词,避免在 CSS 里转义方括号。 */
 html[data-font-scale] [class~="text-[9px]"] { font-size: calc(9px * var(--font-scale)); }

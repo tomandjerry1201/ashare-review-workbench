@@ -81,6 +81,9 @@ export interface RefPickerViewProps {
   onTradeQueryChange?: (query: string) => void;
   onPickTrade?: (trade: TradeRecord) => void;
   hide?: boolean;
+  /** 是否在选择器内重复展示已引用 chips（侧栏已有独立引用区时传 false） */
+  showRefs?: boolean;
+  className?: string;
 }
 
 export function RefPickerView({
@@ -100,6 +103,8 @@ export function RefPickerView({
   onTradeQueryChange,
   onPickTrade,
   hide = false,
+  showRefs = true,
+  className,
 }: RefPickerViewProps) {
   const cleanRefs = cleanNoteRefs(refs);
   const tradesById = useMemo(() => new Map(tradeState.trades.map((t) => [t.id, t])), [tradeState.trades]);
@@ -112,7 +117,7 @@ export function RefPickerView({
   const shownTrades = allMatched.slice(0, TRADE_LIST_LIMIT);
 
   return (
-    <div className="rounded-lg border border-border/60 bg-background/40 p-2.5">
+    <div className={cn("w-full min-w-0 rounded-lg border border-border/60 bg-background/40 p-2.5", className)}>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <SegmentedToggle
           label="引用类型"
@@ -128,7 +133,7 @@ export function RefPickerView({
         )}
       </div>
 
-      {cleanRefs.length > 0 && (
+      {showRefs && cleanRefs.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {cleanRefs.map((ref) => {
             if (ref.type === "stock") {
@@ -199,7 +204,7 @@ export function RefPickerView({
         </div>
       ) : (
         <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col gap-2">
             <SegmentedToggle
               label="交易来源"
               value={tradeSource}
@@ -210,7 +215,7 @@ export function RefPickerView({
               ]}
               onChange={(v) => onTradeSourceChange?.(v)}
             />
-            <div className="relative min-w-[180px] flex-1">
+            <div className="relative w-full min-w-0">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/60" aria-hidden="true" />
               <input
                 value={tradeQuery}
@@ -246,7 +251,7 @@ export function RefPickerView({
               <p className="text-[11px] text-muted-foreground">
                 共 {allMatched.length} 条，显示最近 {shownTrades.length} 条（最多 {TRADE_LIST_LIMIT} 条）
               </p>
-              <ul className="max-h-64 space-y-1 overflow-auto pr-0.5">
+              <ul className="max-h-64 space-y-1 overflow-y-auto overscroll-contain pr-0.5">
                 {shownTrades.map((t) => {
                   const ref: NoteRef = { type: "trade", trade_id: t.id };
                   const already = cleanRefs.some((r) => sameRefKey(r, ref));
@@ -294,10 +299,12 @@ export interface RefPickerProps {
   onAdd: (ref: NoteRef) => void;
   onRemove: (ref: NoteRef) => void;
   hide?: boolean;
+  showRefs?: boolean;
+  className?: string;
 }
 
 /** 引用选择器容器：按需读取交易台账（loadTrades），选中只回调规范引用 */
-export function RefPicker({ refs, onAdd, onRemove, hide = false }: RefPickerProps) {
+export function RefPicker({ refs, onAdd, onRemove, hide = false, showRefs = true, className }: RefPickerProps) {
   const [tab, setTab] = useState<RefTab>("stock");
   const [stockQuery, setStockQuery] = useState("");
   const [tradeSource, setTradeSource] = useState<TradeSourceFilter>("all");
@@ -359,6 +366,8 @@ export function RefPicker({ refs, onAdd, onRemove, hide = false }: RefPickerProp
       onTradeQueryChange={setTradeQuery}
       onPickTrade={addTrade}
       hide={hide}
+      showRefs={showRefs}
+      className={className}
     />
   );
 }

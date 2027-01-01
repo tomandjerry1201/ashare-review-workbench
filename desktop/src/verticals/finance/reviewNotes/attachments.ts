@@ -2,6 +2,7 @@
  * 复盘笔记附件的清理与展示规则（纯函数，方便单测）。
  */
 import type { Note, NoteAttachment } from "../lib/notes.ts";
+import { MAX_NOTE_ASSET_BYTES } from "../lib/noteAssets.ts";
 
 /** 正文里以 `note-asset:<id>` 形式引用到的附件 id（内嵌图片 / 附件链接都算） */
 export function embeddedAssetIdsInContent(content: string): Set<string> {
@@ -35,4 +36,18 @@ export function assetsToDeleteAfterSave(initialIds: string[], uploadedIds: strin
 /** 取消 / 未保存关闭时只删除本次新上传、从未落盘的附件；已有笔记的原附件绝不能删 */
 export function assetsToDeleteOnCancel(uploadedIds: string[]): string[] {
   return [...new Set(uploadedIds)];
+}
+
+/**
+ * 上传前校验（纯函数，供编辑器与单测共用）：
+ * 空文件 / 超过 25 MB 都给出带文件名的中文原因；通过返回 null。
+ */
+export function validateAttachmentFile(file: { name?: string; size?: number } | null | undefined): string | null {
+  const name = typeof file?.name === "string" && file.name.trim() ? file.name.trim() : "未命名文件";
+  const size = typeof file?.size === "number" ? file.size : 0;
+  if (!(size > 0)) return `「${name}」是空的，换一个再试`;
+  if (size > MAX_NOTE_ASSET_BYTES) {
+    return `「${name}」超过 ${Math.round(MAX_NOTE_ASSET_BYTES / 1024 / 1024)} MB 上限，换一个小一点的`;
+  }
+  return null;
 }

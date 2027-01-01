@@ -6,17 +6,20 @@ import { textOf, withRenderer } from "./helpers/render.ts";
 import {
   filterReviewNotes,
   floorNumbers,
+  legacyReviewNoteTarget,
   refsFromQuery,
+  reviewNoteEditPath,
+  reviewNotePath,
   sortReviewNotes,
   tagCounts,
 } from "../src/verticals/finance/reviewNotes/filter.ts";
+import { noteCharCount, noteReadingMinutes } from "../src/verticals/finance/reviewNotes/format.ts";
 import type { Note } from "../src/verticals/finance/lib/notes.ts";
 import type { TradeRecord } from "../src/verticals/finance/lib/ledgerTrade.ts";
 
 const IMG_ID = "a".repeat(32);
 const FILE_ID = "b".repeat(32);
 const MD_IMG_ID = "c".repeat(32);
-const IMG2_ID = "d".repeat(32);
 
 const trade: TradeRecord = {
   id: "t1", symbol: "600519", name: "贵州茅台", type: "buy", date: "2026-01-01",
@@ -50,13 +53,26 @@ function makeNote(over: Partial<Note> = {}): Note {
   };
 }
 
-test("笔记卡片（完整模式）：标题 / 正文 / 标签 / 楼层号 / 引用链接 / 缺失交易提示 / 附件", async () => {
+/** 扫描 HTML，确认没有 <a> / <button> 互相嵌套 */
+function assertNoNestedInteractive(html: string): void {
+  const stack: string[] = [];
+  for (const m of html.matchAll(/<(\/?)(a|button)\b[^>]*>/g)) {
+    const closing = m[1] === "/";
+    const tag = m[2]!;
+    if (closing) {
+      const idx = stack.lastIndexOf(tag);
+      if (idx >= 0) stack.splice(idx, 1);
+      continue;
+    }
+    assert.equal(stack.length, 0, `不应嵌套交互元素：<${stack.join("><")}> 里又出现 <${tag}>`);
+    stack.push(tag);
+  }
+}
+
+test("笔记卡片（完整模式）：标题 / 正文 / 标签 / 楼层号 / 引用与附件摘要 / 阅读与编辑链接 / 操作", async () => {
   await withRenderer(async (r) => {
     const { MemoryRouter } = await r.load("react-router-dom");
     const { NoteCard } = await r.load("/src/verticals/finance/reviewNotes/NoteCard.tsx");
-    const noteAssets = await r.load("/src/verticals/finance/lib/noteAssets.ts");
-    const imgUrl = noteAssets.noteAssetUrl(IMG_ID);
-    const fileUrl = noteAssets.noteAssetUrl(FILE_ID, { download: true });
     const note = makeNote();
     const html = r.html(() => createElement(MemoryRouter, null, createElement(NoteCard, { note, floor: "#001", trades: [trade] })), {});
     const text = textOf(html);
@@ -64,110 +80,69 @@ test("笔记卡片（完整模式）：标题 / 正文 / 标签 / 楼层号 / �
     assert.match(text, /2026-01-01 复盘 · 高位分歧/);
     assert.match(text, /今日 大盘 震荡/);
     assert.ok(/<strong>大盘<\/strong>/.test(html), "**大盘** 应渲染成 <strong>");
+    assert.match(html, /class="[^"]*note-prose[^"]*note-prose-compact/);
     assert.match(text, /#001/);
     assert.match(text, /复盘日 2026-01-01/);
     assert.match(text, /编辑于 2026-01-01 15:30/);
     assert.match(text, /置顶/);
     assert.match(text, /#大盘/);
     assert.match(text, /#情绪/);
+    assert.match(text, /阅读全文/);
 
-    // 引用：股票 / 交易链接与缺失交易提示
+    // 标题 / 阅读全文 / 编辑 / 操作链接
+    assert.match(html, /href="\/review-notes\/n1"/);
+    assert.match(html, /href="\/review-notes\/n1\/edit"/);
+    assert.match(html, /aria-label="阅读"/);
+    assert.match(html, /aria-label="编辑"/);
+    assert.match(html, /aria-label="生成分享图"/);
+    assert.match(html, /aria-label="复制 Markdown"/);
+    assert.match(html, /aria-label="取消置顶"/);
+    assert.match(html, /aria-label="删除"/);
+    assert.match(html, /title="阅读"/);
+    assert.match(html, /title="编辑"/);
+    assert.match(html, /title="删除"/);
+
+    // 引用摘要：最多 2 个股票 chip、交易计数与缺失提示；不暴露缺失交易编号
     assert.match(html, /href="\/stock\/600519"/);
     assert.match(html, /href="\/stock\/300308"/);
     assert.match(text, /贵州茅台 600519/);
-    assert.match(html, /href="\/trade\/t1"/);
-    assert.match(text, /2026-01-01 买入 贵州茅台/);
-    assert.match(text, /交易记录已删除/);
+    assert.match(text, /中际旭创 300308/);
+    assert.match(text, /交易引用 2/);
+    assert.match(text, /1 条交易记录已删除/);
     assert.doesNotMatch(text, /t-missing/);
 
-    // 附件：图片网格 + 文件卡片（含 download=1 下载链接）
-    assert.ok(html.includes("<img"), "图片附件应渲染为图片");
-    assert.ok(html.includes(`src="${imgUrl}"`), `图片使用 noteAssetUrl，实际：${html}`);
-    assert.match(text, /交割单\.pdf/);
-    assert.match(text, /4\.0 KB/);
-    assert.match(text, /下载/);
-    assert.ok(html.includes(fileUrl.replace(/&/g, "&amp;")), "文件下载链接应带 download=1");
+    // 附件在列表里只显示轻量摘要，不铺图片 / 文件明细
+    assert.match(text, /附件 2 个/);
+    assert.ok(!html.includes("<img"), "列表卡片不渲染附件图片");
+    assert.doesNotMatch(text, /盘面截图\.png/);
+    assert.doesNotMatch(text, /交割单\.pdf/);
+
+    assertNoNestedInteractive(html);
   });
 });
 
-test("附件区去重：正文已内嵌的图片不重复渲染缩略图；未引用图片和文件附件保留；隐私模式同样过滤", async () => {
-  await withRenderer(async (r) => {
-    const { MemoryRouter } = await r.load("react-router-dom");
-    const { NoteCard } = await r.load("/src/verticals/finance/reviewNotes/NoteCard.tsx");
-    const noteAssets = await r.load("/src/verticals/finance/lib/noteAssets.ts");
-    const imgUrl = noteAssets.noteAssetUrl(IMG_ID);
-    const img2Url = noteAssets.noteAssetUrl(IMG2_ID);
-    const fileUrl = noteAssets.noteAssetUrl(FILE_ID, { download: true });
-    const render = (note: Note, hide = false) => r.html(
-      () => createElement(MemoryRouter, null, createElement(NoteCard, { note, floor: "#001", hide })), {},
-    );
-
-    // 1) 只嵌入了 IMG_ID：正文渲染一次内嵌图，附件区不再出现同一张图的缩略图；文件附件仍保留
-    const embeddedOnly = makeNote({
-      content: `![盘面](note-asset:${IMG_ID})`,
-      refs: [], tags: [],
-      attachments: [
-        { id: IMG_ID, name: "盘面截图.png", kind: "image", size: 2048 },
-        { id: FILE_ID, name: "交割单.pdf", kind: "file", size: 4096 },
-      ],
-    });
-    const html1 = render(embeddedOnly);
-    assert.equal((html1.match(new RegExp(`src="${imgUrl}"`, "g")) ?? []).length, 1, "同一张内嵌图只渲染一次");
-    assert.ok(html1.includes('alt="盘面"'), "正文内嵌图片正常显示");
-    assert.ok(!html1.includes(`<a href="${imgUrl}"`), "附件区不再为已内嵌图片渲染缩略图链接");
-    assert.match(textOf(html1), /交割单\.pdf/);
-    assert.ok(html1.includes(fileUrl.replace(/&/g, "&amp;")), "文件附件下载链接保留");
-
-    // 2) 未在正文引用的 IMG2 仍显示在附件区；正文内嵌图也正常
-    const mixed = makeNote({
-      content: `![盘面](note-asset:${IMG_ID})`,
-      refs: [], tags: [],
-      attachments: [
-        { id: IMG_ID, name: "盘面截图.png", kind: "image", size: 2048 },
-        { id: IMG2_ID, name: "持仓截图.png", kind: "image", size: 1024 },
-      ],
-    });
-    const html2 = render(mixed);
-    assert.equal((html2.match(new RegExp(`src="${imgUrl}"`, "g")) ?? []).length, 1, "内嵌图不重复");
-    assert.equal((html2.match(new RegExp(`src="${img2Url}"`, "g")) ?? []).length, 1, "未引用图片显示缩略图");
-    assert.ok(html2.includes(`<a href="${img2Url}"`), "未引用图片在附件区有链接");
-    assert.ok(html2.includes('alt="持仓截图.png"'), "未引用图片缩略图使用附件名");
-
-    // 3) 所有图片都已内嵌且没有文件：附件区整块不渲染
-    const allEmbedded = makeNote({
-      content: `![盘面](note-asset:${IMG_ID})\n![持仓](note-asset:${IMG2_ID})`,
-      refs: [], tags: [],
-      attachments: [
-        { id: IMG_ID, name: "盘面截图.png", kind: "image", size: 2048 },
-        { id: IMG2_ID, name: "持仓截图.png", kind: "image", size: 1024 },
-      ],
-    });
-    const html3 = render(allEmbedded);
-    assert.ok(!html3.includes(`<a href="${imgUrl}"`));
-    assert.ok(!html3.includes(`<a href="${img2Url}"`));
-    assert.equal((html3.match(/<img/g) ?? []).length, 2, "只剩正文内嵌的两张图");
-
-    // 4) 隐私模式：正文内嵌图变隐藏说明；附件区说明只统计未引用的图片（1 个），不重复提醒已内嵌那张
-    const htmlHide = render(mixed, true);
-    assert.ok(!htmlHide.includes("<img"), "隐私模式不渲染任何图片");
-    const textHide = textOf(htmlHide);
-    assert.match(textHide, /\[图片已隐藏：盘面\]/);
-    assert.match(textHide, /隐私模式下不显示图片附件（共 1 个）/);
-    assert.doesNotMatch(textHide, /共 2 个/);
-
-    // 全部已内嵌时隐私模式只在正文显示隐藏说明，附件区不再出现图片附件提示
-    const textHideAll = textOf(render(allEmbedded, true));
-    assert.match(textHideAll, /\[图片已隐藏：盘面\]/);
-    assert.match(textHideAll, /\[图片已隐藏：持仓\]/);
-    assert.doesNotMatch(textHideAll, /隐私模式下不显示图片附件/);
-  });
-});
-
-test("精简模式：全局精简或卡片 layout:compact 默认只显示标题 + 标签，但可展开正文", async () => {
+test("引用摘要：超过 2 个股票显示 +N；精简模式折叠时只保留标题 + 标签，可展开正文", async () => {
   await withRenderer(async (r) => {
     const { MemoryRouter } = await r.load("react-router-dom");
     const { NoteCard } = await r.load("/src/verticals/finance/reviewNotes/NoteCard.tsx");
     const { ReviewNotesView } = await r.load("/src/verticals/finance/reviewNotes/ReviewNotesView.tsx");
+
+    const manyStocks = makeNote({
+      id: "n-many",
+      refs: [
+        { type: "stock", symbol: "600519", name: "贵州茅台" },
+        { type: "stock", symbol: "300308", name: "中际旭创" },
+        { type: "stock", symbol: "000001", name: "平安银行" },
+        { type: "stock", symbol: "600036", name: "招商银行" },
+      ],
+      attachments: [],
+      layout: "full",
+    });
+    const manyText = textOf(r.html(() => createElement(MemoryRouter, null, createElement(NoteCard, { note: manyStocks, floor: "#002" })), {}));
+    assert.match(manyText, /贵州茅台 600519/);
+    assert.match(manyText, /中际旭创 300308/);
+    assert.doesNotMatch(manyText, /平安银行 000001/, "最多只显示 2 个股票 chip");
+    assert.match(manyText, /\+2/);
 
     const compactNote = makeNote({ layout: "compact" });
     const cardHtml = r.html(() => createElement(MemoryRouter, null, createElement(NoteCard, { note: compactNote, floor: "#001", trades: [trade] })), {});
@@ -175,8 +150,25 @@ test("精简模式：全局精简或卡片 layout:compact 默认只显示标题 
     assert.match(cardText, /2026-01-01 复盘 · 高位分歧/);
     assert.match(cardText, /#大盘/);
     assert.match(cardText, /展开正文/);
+    assert.match(cardHtml, /aria-expanded="false"/);
     assert.doesNotMatch(cardText, /今日 大盘 震荡/, "compact 卡片默认不显示正文");
     assert.doesNotMatch(cardText, /贵州茅台 600519/, "compact 卡片默认只展示标题 + 标签");
+    assert.doesNotMatch(cardText, /附件 2 个/);
+    assert.doesNotMatch(cardText, /阅读全文/);
+    assert.match(cardHtml, /href="\/review-notes\/n1"/, "折叠时标题仍可点进阅读页");
+
+    // 空正文的精简卡片：不显示「展开正文」（没有可展开的内容）
+    const emptyCompact = makeNote({ layout: "compact", content: "" });
+    const emptyCompactHtml = r.html(
+      () => createElement(MemoryRouter, null, createElement(NoteCard, { note: emptyCompact, floor: "#003" })),
+      {},
+    );
+    const emptyCompactText = textOf(emptyCompactHtml);
+    assert.match(emptyCompactText, /2026-01-01 复盘 · 高位分歧/);
+    assert.match(emptyCompactText, /#大盘/);
+    assert.doesNotMatch(emptyCompactText, /展开正文/);
+    assert.doesNotMatch(emptyCompactText, /收起正文/);
+    assert.doesNotMatch(emptyCompactHtml, /aria-expanded=/);
 
     const fullNote = makeNote({ layout: "full" });
     const viewHtml = r.html(() => createElement(MemoryRouter, null, createElement(ReviewNotesView, {
@@ -186,10 +178,11 @@ test("精简模式：全局精简或卡片 layout:compact 默认只显示标题 
     assert.match(viewText, /展开正文/);
     assert.match(viewText, /#大盘/);
     assert.doesNotMatch(viewText, /今日 大盘 震荡/, "全局精简不显示正文");
+    assertNoNestedInteractive(viewHtml);
   });
 });
 
-test("隐私模式：正文金额 / 股数遮成 ••••，图片附件不显示并给出说明", async () => {
+test("隐私模式：标题 / 正文金额与股数遮成 ••••，卡片不渲染图片并提示图片已隐藏", async () => {
   await withRenderer(async (r) => {
     const { MemoryRouter } = await r.load("react-router-dom");
     const { NoteCard } = await r.load("/src/verticals/finance/reviewNotes/NoteCard.tsx");
@@ -198,23 +191,26 @@ test("隐私模式：正文金额 / 股数遮成 ••••，图片附件不�
       title: "复盘：成本 1500 元",
       refs: [],
       tags: [],
+      attachments: [{ id: IMG_ID, name: "持仓截图.png", kind: "image", size: 1024 }],
     });
     const html = r.html(() => createElement(MemoryRouter, null, createElement(NoteCard, { note, floor: "#001", hide: true })), {});
     const text = textOf(html);
     assert.match(text, /••••/);
     assert.doesNotMatch(text, /成本 1500/);
     assert.doesNotMatch(text, /100 股/);
+    assert.match(text, /复盘：成本 •••• 元/);
     assert.match(text, /成本 •••• 元/);
     assert.match(text, /持有 •••• 股/);
     assert.match(text, /现价 1700/, "公开现价不遮");
     assert.match(text, /\+13\.3%/, "百分比不遮");
-    assert.ok(!html.includes("<img"), "隐私模式不渲染附件图片");
+    assert.match(text, /附件 1 个/);
+    assert.match(text, /图片已隐藏/);
+    assert.ok(!html.includes("<img"), "列表卡片本就不渲染附件图片");
     assert.ok(!html.includes(IMG_ID), "隐私模式不输出图片地址");
-    assert.match(text, /隐私模式下不显示图片附件/);
   });
 });
 
-test("Markdown：note-asset 图片 / 附件链接放行，远程图片不加载，危险协议被拒", async () => {
+test("Markdown：note-asset 图片 / 附件链接放行，远程图片不加载，危险协议被拒，排版使用 note-prose", async () => {
   await withRenderer(async (r) => {
     const { MemoryRouter } = await r.load("react-router-dom");
     const { NoteMarkdown, noteUrlTransform } = await r.load("/src/verticals/finance/reviewNotes/NoteMarkdown.tsx");
@@ -232,6 +228,7 @@ test("Markdown：note-asset 图片 / 附件链接放行，远程图片不加载�
     const html = r.html(() => createElement(MemoryRouter, null, createElement(NoteMarkdown, { content })), {});
     const text = textOf(html);
 
+    assert.match(html, /class="[^"]*note-prose[^"]*text-foreground/);
     assert.ok(html.includes(`src="${imgUrl}"`), `note-asset 图片必须映射为 noteAssetUrl，实际：${html}`);
     assert.match(html, /alt="盘面"/);
     assert.ok(html.includes(fileUrl.replace(/&/g, "&amp;")), "note-asset 链接使用 download=true 地址");
@@ -244,6 +241,10 @@ test("Markdown：note-asset 图片 / 附件链接放行，远程图片不加载�
     assert.doesNotMatch(html, /tracker\.example/, "远程图片不发请求、不出现地址");
     assert.match(text, /\[图片未加载：远程\]/);
 
+    // 传入紧凑类名时只追加，不破坏 note-prose
+    const compactHtml = r.html(() => createElement(MemoryRouter, null, createElement(NoteMarkdown, { content: "预览正文", className: "note-prose-compact" })), {});
+    assert.match(compactHtml, /class="[^"]*note-prose[^"]*note-prose-compact/);
+
     // urlTransform 纯函数：只放行 http(s)、站内 /、note-asset:
     assert.equal(noteUrlTransform(`note-asset:${MD_IMG_ID}`), `note-asset:${MD_IMG_ID}`);
     assert.equal(noteUrlTransform("javascript:alert(1)"), "");
@@ -254,7 +255,7 @@ test("Markdown：note-asset 图片 / 附件链接放行，远程图片不加载�
   });
 });
 
-test("空状态与筛选：无笔记 CTA、无匹配 CTA、标签与关键词筛选、楼层号稳定", async () => {
+test("空状态与筛选：无笔记 CTA、无匹配 CTA、标签与关键词筛选、楼层号稳定、统计文案", async () => {
   await withRenderer(async (r) => {
     const { MemoryRouter } = await r.load("react-router-dom");
     const { ReviewNotesView } = await r.load("/src/verticals/finance/reviewNotes/ReviewNotesView.tsx");
@@ -262,10 +263,13 @@ test("空状态与筛选：无笔记 CTA、无匹配 CTA、标签与关键词筛
       () => createElement(MemoryRouter, null, createElement(ReviewNotesView, props)), {},
     );
 
-    const emptyText = textOf(render({ notes: [] }));
+    const emptyHtml = render({ notes: [] });
+    const emptyText = textOf(emptyHtml);
     assert.match(emptyText, /还没有复盘笔记/);
     assert.match(emptyText, /写第一条复盘笔记/);
     assert.match(emptyText, /共 0 条复盘笔记/);
+    assert.match(emptyText, /写复盘笔记/);
+    assert.match(emptyText, /刷新/);
 
     const n1 = makeNote({ id: "n1", title: "第一篇", ts: 1000, tags: ["大盘"], refs: [{ type: "stock", symbol: "600519", name: "贵州茅台" }], pinned: false });
     const n2 = makeNote({ id: "n2", title: "第二篇", ts: 2000, tags: ["情绪"], refs: [], pinned: false, reviewDate: "2026-01-02" });
@@ -275,14 +279,19 @@ test("空状态与筛选：无笔记 CTA、无匹配 CTA、标签与关键词筛
     const filteredText = textOf(render({ notes: [n1, n2, n3, nonReview], q: "不存在的关键词" }));
     assert.match(filteredText, /没有符合条件的笔记/);
     assert.match(filteredText, /清除筛选/);
+    assert.match(filteredText, /共 3 条复盘笔记 · 已筛选 0 条/);
 
     const listHtml = render({ notes: [n1, n2, n3, nonReview], selectedTags: ["大盘"] });
     const listText = textOf(listHtml);
     assert.doesNotMatch(listText, /今日要点记录/, "只展示复盘类笔记");
-    assert.match(listText, /共 3 条复盘笔记，当前显示 2 条/);
+    assert.match(listText, /共 3 条复盘笔记 · 已筛选 2 条/);
     assert.match(listText, /第一篇/);
     assert.match(listText, /第三篇/);
     assert.doesNotMatch(listText, /第二篇/);
+    assert.match(listHtml, /aria-pressed="true"[^>]*>#大盘/);
+    assert.match(listHtml, /aria-label="搜索复盘笔记"/);
+    assert.match(listHtml, /aria-label="排序"/);
+    assert.match(listHtml, /aria-label="显示密度"/);
 
     // 置顶永远在前；楼层号按创建时间升序且不随筛选改变
     const allText = textOf(render({ notes: [n1, n2, n3, nonReview], sort: "new" }));
@@ -293,7 +302,7 @@ test("空状态与筛选：无笔记 CTA、无匹配 CTA、标签与关键词筛
   });
 });
 
-test("纯函数：筛选 / 标签计数 / 楼层号 / 排序 / URL 预填", () => {
+test("纯函数：筛选 / 标签计数 / 楼层号 / 排序 / URL 预填 / 旧地址跳转 / 字数与阅读时长", () => {
   const n1 = makeNote({ id: "n1", title: "茅台复盘", ts: 1000, tags: ["a", "b"], refs: [{ type: "stock", symbol: "600519", name: "贵州茅台" }], reviewDate: "2026-01-01", pinned: false });
   const n2 = makeNote({ id: "n2", title: "APPLE 复盘", ts: 2000, tags: ["b"], refs: [{ type: "stock", symbol: "AAPL", name: "Apple" }], reviewDate: "2026-01-02", pinned: false });
   const n3 = makeNote({ id: "n3", title: "无标签", ts: 1000, tags: [], refs: [], reviewDate: "", pinned: false });
@@ -337,13 +346,33 @@ test("纯函数：筛选 / 标签计数 / 楼层号 / 排序 / URL 预填", () =
     { type: "stock", symbol: "00700.HK" },
     { type: "trade", trade_id: "t1" },
   ]);
+
+  // 旧地址兼容：?new=1 保留预填参数（不带 q/tag）；?note=<id> 跳阅读页
+  assert.equal(
+    legacyReviewNoteTarget("?new=1&date=2026-01-02&stock=600519&stock=sh600519&trade=t1&q=abc&tag=大盘"),
+    "/review-notes/new?date=2026-01-02&stock=600519&stock=sh600519&trade=t1",
+  );
+  assert.equal(legacyReviewNoteTarget("?new=1"), "/review-notes/new");
+  assert.equal(legacyReviewNoteTarget("?note=n1&q=abc"), "/review-notes/n1");
+  assert.equal(legacyReviewNoteTarget("?note=n%2F2"), "/review-notes/n%2F2");
+  assert.equal(legacyReviewNoteTarget("?note="), null);
+  assert.equal(legacyReviewNoteTarget("?q=abc&tag=大盘"), null);
+  assert.equal(legacyReviewNoteTarget(""), null);
+  assert.equal(reviewNotePath("n1"), "/review-notes/n1");
+  assert.equal(reviewNotePath("a/b"), "/review-notes/a%2Fb");
+  assert.equal(reviewNoteEditPath("n1"), "/review-notes/n1/edit");
+
+  // 字数与阅读时长
+  assert.equal(noteReadingMinutes(""), 0);
+  assert.equal(noteCharCount("## 标题\n\n**正文** `code`"), [..."标题正文code"].length);
+  assert.equal(noteReadingMinutes("短复盘"), 1);
+  assert.ok(noteReadingMinutes("复盘内容。".repeat(200)) >= 2);
 });
 
-test("分享图弹窗与编辑弹窗首屏：控件、文字版与隐私遮罩", async () => {
+test("分享图弹窗：控件、文字版与隐私遮罩", async () => {
   await withRenderer(async (r) => {
     const { MemoryRouter } = await r.load("react-router-dom");
     const { ShareImageDialog } = await r.load("/src/verticals/finance/reviewNotes/ShareImageDialog.tsx");
-    const { NoteEditor } = await r.load("/src/verticals/finance/reviewNotes/NoteEditor.tsx");
 
     const note = makeNote({
       content: "今日复盘：成本 1500 元，持有 100 股。",
@@ -365,34 +394,5 @@ test("分享图弹窗与编辑弹窗首屏：控件、文字版与隐私遮罩",
     assert.match(shareText, /含 2 条交易记录引用/);
     assert.doesNotMatch(shareText, /2026-01-01 买入/, "分享图不展示交易明细");
     assert.match(shareText, /仅供复盘记录，不构成投资建议/);
-
-    const editorHtml = r.html(() => createElement(MemoryRouter, null, createElement(NoteEditor, {
-      note, tagSuggestions: ["大盘", "情绪", "新标签"], initialDate: "2026-01-03",
-    })), {});
-    const editorText = textOf(editorHtml);
-    assert.match(editorHtml, /role="dialog"/);
-    assert.match(editorHtml, /aria-modal="true"/);
-    assert.match(editorText, /编辑复盘笔记/);
-    assert.match(editorText, /标题/);
-    assert.match(editorText, /复盘日/);
-    assert.match(editorText, /标签/);
-    assert.match(editorText, /引用股票 \/ 交易/);
-    assert.match(editorText, /上传图片/);
-    assert.match(editorText, /上传文件/);
-    assert.match(editorText, /置顶/);
-    assert.match(editorText, /仅标题\+标签/);
-    assert.match(editorHtml, /aria-label="二级标题"/);
-    assert.match(editorHtml, /title="二级标题"/);
-    assert.match(editorHtml, /aria-label="插入图片"/);
-    assert.match(editorHtml, /aria-label="插入引用"/);
-    assert.match(editorText, /保存复盘笔记/);
-    assert.match(editorText, /已有标签/);
-    assert.match(editorText, /#大盘/);
-    assert.match(editorText, /#新标签/);
-    assert.match(editorText, /2\.0 KB/);
-    assert.match(editorText, /交易记录/, "已有交易引用回显");
-    assert.match(editorHtml, /aria-label="移除引用 t1"/);
-    assert.match(editorHtml, /aria-label="粗体"/);
-    assert.match(editorHtml, /title="粗体"/);
   });
 });

@@ -49,3 +49,20 @@ export const LONG_CONTENT_CHARS = 520;
 export function isLongContent(content: string): boolean {
   return [...String(content ?? "")].length > LONG_CONTENT_CHARS || String(content ?? "").split("\n").length > 12;
 }
+
+/** 估算正文字数（去掉 Markdown 标记与空白后的字符数，用于阅读页元信息与阅读时长） */
+export function noteCharCount(content: string): number {
+  const text = String(content ?? "")
+    .replace(/```[\s\S]*?```/g, (block) => block.replace(/^```[^\n]*\n?|```$/gm, ""))
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[#>*_`~|\-]+/g, " ")
+    .replace(/\s+/g, "");
+  return [...text].length;
+}
+
+/** 阅读时长（分钟，按每分钟约 350 字估算；空正文返回 0） */
+export function noteReadingMinutes(content: string): number {
+  const n = noteCharCount(content);
+  return n > 0 ? Math.max(1, Math.round(n / 350)) : 0;
+}

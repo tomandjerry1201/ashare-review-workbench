@@ -1,54 +1,59 @@
 /**
- * 复盘笔记页面（/review-notes）：URL 保存筛选与预填状态，卡片 / 编辑弹窗 / 分享图分开。
+ * 复盘笔记列表页（/review-notes）：URL 保存筛选状态，卡片列表 / 分享图分开。
+ * 编辑与阅读是独立页面（/review-notes/new、/review-notes/:id/edit、/review-notes/:id）。
+ * 旧的 `?new=1...`、`?note=<id>` 地址在这里兼容跳转到新路径。
  * 页面上下文只把数量、标题、标签、复盘日给 AI；正文与交易引用明细不发给模型。
  */
-import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { usePrivacyMode } from "@/hooks/usePrivacyMode";
 import { useAiPage } from "../../../core/ai/pageContext";
 import {
   deleteNote,
   hydrateNotes,
-  isValidReviewDate,
   loadNotes,
   saveReviewNote,
   type Note,
-  type NoteRef,
 } from "@/lib/notes";
 import { cachedTrades, loadTrades, type TradeRecord } from "@/lib/ledgerTrade";
 import { ReviewNotesView } from "../reviewNotes/ReviewNotesView";
-import { NoteEditor } from "../reviewNotes/NoteEditor";
 import { ShareImageDialog } from "../reviewNotes/ShareImageDialog";
 import {
   floorNumbers,
+  legacyReviewNoteTarget,
   readReviewQuery,
-  refsFromQuery,
+  reviewNoteEditPath,
+  reviewNotePath,
   reviewNotesOf,
-  tagCounts,
   type ReviewDensity,
   type ReviewSort,
 } from "../reviewNotes/filter";
-import { localTodayIso } from "../reviewNotes/format";
 
 export { ReviewNotesView } from "../reviewNotes/ReviewNotesView";
 export { NoteCard } from "../reviewNotes/NoteCard";
 export { NoteMarkdown } from "../reviewNotes/NoteMarkdown";
+export { NoteDetailView } from "../reviewNotes/NoteDetailView";
 export { NoteEditor } from "../reviewNotes/NoteEditor";
 export { ShareImageDialog } from "../reviewNotes/ShareImageDialog";
 export { RefPicker, RefPickerView } from "../reviewNotes/RefPicker";
 export { markdownBlocks, reviewShareText, drawReviewCard } from "../reviewNotes/shareCard";
 
-interface EditorState {
-  key: string;
-  note: Note | null;
-  initialDate?: string;
-  initialRefs?: NoteRef[];
+/** 旧地址兼容：/review-notes?new=1... 与 ?note=<id> 在渲染列表前先跳到新页面 */
+export function ReviewNotes() {
+  const { search } = useLocation();
+  const legacyTarget = legacyReviewNoteTarget(search);
+  if (legacyTarget) return <Navigate replace to={legacyTarget} />;
+  return <ReviewNotesPage />;
 }
 
-export function ReviewNotes() {
+function ReviewNotesPage() {
   const { on: hide } = usePrivacyMode();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [params, setParams] = useSearchParams();
   const query = readReviewQuery(params);
+  const initialNotice = (location.state as { notice?: unknown } | null)?.notice;
+  const initialNoticeText = typeof initialNotice === "string" ? initialNotice : "";
 
   const [notes, setNotes] = useState<Note[]>(() => loadNotes());
   const [trades, setTrades] = useState<TradeRecord[]>(() => cachedTrades());
@@ -57,10 +62,8 @@ export function ReviewNotes() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
   const [actionError, setActionError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [editor, setEditor] = useState<EditorState | null>(null);
+  const [notice, setNotice] = useState(initialNoticeText);
   const [shareNote, setShareNote] = useState<Note | null>(null);
-  const openedNewRef = useRef(false);
 
   const updateParams = (mutate: (next: URLSearchParams) => void) => {
     setParams((prev) => {
@@ -70,16 +73,7 @@ export function ReviewNotes() {
     }, { replace: true });
   };
 
-  const clearNewPrefillParams = () => {
-    updateParams((next) => {
-      next.delete("new");
-      next.delete("date");
-      next.delete("stock");
-      next.delete("trade");
-    });
-  };
-
-  // 交易引用只用于卡片显示标签（找不到交易时显示「交易记录已删除」）
+  // 交易引用只用于卡片摘要（找不到交易时显示缺失提示）
   useEffect(() => {
     let alive = true;
     const ctl = new AbortController();
@@ -96,56 +90,8 @@ export function ReviewNotes() {
     };
   }, []);
 
-  const openNewEditor = () => {
-    const refs = refsFromQuery(query.stock, query.trade);
-    const date = isValidReviewDate(query.date) ? query.date : localTodayIso();
-    setEditor({
-      key: `new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      note: null,
-      initialDate: date,
-      initialRefs: refs,
-    });
-    clearNewPrefillParams();
-  };
-
-  // ?new=1 打开新笔记弹窗（清理 new 等参数但保留 q / tag 筛选）
-  useEffect(() => {
-    if (!query.openNew) {
-      openedNewRef.current = false;
-      return;
-    }
-    if (openedNewRef.current) return;
-    openedNewRef.current = true;
-    const refs = refsFromQuery(query.stock, query.trade);
-    const date = isValidReviewDate(query.date) ? query.date : localTodayIso();
-    setEditor({
-      key: `new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      note: null,
-      initialDate: date,
-      initialRefs: refs,
-    });
-    updateParams((next) => {
-      next.delete("new");
-      next.delete("date");
-      next.delete("stock");
-      next.delete("trade");
-    });
-    // query 的字段由 URL 驱动，只需在 new=1 出现时触发一次
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query.openNew]);
-
-  // ?note=<id> 高亮并滚到对应卡片
-  useEffect(() => {
-    if (!query.highlightId || typeof document === "undefined") return;
-    const el = document.getElementById(`review-note-${query.highlightId}`);
-    if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-  }, [query.highlightId, notes]);
-
   const reviewNotes = reviewNotesOf(notes);
   const floors = floorNumbers(notes);
-  const suggestions = tagCounts(notes).map((c) => c.tag);
 
   const aiContext = reviewNotes.length
     ? `复盘笔记（本地，共 ${reviewNotes.length} 条）：\n` +
@@ -192,16 +138,6 @@ export function ReviewNotes() {
       next.delete("q");
       next.delete("tag");
     });
-  };
-
-  const onEdit = (note: Note) => {
-    setEditor({ key: `edit-${note.id}-${Date.now()}`, note });
-  };
-
-  const onSaved = (saved: Note) => {
-    setEditor(null);
-    setNotes(loadNotes());
-    setNotice(`已保存「${saved.title}」`);
   };
 
   const onRefresh = async () => {
@@ -290,27 +226,15 @@ export function ReviewNotes() {
         onClearFilters={onClearFilters}
         onSortChange={setSort}
         onDensityChange={setDensity}
-        onCreate={openNewEditor}
+        onCreate={() => navigate("/review-notes/new")}
         onRefresh={() => void onRefresh()}
-        onEdit={onEdit}
+        onOpen={(note) => navigate(reviewNotePath(note.id))}
+        onEdit={(note) => navigate(reviewNoteEditPath(note.id))}
         onPin={(n) => void onPin(n)}
         onDelete={(n) => void onDelete(n)}
         onShare={(n) => setShareNote(n)}
         onCopy={(n) => void onCopy(n)}
       />
-
-      {editor && (
-        <NoteEditor
-          key={editor.key}
-          note={editor.note}
-          initialDate={editor.initialDate}
-          initialRefs={editor.initialRefs}
-          tagSuggestions={suggestions}
-          hide={hide}
-          onClose={() => setEditor(null)}
-          onSaved={onSaved}
-        />
-      )}
 
       {shareNote && (
         <ShareImageDialog

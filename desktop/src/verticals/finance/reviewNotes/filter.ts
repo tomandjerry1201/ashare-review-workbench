@@ -124,6 +124,53 @@ export function refsFromQuery(stockValues: string[], tradeValues: string[]): Not
   return cleanNoteRefs(raw);
 }
 
+/** 展示用引用列表：容错旧记录顶层的 symbol 字段，并清洗引用 */
+export function displayRefsOf(note: Pick<Note, "refs" | "symbol">): NoteRef[] {
+  const refs = cleanNoteRefs(note.refs);
+  if (note.symbol && !refs.some((r) => r.type === "stock")) {
+    const legacy = cleanNoteRefs([{ type: "stock", symbol: note.symbol }]);
+    if (legacy.length) return [...legacy, ...refs];
+  }
+  return refs;
+}
+
+/** 复盘笔记阅读页 / 编辑页地址（统一在这里编码 id，避免各处漏 encode） */
+export function reviewNotePath(id: string): string {
+  return `/review-notes/${encodeURIComponent(String(id ?? "").trim())}`;
+}
+
+export function reviewNoteEditPath(id: string): string {
+  return `${reviewNotePath(id)}/edit`;
+}
+
+/**
+ * 旧地址兼容：把 `/review-notes?new=1&date=&stock=&trade=` 与 `/review-notes?note=<id>`
+ * 映射到新的独立页面地址。返回 null 表示不是旧地址，按列表页正常渲染。
+ *
+ * - `?new=1...` → `/review-notes/new?date=...&stock=...&trade=...`（只保留预填参数，q/tag 不带）
+ * - `?note=<id>` → `/review-notes/<id>`（不带 q/tag）
+ */
+export function legacyReviewNoteTarget(search: string): string | null {
+  const raw = String(search ?? "");
+  const params = new URLSearchParams(raw.startsWith("?") ? raw.slice(1) : raw);
+  if (params.get("new") === "1") {
+    const next = new URLSearchParams();
+    const date = (params.get("date") ?? "").trim();
+    if (date) next.set("date", date);
+    for (const key of ["stock", "trade"] as const) {
+      for (const value of params.getAll(key)) {
+        const v = value.trim();
+        if (v) next.append(key, v);
+      }
+    }
+    const qs = next.toString();
+    return `/review-notes/new${qs ? `?${qs}` : ""}`;
+  }
+  const noteId = (params.get("note") ?? "").trim();
+  if (noteId) return reviewNotePath(noteId);
+  return null;
+}
+
 export function refKey(ref: NoteRef): string {
   return ref.type === "stock" ? `stock:${ref.symbol}` : `trade:${ref.trade_id}`;
 }

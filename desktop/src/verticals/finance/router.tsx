@@ -34,6 +34,10 @@ export const router = createBrowserRouter([
       { path: "/trade/:id", lazy: async () => ({ Component: (await import("@/pages/TradeDetail")).TradeDetail }) },
       { path: "/daily-review", lazy: async () => ({ Component: (await import("@/pages/DailyReview")).DailyReview }) },
       { path: "/review-notes", lazy: async () => ({ Component: (await import("@/pages/ReviewNotes")).ReviewNotes }) },
+      // 静态段 /new 放在 /:id 之前；/review-notes/:id/edit 与 /review-notes/:id 不冲突
+      { path: "/review-notes/new", lazy: async () => ({ Component: (await import("@/pages/ReviewNoteEditor")).ReviewNoteEditor }) },
+      { path: "/review-notes/:id/edit", lazy: async () => ({ Component: (await import("@/pages/ReviewNoteEditor")).ReviewNoteEditor }) },
+      { path: "/review-notes/:id", lazy: async () => ({ Component: (await import("@/pages/ReviewNoteDetail")).ReviewNoteDetail }) },
       { path: "/lhb", element: <Moved to="/lhb/daily" /> },
       { path: "/lhb/:tab", lazy: async () => ({ Component: (await import("@/pages/Lhb")).Lhb }) },
       { path: "/intel", lazy: async () => ({ Component: (await import("@/pages/Intel")).Intel }) },

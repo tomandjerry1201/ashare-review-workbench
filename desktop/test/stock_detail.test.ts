@@ -84,7 +84,7 @@ test("个股详情纯展示:头部名称/代码/市场、操作链接、行情�
       assert.ok(text.includes(s), `应出现「${s}」`);
     }
     assert.match(html, /href="\/research\?symbol=600519"/);
-    assert.match(html, /href="\/review-notes\?new=1&amp;stock=600519"/);
+    assert.match(html, /href="\/review-notes\/new\?stock=600519"/);
 
     // 行情指标(全部非空) + fetched_at / stale 提示
     for (const s of ["现价", "1500.00", "涨跌幅", "+2.50%", "昨收", "1463.41", "市盈率TTM", "25.00",
@@ -101,8 +101,8 @@ test("个股详情纯展示:头部名称/代码/市场、操作链接、行情�
     assert.match(text, /2026-12-29/);
     assert.doesNotMatch(text, /别的股票/);
     assert.doesNotMatch(text, /交易引用不是股票/);
-    assert.match(html, /href="\/review-notes\?note=n1"/);
-    assert.match(html, /href="\/review-notes\?note=n2"/);
+    assert.match(html, /href="\/review-notes\/n1"/);
+    assert.match(html, /href="\/review-notes\/n2"/);
 
     // 我的相关交易:只显示 600519 的两笔,链接到 /trade/:id,来源徽标 title 完整
     assert.match(text, /共 2 笔/);

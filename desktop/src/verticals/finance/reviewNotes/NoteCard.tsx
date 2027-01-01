@@ -1,28 +1,39 @@
 /**
- * 复盘笔记卡片（纯展示，SSR 可测；数据与回调全由外部传入）。
+ * 复盘笔记列表卡片（编辑部式楼层摘要，纯展示，SSR 可测；数据与回调全由外部传入）。
  *
- * - 全局精简 / 卡片 layout:"compact" → 默认只显示标题 + 标签，可点「展开正文」；
+ * - 完整模式：元信息 → 标题 → 正文预览（3-4 行 + 渐隐 + 阅读全文）→ 标签 / 引用 / 附件摘要 → 操作；
+ * - 全局精简或卡片 layout:"compact" → 默认只显示标题 + 标签，可点「展开正文」；
+ * - 标题 / 阅读全文 / 阅读 / 编辑都是链接，卡片本身不是 <a>，避免嵌套交互；
  * - 标签始终显示，点击按标签筛选（aria-pressed）；
- * - 引用：股票用 StockLink 跳 /stock/:symbol，交易用 Link 跳 /trade/:id；找不到交易显示「交易记录已删除」不可点；
- * - 隐私模式：标题 / 正文 / 交易标签过 maskPrivateText，图片附件不显示。
+ * - 引用摘要：最多 2 个股票 chip，交易引用只显示数量与缺失提示；
+ * - 隐私模式：标题 / 正文过 maskPrivateText；卡片不渲染附件图片。
  */
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Copy, FileText, Pencil, Pin, PinOff, Share2, Trash2 } from "lucide-react";
-import { GlassCard } from "@/components/ui/GlassCard";
+import {
+  ArrowRight,
+  BookOpen,
+  Copy,
+  Link2,
+  Paperclip,
+  Pencil,
+  Pin,
+  PinOff,
+  ReceiptText,
+  Share2,
+  Trash2,
+} from "lucide-react";
 import { StockLink } from "@/components/StockLink";
-import { cleanNoteRefs, type Note, type NoteRef } from "@/lib/notes";
-import { tradeRefLabel, type TradeRecord } from "@/lib/ledgerTrade";
-import { noteAssetUrl } from "@/lib/noteAssets";
+import type { Note } from "@/lib/notes";
+import type { TradeRecord } from "@/lib/ledgerTrade";
 import { maskPrivateText } from "@/lib/privacy";
 import { cn } from "@/lib/utils";
 import { NoteMarkdown } from "./NoteMarkdown";
-import { formatBeijingDateTime, formatBytes, isLongContent } from "./format";
-import { imageAttachmentsForStrip } from "./attachments";
-import type { ReviewDensity } from "./filter";
+import { formatBeijingDateTime } from "./format";
+import { displayRefsOf, reviewNoteEditPath, reviewNotePath, type ReviewDensity } from "./filter";
 
 const ACTION_BTN =
-  "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground";
+  "inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:bg-muted";
 
 export interface NoteCardProps {
   note: Note;
@@ -33,21 +44,13 @@ export interface NoteCardProps {
   selectedTags?: string[];
   hide?: boolean;
   highlight?: boolean;
+  onOpen?: (note: Note) => void;
+  onEdit?: (note: Note) => void;
   onToggleTag?: (tag: string) => void;
   onPin?: (note: Note) => void;
-  onEdit?: (note: Note) => void;
   onShare?: (note: Note) => void;
   onCopy?: (note: Note) => void;
   onDelete?: (note: Note) => void;
-}
-
-function displayRefsOf(note: Note): NoteRef[] {
-  const refs = cleanNoteRefs(note.refs);
-  if (note.symbol && !refs.some((r) => r.type === "stock")) {
-    const legacy = cleanNoteRefs([{ type: "stock", symbol: note.symbol }]);
-    if (legacy.length) return [...legacy, ...refs];
-  }
-  return refs;
 }
 
 export function NoteCard({
@@ -58,178 +61,116 @@ export function NoteCard({
   selectedTags = [],
   hide = false,
   highlight = false,
+  onOpen,
+  onEdit,
   onToggleTag,
   onPin,
-  onEdit,
   onShare,
   onCopy,
   onDelete,
 }: NoteCardProps) {
   const [expanded, setExpanded] = useState(false);
-  const [longOpen, setLongOpen] = useState(false);
 
   const shown = (text: string) => (hide ? maskPrivateText(text) : text);
   const compactCard = density === "compact" || note.layout === "compact";
   const collapsed = compactCard && !expanded;
-  const longNote = isLongContent(note.content);
   const refs = displayRefsOf(note);
+  const stockRefs = refs.filter((r): r is Extract<typeof r, { type: "stock" }> => r.type === "stock");
+  const tradeRefs = refs.filter((r): r is Extract<typeof r, { type: "trade" }> => r.type === "trade");
   const tradeMap = new Map(trades.map((t) => [t.id, t]));
+  const missingTrades = tradeRefs.filter((r) => !tradeMap.has(r.trade_id)).length;
   const attachments = note.attachments ?? [];
-  // 正文里已经内嵌的图片不在附件区重复渲染缩略图；文件附件照常列出
-  const images = imageAttachmentsForStrip(note);
-  const files = attachments.filter((a) => a.kind === "file");
+  const hiddenImages = attachments.filter((a) => a.kind === "image");
   const tags = note.tags ?? [];
   const updated = note.updatedAt && note.updatedAt !== note.ts ? note.updatedAt : null;
+  const detailHref = reviewNotePath(note.id);
+  const editHref = reviewNoteEditPath(note.id);
+  const titleId = `review-note-title-${note.id}`;
+  const hasContent = Boolean(String(note.content ?? "").trim());
+
+  const openLink = (e: React.MouseEvent) => {
+    if (!onOpen) return;
+    e.preventDefault();
+    onOpen(note);
+  };
+  const editLink = (e: React.MouseEvent) => {
+    if (!onEdit) return;
+    e.preventDefault();
+    onEdit(note);
+  };
 
   return (
-    <div id={`review-note-${note.id}`} data-note-id={note.id} className="scroll-mt-24">
-      <GlassCard className={cn("!p-0 overflow-hidden", highlight && "border-primary/70 ring-2 ring-primary/50")}>
-        <article>
-          {/* 标题与元信息 */}
-          <div className="px-4 pb-2 pt-3">
-            <div className="flex flex-wrap items-start gap-2">
-              <h2 className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-6 text-foreground">{shown(note.title)}</h2>
-              {note.pinned && (
-                <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                  <Pin className="h-3 w-3" aria-hidden="true" /> 置顶
-                </span>
-              )}
+    <article
+      id={`review-note-${note.id}`}
+      data-note-id={note.id}
+      aria-labelledby={titleId}
+      className={cn(
+        "group relative scroll-mt-24 border-b border-border/45 px-1 py-6 transition-colors last:border-b-0 sm:px-2 sm:py-7",
+        note.pinned && "pl-4 sm:pl-5",
+        note.pinned && "before:absolute before:bottom-7 before:left-0 before:top-7 before:w-[2px] before:rounded-full before:bg-primary/55",
+        highlight && "bg-primary/[0.035]",
+      )}
+    >
+      {/* 顶部元信息 */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] leading-5 text-muted-foreground">
+        {floor && (
+          <span className="font-mono text-[11px] tabular-nums tracking-tight text-muted-foreground/80">{floor}</span>
+        )}
+        {note.pinned && (
+          <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary/90">
+            <Pin className="h-3 w-3" aria-hidden="true" /> 置顶
+          </span>
+        )}
+        {note.reviewDate && <span>复盘日 {note.reviewDate}</span>}
+        {note.reviewDate && <span aria-hidden="true" className="text-muted-foreground/35">·</span>}
+        <span>记录于 {formatBeijingDateTime(note.ts)}</span>
+        {updated && (
+          <>
+            <span aria-hidden="true" className="text-muted-foreground/35">·</span>
+            <span>编辑于 {formatBeijingDateTime(updated)}</span>
+          </>
+        )}
+      </div>
+
+      {/* 标题 */}
+      <h2 className="mt-1.5">
+        <Link
+          id={titleId}
+          to={detailHref}
+          onClick={openLink}
+          className="break-words text-lg font-semibold leading-7 tracking-[-0.01em] text-foreground transition-colors hover:text-primary"
+        >
+          {shown(note.title)}
+        </Link>
+      </h2>
+
+      {/* 正文预览（精简折叠时不渲染） */}
+      {!collapsed && hasContent && (
+        <div className="mt-2.5">
+          <div className="relative max-h-[7.25rem] overflow-hidden">
+            <div className="pb-7">
+              <NoteMarkdown content={shown(note.content)} hide={hide} className="note-prose-compact" />
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-              {floor && (
-                <span className="rounded bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">{floor}</span>
-              )}
-              {note.reviewDate ? (
-                <span>复盘日 {note.reviewDate}</span>
-              ) : (
-                <span>记录于 {formatBeijingDateTime(note.ts)}</span>
-              )}
-              {note.reviewDate && <span>记录于 {formatBeijingDateTime(note.ts)}</span>}
-              {updated && <span>编辑于 {formatBeijingDateTime(updated)}</span>}
-            </div>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-9 bg-gradient-to-t from-background via-background/75 to-transparent"
+            />
           </div>
+          <Link
+            to={detailHref}
+            onClick={openLink}
+            className="mt-1 inline-flex items-center gap-1 text-[13px] font-medium text-primary/90 transition-colors hover:text-primary hover:underline hover:underline-offset-2"
+          >
+            阅读全文 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        </div>
+      )}
 
-          {/* 正文 / 引用 / 附件（精简折叠时不渲染，只留标题 + 标签） */}
-          {!collapsed && (
-            <>
-              <div className="px-4 pb-2">
-                <div className={cn(!longOpen && longNote && "max-h-72 overflow-hidden")}>
-                  <NoteMarkdown content={shown(note.content)} hide={hide} />
-                </div>
-                {longNote && (
-                  <button
-                    type="button"
-                    onClick={() => setLongOpen((v) => !v)}
-                    aria-expanded={longOpen}
-                    className="mt-1 text-xs text-primary hover:underline"
-                  >
-                    {longOpen ? "收起" : "展开全文"}
-                  </button>
-                )}
-              </div>
-
-              {refs.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 border-t border-border/30 px-4 py-2.5 text-xs">
-                  <span className="shrink-0 text-[11px] text-muted-foreground">引用</span>
-                  {refs.map((ref) => {
-                    if (ref.type === "stock") {
-                      return (
-                        <span
-                          key={`stock:${ref.symbol}`}
-                          className="inline-flex max-w-full items-center rounded-full border border-border/60 bg-muted/20 px-2 py-0.5"
-                        >
-                          <StockLink symbol={ref.symbol} name={ref.name} className="truncate text-xs">
-                            {ref.name ? `${ref.name} ${ref.symbol}` : ref.symbol}
-                          </StockLink>
-                        </span>
-                      );
-                    }
-                    const trade = tradeMap.get(ref.trade_id);
-                    if (!trade) {
-                      return (
-                        <span
-                          key={`trade:${ref.trade_id}`}
-                          className="inline-flex items-center rounded-full border border-border/60 bg-muted/20 px-2 py-0.5 text-muted-foreground"
-                        >
-                          交易记录已删除
-                        </span>
-                      );
-                    }
-                    const label = tradeRefLabel(trade);
-                    return (
-                      <span
-                        key={`trade:${ref.trade_id}`}
-                        className="inline-flex max-w-full items-center rounded-full border border-border/60 bg-muted/20 px-2 py-0.5"
-                      >
-                        <Link
-                          to={`/trade/${encodeURIComponent(ref.trade_id)}`}
-                          className="truncate hover:text-primary hover:underline underline-offset-2"
-                        >
-                          {hide ? maskPrivateText(label) : label}
-                        </Link>
-                      </span>
-                    );
-                  })}
-                </div>
-              )}
-
-              {(images.length > 0 || files.length > 0) && (
-                <div className="border-t border-border/30 px-4 py-2.5">
-                  {images.length > 0 && (
-                    hide ? (
-                      <p className="text-xs text-muted-foreground">隐私模式下不显示图片附件（共 {images.length} 个）</p>
-                    ) : (
-                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                        {images.map((att) => (
-                          <a
-                            key={att.id}
-                            href={noteAssetUrl(att.id)}
-                            target="_blank"
-                            rel="noreferrer"
-                            title={att.name}
-                            className="block overflow-hidden rounded-md border border-border/60"
-                          >
-                            <img
-                              src={noteAssetUrl(att.id)}
-                              alt={att.name}
-                              loading="lazy"
-                              className="h-28 w-full object-cover"
-                            />
-                          </a>
-                        ))}
-                      </div>
-                    )
-                  )}
-                  {files.length > 0 && (
-                    <ul className={cn("space-y-1.5", images.length > 0 && "mt-2")}>
-                      {files.map((att) => (
-                        <li
-                          key={att.id}
-                          className="flex items-center gap-2 rounded-md border border-border/60 px-2.5 py-1.5 text-xs"
-                        >
-                          <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                          <span className="min-w-0 flex-1 truncate" title={att.name}>{att.name}</span>
-                          {formatBytes(att.size) && (
-                            <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{formatBytes(att.size)}</span>
-                          )}
-                          <a
-                            href={noteAssetUrl(att.id, { download: true })}
-                            className="shrink-0 text-primary hover:underline"
-                          >
-                            下载
-                          </a>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-            </>
-          )}
-
-          {/* 标签始终显示 */}
+      {/* 底部：标签 + 引用/附件轻量摘要 / 操作 */}
+      <footer className="mt-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-2">
           {tags.length > 0 && (
-            <div className={cn("flex flex-wrap gap-1.5 px-4 pb-3 pt-2", !collapsed && "border-t border-border/30")}>
+            <div className="flex flex-wrap items-center gap-1.5">
               {tags.map((tag) => {
                 const active = selectedTags.includes(tag);
                 return (
@@ -239,10 +180,10 @@ export function NoteCard({
                     aria-pressed={active}
                     onClick={() => onToggleTag?.(tag)}
                     className={cn(
-                      "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                      "inline-flex items-center rounded-full px-2 py-0.5 text-[11.5px] transition-colors",
                       active
-                        ? "border-primary/60 bg-primary/15 text-primary"
-                        : "border-border/60 bg-muted/20 text-muted-foreground hover:border-primary/40 hover:text-foreground",
+                        ? "bg-primary/12 font-medium text-primary"
+                        : "bg-muted/45 text-muted-foreground hover:bg-muted hover:text-foreground",
                     )}
                   >
                     #{tag}
@@ -252,44 +193,106 @@ export function NoteCard({
             </div>
           )}
 
-          {/* 底部操作 */}
-          <div className="flex flex-wrap items-center gap-1 border-t border-border/40 px-4 py-2">
-            {compactCard && (
-              <button
-                type="button"
-                onClick={() => setExpanded((v) => !v)}
-                aria-expanded={expanded}
-                className="inline-flex items-center rounded-md border border-border/60 px-2 py-1 text-[11px] text-primary hover:border-primary/50"
-              >
-                {expanded ? "收起正文" : "展开正文"}
-              </button>
-            )}
-            <div className="ml-auto flex flex-wrap items-center gap-0.5">
-              <button type="button" onClick={() => onPin?.(note)} className={ACTION_BTN} title={note.pinned ? "取消置顶" : "置顶"}>
-                {note.pinned ? <PinOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Pin className="h-3.5 w-3.5" aria-hidden="true" />}
-                {note.pinned ? "取消置顶" : "置顶"}
-              </button>
-              <button type="button" onClick={() => onEdit?.(note)} className={ACTION_BTN} title="编辑">
-                <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> 编辑
-              </button>
-              <button type="button" onClick={() => onShare?.(note)} className={ACTION_BTN} title="生成分享图">
-                <Share2 className="h-3.5 w-3.5" aria-hidden="true" /> 生成分享图
-              </button>
-              <button type="button" onClick={() => onCopy?.(note)} className={ACTION_BTN} title="复制 Markdown">
-                <Copy className="h-3.5 w-3.5" aria-hidden="true" /> 复制 Markdown
-              </button>
-              <button
-                type="button"
-                onClick={() => onDelete?.(note)}
-                className={cn(ACTION_BTN, "hover:text-destructive")}
-                title="删除"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> 删除
-              </button>
+          {!collapsed && (refs.length > 0 || attachments.length > 0) && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11.5px] text-muted-foreground">
+              {refs.length > 0 && (
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  <Link2 className="h-3.5 w-3.5 text-muted-foreground/65" aria-hidden="true" />
+                  <span className="text-[11px] text-muted-foreground/75">引用</span>
+                  {stockRefs.slice(0, 2).map((ref) => (
+                    <StockLink
+                      key={`stock:${ref.symbol}`}
+                      symbol={ref.symbol}
+                      name={ref.name}
+                      className="inline-flex max-w-[15rem] items-center truncate rounded-full bg-muted/45 px-2 py-0.5 text-[11.5px] text-foreground/85 no-underline hover:bg-muted hover:text-primary"
+                    >
+                      {ref.name ? `${ref.name} ${ref.symbol}` : ref.symbol}
+                    </StockLink>
+                  ))}
+                  {stockRefs.length > 2 && (
+                    <span className="text-[11px] text-muted-foreground/75">+{stockRefs.length - 2}</span>
+                  )}
+                  {tradeRefs.length > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground/85">
+                      <ReceiptText className="h-3.5 w-3.5 text-muted-foreground/65" aria-hidden="true" />
+                      交易引用 {tradeRefs.length}
+                      {missingTrades > 0 && (
+                        <span className="text-muted-foreground/65">（{missingTrades} 条交易记录已删除）</span>
+                      )}
+                    </span>
+                  )}
+                </span>
+              )}
+              {attachments.length > 0 && (
+                <span className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground/85">
+                  <Paperclip className="h-3.5 w-3.5 text-muted-foreground/65" aria-hidden="true" />
+                  附件 {attachments.length} 个
+                  {hide && hiddenImages.length > 0 && (
+                    <span className="text-muted-foreground/65">· 图片已隐藏</span>
+                  )}
+                </span>
+              )}
             </div>
-          </div>
-        </article>
-      </GlassCard>
-    </div>
+          )}
+
+          {compactCard && hasContent && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              aria-expanded={expanded}
+              className="inline-flex items-center gap-1 pt-0.5 text-xs text-primary/90 hover:text-primary hover:underline hover:underline-offset-2"
+            >
+              {expanded ? "收起正文" : "展开正文"}
+            </button>
+          )}
+        </div>
+
+        <div className="-mr-1 flex shrink-0 flex-wrap items-center justify-end gap-0.5 md:opacity-65 md:transition-opacity md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+          <Link to={detailHref} onClick={openLink} className={ACTION_BTN} aria-label="阅读" title="阅读">
+            <BookOpen className="h-4 w-4" aria-hidden="true" />
+          </Link>
+          <Link to={editHref} onClick={editLink} className={ACTION_BTN} aria-label="编辑" title="编辑">
+            <Pencil className="h-4 w-4" aria-hidden="true" />
+          </Link>
+          <button
+            type="button"
+            onClick={() => onShare?.(note)}
+            className={ACTION_BTN}
+            aria-label="生成分享图"
+            title="生成分享图"
+          >
+            <Share2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onCopy?.(note)}
+            className={ACTION_BTN}
+            aria-label="复制 Markdown"
+            title="复制 Markdown"
+          >
+            <Copy className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onPin?.(note)}
+            className={cn(ACTION_BTN, note.pinned && "text-primary/80")}
+            aria-label={note.pinned ? "取消置顶" : "置顶"}
+            aria-pressed={Boolean(note.pinned)}
+            title={note.pinned ? "取消置顶" : "置顶"}
+          >
+            {note.pinned ? <PinOff className="h-4 w-4" aria-hidden="true" /> : <Pin className="h-4 w-4" aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete?.(note)}
+            className={cn(ACTION_BTN, "hover:text-destructive")}
+            aria-label="删除"
+            title="删除"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </footer>
+    </article>
   );
 }

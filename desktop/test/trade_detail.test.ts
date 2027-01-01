@@ -97,9 +97,9 @@ test("交易详情:头部来源徽标/类型/个股链接、买卖字段、费�
     for (const s of ["关联复盘笔记", "共 2 条", "买入复盘", "2026-12-30", "用 id 键引用", "2026-12-29"]) {
       assert.ok(text.includes(s), `笔记应出现「${s}」`);
     }
-    assert.match(html, /href="\/review-notes\?note=n1"/);
-    assert.match(html, /href="\/review-notes\?note=n2"/);
-    assert.match(html, /href="\/review-notes\?new=1&amp;trade=t1"/);
+    assert.match(html, /href="\/review-notes\/n1"/);
+    assert.match(html, /href="\/review-notes\/n2"/);
+    assert.match(html, /href="\/review-notes\/new\?trade=t1"/);
     assert.match(text, /写笔记引用这笔交易/);
 
     // 其他链接与统计口径说明
@@ -120,7 +120,7 @@ test("交易详情:分红/送转/期初持仓/自行上传与费用原文容错"
     assert.match(div.html, /title="自行上传\/记录"/);
     assert.match(div.html, /href="\/stock\/00700\.HK"/);
     assert.match(div.text, /还没有复盘笔记引用这笔交易/);
-    assert.match(div.html, /href="\/review-notes\?new=1&amp;trade=t2"/);
+    assert.match(div.html, /href="\/review-notes\/new\?trade=t2"/);
 
     const split = await render(baseProps({ trade: SPLIT, notes: [], id: "t3" }));
     for (const s of ["送转/拆股", "送转比例", "1.5", "苹果", "AAPL"]) {
