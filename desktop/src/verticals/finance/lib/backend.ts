@@ -907,7 +907,37 @@ export const backend = {
   },
   report: (id: string) =>
     call<{ run_id: string; report: string | null; appendix: string | null; availability: "ready" | "unvalidated" | "missing"; run_status: string | null }>(`/runs/${encodeURIComponent(id)}/report`),
+
+  /**
+   * 只读某个台账种类(如 trade):不拉整份台账快照;错误按 ApiError 处理。
+   * 后端 `GET /ledger/:kind` 返回的是 `{[kind]: LedgerRecord[]}`(见 service.ledgerList),
+   * 这里统一拆出该种类的数组,调用方永远拿到数组。
+   */
+  ledgerKind: async (kind: string, signal?: AbortSignal) => {
+    const res = await call<Record<string, LedgerRecord[]> | LedgerRecord[]>(`/ledger/${encodeURIComponent(kind)}`, { signal });
+    if (Array.isArray(res)) return res;
+    const list = res && typeof res === "object" ? (res as Record<string, unknown>)[kind] : undefined;
+    return Array.isArray(list) ? (list as LedgerRecord[]) : [];
+  },
+  /** 研究记录附件:上传图片 / 文件到本机,元数据随记录保存(超时按上传档) */
+  noteAssetUpload: (name: string, contentBase64: string) =>
+    call<NoteAssetMeta>("/note-assets", {
+      method: "POST", body: JSON.stringify({ name, content_base64: contentBase64 }),
+    }, { timeoutMs: REQUEST_TIMEOUT_MS.upload }),
+  noteAssetDelete: (id: string) =>
+    call<{ removed: boolean }>(`/note-assets/${encodeURIComponent(id)}/delete`, {
+      method: "POST", body: JSON.stringify({ id }),
+    }),
 };
+
+/** 研究记录附件(图片 / 文件)的元数据。原文件只在本机由服务端保存,页面用 id 取回。 */
+export interface NoteAssetMeta {
+  id: string;
+  name: string;
+  kind: "image" | "file";
+  mime: string;
+  size: number;
+}
 
 export interface LedgerRecord {
   id: string;
