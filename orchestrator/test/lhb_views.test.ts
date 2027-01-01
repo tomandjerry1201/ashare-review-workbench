@@ -24,7 +24,7 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import "../src/finance/register_tasks.ts";
 import { FINANCE_LEDGER_KINDS } from "../src/finance/ledger_kinds.ts";
 import { closeHistoryDuckDb, resetHistoryDuckDb } from "../src/finance/history_duckdb.ts";
-import { seatId, shortSeatName } from "../src/finance/lhb/store.ts";
+import { aggregateSeatDayRows, seatId, shortSeatName } from "../src/finance/lhb/store.ts";
 import { lhbWatchView } from "../src/finance/lhb/views.ts";
 import { LedgerError, listRecords, upsertRecord } from "../src/ledger.ts";
 import { ServiceError, serviceContext, type ServiceContext } from "../src/service.ts";
@@ -389,6 +389,85 @@ function dailyFixtureStatements(): string[] {
   ];
 }
 
+// -------------------- 每日榜单扩展字段(is_st / is_gem_or_star / top seats)夹具
+
+const PILL_DATE = "2026-12-30";
+const P1 = "华泰证券股份有限公司南京一号证券营业部";
+const P2 = "华泰证券股份有限公司南京二号证券营业部";
+const P3 = "华泰证券股份有限公司南京三号证券营业部";
+const P4 = "华泰证券股份有限公司南京四号证券营业部";
+const P5 = "华泰证券股份有限公司南京五号证券营业部";
+const P6 = "华泰证券股份有限公司南京六号证券营业部";
+const N1 = "财信证券股份有限公司长沙一号证券营业部";
+const N2 = "财信证券股份有限公司长沙二号证券营业部";
+const N3 = "财信证券股份有限公司长沙三号证券营业部";
+const N4 = "财信证券股份有限公司长沙四号证券营业部";
+const HGT = "沪股通专用";
+const T_BJ = "示例证券股份有限公司北京营业部";
+const T_SH = "示例证券股份有限公司上海营业部";
+const ROUND_SEAT = "示例证券股份有限公司小数营业部";
+
+function pillFixtureStatements(): string[] {
+  const events: Array<Record<string, unknown>> = [
+    ev({ d: PILL_DATE, code: "000010", name: "普通股份", board_type: "主板", reason: REASON_DAY_UP, trade_id: "p1001" }),
+    ev({ d: PILL_DATE, code: "000010", name: "普通股份", board_type: "主板", reason: REASON_CONT_UP, trade_id: "p1002" }),
+    ev({ d: PILL_DATE, code: "300010", name: "ST国晟", board_type: "创业板", reason: REASON_DAY_UP, trade_id: "p1003" }),
+    ev({ d: PILL_DATE, code: "301011", name: "*ST岭南", board_type: "", reason: REASON_DAY_UP, trade_id: "p1004" }),
+    ev({ d: PILL_DATE, code: "002012", name: "退市整理名称", board_type: "主板", reason: REASON_DAY_UP, trade_id: "p1005" }),
+    ev({ d: PILL_DATE, code: "002013", name: "某某退", board_type: "", reason: REASON_DAY_UP, trade_id: "p1006" }),
+    ev({ d: PILL_DATE, code: "688010", name: "科创正常", board_type: "科创板", reason: REASON_DAY_UP, trade_id: "p1007" }),
+    ev({ d: PILL_DATE, code: "689011", name: "科创CDR", board_type: "", reason: REASON_DAY_UP, trade_id: "p1008" }),
+    ev({ d: PILL_DATE, code: "920010", name: "北交正常", board_type: "北交所", reason: REASON_DAY_UP, trade_id: "p1009" }),
+    ev({ d: PILL_DATE, code: "830011", name: "北交空板", board_type: "", reason: REASON_DAY_UP, trade_id: "p1010" }),
+    ev({ d: PILL_DATE, code: "000014", name: "深主空板", board_type: "", reason: REASON_DAY_UP, trade_id: "p1011" }),
+    ev({ d: PILL_DATE, code: "300015", name: "创业空板", board_type: "", reason: REASON_DAY_UP, trade_id: "p1012" }),
+    ev({ d: PILL_DATE, code: "688016", name: "科创未知板", board_type: "其他", reason: REASON_DAY_UP, trade_id: "p1013" }),
+    ev({ d: PILL_DATE, code: "300999", name: "主板非创业", board_type: "主板", reason: REASON_DAY_UP, trade_id: "p1014" }),
+    ev({ d: PILL_DATE, code: "600999", name: "创业非300", board_type: "创业板", reason: REASON_DAY_UP, trade_id: "p1015" }),
+    ev({ d: PILL_DATE, code: "600018", name: "   ", board_type: "主板", reason: REASON_DAY_UP, trade_id: "p1016" }),
+    ev({ d: PILL_DATE, code: "000020", name: "无席位股", board_type: "主板", reason: REASON_DAY_UP, trade_id: "p1017" }),
+    ev({ d: PILL_DATE, code: "000030", name: "小数股", board_type: "主板", reason: REASON_DAY_UP, trade_id: "p1018" }),
+    ev({ d: PILL_DATE, code: "000031", name: "同名净额股", board_type: "主板", reason: REASON_DAY_UP, trade_id: "p1019" }),
+  ];
+
+  const rich = [
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: P1, kind: "营业部", buy: 1000, sell: 200 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "BUY", rank: 2, seat: P2, kind: "营业部", buy: 900, sell: 100 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "BUY", rank: 3, seat: P3, kind: "营业部", buy: 700, sell: 0 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "BUY", rank: 4, seat: P4, kind: "营业部", buy: 600, sell: 0 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "BUY", rank: 5, seat: P5, kind: "营业部", buy: 500, sell: 0 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "BUY", rank: 6, seat: P6, kind: "营业部", buy: 400, sell: 400 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: INST, kind: "机构专用", buy: 600, sell: 0 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "BUY", rank: 2, seat: INST, kind: "机构专用", buy: 50, sell: 0 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: HGT, kind: "沪股通", buy: 100, sell: 100 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "SELL", rank: 1, seat: N1, kind: "营业部", buy: 0, sell: 1000 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "SELL", rank: 2, seat: N2, kind: "营业部", buy: 100, sell: 500 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "SELL", rank: 3, seat: N3, kind: "营业部", buy: 0, sell: 400 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "SELL", rank: 4, seat: N4, kind: "营业部", buy: 50, sell: 200 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "SELL", rank: 1, seat: SZGT, kind: "深股通", buy: 0, sell: 300 }),
+    seatRow({ d: PILL_DATE, code: "000010", name: "普通股份", reason: REASON_DAY_UP, side: "SELL", rank: 2, seat: SZGT, kind: "深股通", buy: 0, sell: 150 }),
+  ];
+  const seats: Array<Record<string, unknown>> = [];
+  for (const r of rich) {
+    seats.push(r);
+    // 同一条上榜原因(连续三日)重复出现:普通营业部取 max 不叠加,汇总通道去重后求和
+    seats.push({ ...r, reason_raw: REASON_CONT_UP });
+  }
+  seats.push(
+    seatRow({ d: PILL_DATE, code: "000030", name: "小数股", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: ROUND_SEAT, kind: "营业部", buy: 100.126, sell: 20.004 }),
+    seatRow({ d: PILL_DATE, code: "000031", name: "同名净额股", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: T_BJ, kind: "营业部", buy: 300, sell: 100 }),
+    seatRow({ d: PILL_DATE, code: "000031", name: "同名净额股", reason: REASON_DAY_UP, side: "BUY", rank: 2, seat: T_SH, kind: "营业部", buy: 300, sell: 100 }),
+  );
+
+  return [
+    ...ddl(),
+    `CREATE TABLE trading_calendar(trade_date DATE, seq INTEGER, source_id VARCHAR)`,
+    calendarSql([PILL_DATE]),
+    insertSql("lhb_events", EVENT_COLS, events),
+    insertSql("lhb_seats", SEAT_COLS, seats),
+  ];
+}
+
 // -------------------- 席位详情 / 联动 / 关注 夹具
 
 function relationFixtureStatements(): string[] {
@@ -498,6 +577,27 @@ function relationFixtureStatements(): string[] {
   ];
 }
 
+// -------------------- 席位详情日/周/月序列夹具(跨月/跨年自然周、金额 round、重复原因去重)
+
+const PERIOD_SEAT = "示例证券股份有限公司周期营业部";
+
+function periodFixtureStatements(): string[] {
+  const seats: Array<Record<string, unknown>> = [
+    // 跨月自然周:2026-11-30(周一) 与 2026-12-01(周二) 同属 2026-11-30 周,但分属 11/12 月
+    seatRow({ d: "2026-11-30", code: "000201", name: "周期股", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: PERIOD_SEAT, kind: "营业部", buy: 1000, sell: 0 }),
+    seatRow({ d: "2026-12-01", code: "000201", name: "周期股", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: PERIOD_SEAT, kind: "营业部", buy: 100.124, sell: 20.004 }),
+    seatRow({ d: "2026-12-01", code: "000202", name: "周期股二", reason: REASON_DAY_UP, side: "BUY", rank: 2, seat: PERIOD_SEAT, kind: "营业部", buy: 200, sell: 0 }),
+    // 同一股票-日另一条上榜原因重复出现:普通营业部按 max 去重,不叠加金额也不增加 events
+    seatRow({ d: "2026-12-01", code: "000202", name: "周期股二", reason: REASON_CONT_UP, side: "BUY", rank: 2, seat: PERIOD_SEAT, kind: "营业部", buy: 200, sell: 0 }),
+    // 跨年自然周:2026-12-31(周四) 与 2027-01-01(周五) 同属 2026-12-28 周,但分属 2026-12 / 2027-01 月
+    seatRow({ d: "2026-12-31", code: "000201", name: "周期股", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: PERIOD_SEAT, kind: "营业部", buy: 500, sell: 50 }),
+    seatRow({ d: "2027-01-01", code: "000202", name: "周期股二", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: PERIOD_SEAT, kind: "营业部", buy: 300, sell: 0 }),
+    // 下一自然周:2027-01-04(周一)
+    seatRow({ d: "2027-01-04", code: "000201", name: "周期股", reason: REASON_DAY_UP, side: "BUY", rank: 1, seat: PERIOD_SEAT, kind: "营业部", buy: 150, sell: 30 }),
+  ];
+  return [...ddl(), insertSql("lhb_seats", SEAT_COLS, seats)];
+}
+
 // -------------------- 批量边界夹具(shared_activity 上限 120 / timeline 上限 30)
 
 const BULK_DATES: readonly string[] = Array.from({ length: 65 }, (_, i) => {
@@ -520,7 +620,9 @@ function bulkFixtureStatements(): string[] {
 
 let root = "";
 let dailyDb = "";
+let pillDb = "";
 let relationDb = "";
+let periodDb = "";
 let bulkDb = "";
 let eventsOnlyDb = "";
 let seatsOnlyDb = "";
@@ -529,13 +631,17 @@ let badDb = "";
 before(async () => {
   root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "va-lhb-views-"));
   dailyDb = path.join(root, "daily.duckdb");
+  pillDb = path.join(root, "pill.duckdb");
   relationDb = path.join(root, "relation.duckdb");
+  periodDb = path.join(root, "period.duckdb");
   bulkDb = path.join(root, "bulk.duckdb");
   eventsOnlyDb = path.join(root, "events-only.duckdb");
   seatsOnlyDb = path.join(root, "seats-only.duckdb");
   badDb = path.join(root, "bad.duckdb");
   await createDb(dailyDb, dailyFixtureStatements());
+  await createDb(pillDb, pillFixtureStatements());
   await createDb(relationDb, relationFixtureStatements());
+  await createDb(periodDb, periodFixtureStatements());
   await createDb(bulkDb, [...ddl(), ...bulkFixtureStatements()]);
   await createDb(eventsOnlyDb, [ddl()[0]!]);
   await createDb(seatsOnlyDb, [ddl()[1]!]);
@@ -717,6 +823,134 @@ test("lhb_daily:指定历史日、YYYYMMDD 输入、prev/next 与空/未覆盖 n
 
   await expectServiceError(runView(ctx, "lhb_daily", { date: "2026-02-31" }, SIGNAL), "bad_query", /日期/);
   await expectServiceError(runView(ctx, "lhb_daily", { date: "abc" }, SIGNAL), "bad_query", /日期/);
+});
+
+test("lhb_daily:is_st / is_gem_or_star / top_buy_seats / top_sell_seats 口径", async () => {
+  await useDb(pillDb);
+  const ctx = ctxWith(path.join(root, "data-pill"));
+  const out = await runView(ctx, "lhb_daily", { date: PILL_DATE }, SIGNAL) as Record<string, any>;
+  const byCode = new Map<string, any>(out.stocks.map((s: any) => [s.code, s]));
+
+  // is_st:ST / *ST / 退市 / 退 结尾 -> true;普通名与空白名 -> false
+  assert.equal(byCode.get("300010").is_st, true, "ST国晟");
+  assert.equal(byCode.get("301011").is_st, true, "*ST岭南");
+  assert.equal(byCode.get("002012").is_st, true, "退市整理名称");
+  assert.equal(byCode.get("002013").is_st, true, "某某退");
+  assert.equal(byCode.get("000010").is_st, false);
+  assert.equal(byCode.get("688010").is_st, false);
+  assert.equal(byCode.get("600018").is_st, false, "空白名不是 ST");
+
+  // is_gem_or_star:优先 board_type;空/未知时按 6 位代码前缀兜底
+  const gemCases: Array<[string, boolean]> = [
+    ["300010", true],   // board_type=创业板
+    ["688010", true],   // board_type=科创板
+    ["600999", true],   // board_type=创业板 优先于 600 代码
+    ["301011", true],   // board_type 空 + 301
+    ["300015", true],   // board_type 空 + 300
+    ["689011", true],   // board_type 空 + 689
+    ["688016", true],   // board_type 未知(其他) + 688 兜底
+    ["000010", false],  // 主板
+    ["002012", false],  // 主板
+    ["300999", false],  // board_type=主板 优先于 300 代码
+    ["920010", false],  // 北交所
+    ["830011", false],  // board_type 空 + 830
+    ["000014", false],  // board_type 空 + 000
+  ];
+  for (const [code, expected] of gemCases) {
+    assert.equal(byCode.get(code).is_gem_or_star, expected, `is_gem_or_star ${code}`);
+  }
+
+  const s10 = byCode.get("000010");
+  assert.deepEqual(s10.top_buy_seats.map((p: any) => p.seat_name), [P1, P2, P3, INST]);
+  assert.equal(s10.top_buy_seats.length, 4, "最多 4 个");
+  assert.deepEqual(s10.top_buy_seats[0], {
+    seat_id: seatId(P1),
+    seat_name: P1,
+    short_name: "南京一号",
+    buy_amount: 1000,
+    sell_amount: 200,
+    net_amount: 800,
+  });
+  // 并列净额 800 时 buy_amount 大在前;P1/P2 多原因重复行不叠加
+  assert.equal(s10.top_buy_seats[1].seat_name, P2);
+  assert.equal(s10.top_buy_seats[1].buy_amount, 900);
+  assert.equal(s10.top_buy_seats[1].net_amount, 800);
+  // 机构专用汇总通道:两个 rank 去重后求和 650,不是 1300
+  assert.deepEqual(s10.top_buy_seats[3], {
+    seat_id: seatId(INST),
+    seat_name: INST,
+    short_name: "机构专用",
+    buy_amount: 650,
+    sell_amount: 0,
+    net_amount: 650,
+  });
+  assert.ok(s10.top_buy_seats.every((p: any) => p.net_amount > 0));
+
+  assert.deepEqual(s10.top_sell_seats.map((p: any) => p.seat_name), [N1, SZGT, N2, N3]);
+  assert.equal(s10.top_sell_seats.length, 4, "最多 4 个");
+  assert.deepEqual(s10.top_sell_seats[0], {
+    seat_id: seatId(N1),
+    seat_name: N1,
+    short_name: "长沙一号",
+    buy_amount: 0,
+    sell_amount: 1000,
+    net_amount: -1000,
+  });
+  // 深股通专用汇总通道:两个 rank 去重后求和 450,不是 900
+  assert.deepEqual(s10.top_sell_seats[1], {
+    seat_id: seatId(SZGT),
+    seat_name: SZGT,
+    short_name: "深股通专用",
+    buy_amount: 0,
+    sell_amount: 450,
+    net_amount: -450,
+  });
+  // net 同为 -400 时 abs(sell_amount) 大的在前
+  assert.equal(s10.top_sell_seats[2].seat_name, N2);
+  assert.equal(s10.top_sell_seats[2].buy_amount, 100);
+  assert.equal(s10.top_sell_seats[2].sell_amount, 500);
+  assert.equal(s10.top_sell_seats[2].net_amount, -400);
+  assert.equal(s10.top_sell_seats[3].seat_name, N3);
+  assert.equal(s10.top_sell_seats[3].sell_amount, 400);
+  assert.equal(s10.top_sell_seats[3].net_amount, -400);
+  assert.ok(s10.top_sell_seats.every((p: any) => p.net_amount < 0));
+
+  // 净额 0 不进任何一组;P4/P5/N4 超出前 4 被截掉
+  const pillNames = [...s10.top_buy_seats, ...s10.top_sell_seats].map((p: any) => p.seat_name);
+  for (const name of [P4, P5, P6, HGT, N4]) {
+    assert.equal(pillNames.includes(name), false, `${name} 不应出现在前 4`);
+  }
+  for (const p of [...s10.top_buy_seats, ...s10.top_sell_seats]) {
+    assert.equal(p.net_amount, Number((p.buy_amount - p.sell_amount).toFixed(2)));
+  }
+
+  // 无席位 -> 两个空数组
+  const s20 = byCode.get("000020");
+  assert.deepEqual(s20.top_buy_seats, []);
+  assert.deepEqual(s20.top_sell_seats, []);
+
+  // 金额保留 2 位
+  const s30 = byCode.get("000030");
+  assert.deepEqual(s30.top_buy_seats, [
+    {
+      seat_id: seatId(ROUND_SEAT),
+      seat_name: ROUND_SEAT,
+      short_name: "小数",
+      buy_amount: 100.13,
+      sell_amount: 20,
+      net_amount: 80.13,
+    },
+  ]);
+  assert.deepEqual(s30.top_sell_seats, []);
+
+  // 净额/买入都并列时按 seat_name 升序
+  const s31 = byCode.get("000031");
+  assert.deepEqual(s31.top_buy_seats.map((p: any) => p.seat_name), [T_SH, T_BJ]);
+  assert.deepEqual(s31.top_buy_seats.map((p: any) => p.short_name), ["上海", "北京"]);
+
+  assert.ok(
+    out.notes.some((n: string) => n.includes("top_buy_seats / top_sell_seats 为当日该股席位按净额方向取前 4")),
+  );
 });
 
 // ---------------------------------------------------------------- lhb_stock
@@ -978,9 +1212,20 @@ test("lhb_seat:席位解析(id/全名/唯一子串/多匹配/未找到)与日度
   assert.deepEqual(byId.premium.d10, { avg: 0.5, median: 0.5, win_rate: 1, sample: 1, missing: 2 });
   assert.ok(byId.premium.note.includes("不构成投资建议"));
 
+  assert.deepEqual(byId.daily, [
+    { date: "2026-12-24", buy_amount: 100000, sell_amount: 0, net_amount: 100000, events: 1 },
+    { date: "2026-12-29", buy_amount: 200000, sell_amount: 0, net_amount: 200000, events: 1 },
+    { date: "2026-12-30", buy_amount: 50_000_000, sell_amount: 30_000_000, net_amount: 20_000_000, events: 1 },
+  ]);
+  // 12-24 属 2026-12-21 周;12-29、12-30 属 2026-12-28 周
+  assert.deepEqual(byId.weekly, [
+    { week: "2026-12-21", buy_amount: 100000, sell_amount: 0, net_amount: 100000, trade_days: 1, events: 1 },
+    { week: "2026-12-28", buy_amount: 50_200_000, sell_amount: 30_000_000, net_amount: 20_200_000, trade_days: 2, events: 2 },
+  ]);
   assert.deepEqual(byId.monthly, [
     { month: "2026-12", buy_amount: 50_300_000, sell_amount: 30_000_000, net_amount: 20_300_000, trade_days: 3, events: 3 },
   ]);
+  assert.ok(byId.notes.includes("daily / weekly / monthly 均为同一席位去重口径；weekly 按自然周（周一起始）汇总，monthly 按自然月汇总。"));
   assert.equal(byId.top_stocks.length, 2);
   assert.equal(byId.top_stocks[0].code, "000001");
   assert.equal(byId.top_stocks[0].buy_count, 2);
@@ -1012,6 +1257,15 @@ test("lhb_seat:席位解析(id/全名/唯一子串/多匹配/未找到)与日度
   for (const key of ["d1", "d2", "d5", "d10"]) {
     assert.deepEqual(other.premium[key], { avg: null, median: null, win_rate: null, sample: 0, missing: 0 });
   }
+  assert.deepEqual(other.daily, [
+    { date: "2026-12-30", buy_amount: 0, sell_amount: 8_000_000, net_amount: -8_000_000, events: 1 },
+  ]);
+  assert.deepEqual(other.weekly, [
+    { week: "2026-12-28", buy_amount: 0, sell_amount: 8_000_000, net_amount: -8_000_000, trade_days: 1, events: 1 },
+  ]);
+  assert.deepEqual(other.monthly, [
+    { month: "2026-12", buy_amount: 0, sell_amount: 8_000_000, net_amount: -8_000_000, trade_days: 1, events: 1 },
+  ]);
   assert.ok(other.notes.join(" ").includes("汇总通道"));
 });
 
@@ -1050,6 +1304,19 @@ test("lhb_seat:跨月 monthly、style 板块分布、premium 缺失与 d10 全�
   // d10 全为 null(含从非主事件忽略的 99):sample=0,missing=7,avg/median/win_rate=null
   assert.deepEqual(out.premium.d10, { avg: null, median: null, win_rate: null, sample: 0, missing: 7 });
 
+  assert.deepEqual(out.daily, [
+    { date: "2026-11-30", buy_amount: 100000, sell_amount: 0, net_amount: 100000, events: 1 },
+    { date: "2026-12-24", buy_amount: 1_200_000, sell_amount: 20_000, net_amount: 1_180_000, events: 2 },
+    { date: "2026-12-25", buy_amount: 400_000, sell_amount: 0, net_amount: 400_000, events: 1 },
+    { date: "2026-12-28", buy_amount: 300_000, sell_amount: 0, net_amount: 300_000, events: 1 },
+    { date: "2026-12-29", buy_amount: 500_000, sell_amount: 0, net_amount: 500_000, events: 1 },
+    { date: "2026-12-30", buy_amount: 700_000, sell_amount: 30_000, net_amount: 670_000, events: 1 },
+  ]);
+  assert.deepEqual(out.weekly, [
+    { week: "2026-11-30", buy_amount: 100000, sell_amount: 0, net_amount: 100000, trade_days: 1, events: 1 },
+    { week: "2026-12-21", buy_amount: 1_600_000, sell_amount: 20_000, net_amount: 1_580_000, trade_days: 2, events: 3 },
+    { week: "2026-12-28", buy_amount: 1_500_000, sell_amount: 30_000, net_amount: 1_470_000, trade_days: 3, events: 3 },
+  ]);
   assert.deepEqual(out.monthly, [
     { month: "2026-11", buy_amount: 100000, sell_amount: 0, net_amount: 100000, trade_days: 1, events: 1 },
     { month: "2026-12", buy_amount: 3_100_000, sell_amount: 50_000, net_amount: 3_050_000, trade_days: 5, events: 6 },
@@ -1068,6 +1335,55 @@ test("lhb_seat:跨月 monthly、style 板块分布、premium 缺失与 d10 全�
   assert.equal(t103.last_date, "2026-12-30");
   assert.equal(t103.total_buy, 1_000_000);
   assert.equal(t103.total_sell, 30_000);
+});
+
+test("lhb_seat:日/周/月序列跨月跨年自然周、金额 round、事件计数与空数据", async () => {
+  await useDb(periodDb);
+  const ctx = ctxWith(path.join(root, "data-seat-period"));
+  const out = await runView(ctx, "lhb_seat", { seat: PERIOD_SEAT }, SIGNAL) as Record<string, any>;
+  assert.equal(out.seat.name, PERIOD_SEAT);
+
+  assert.deepEqual(out.daily, [
+    { date: "2026-11-30", buy_amount: 1000, sell_amount: 0, net_amount: 1000, events: 1 },
+    { date: "2026-12-01", buy_amount: 300.12, sell_amount: 20, net_amount: 280.12, events: 2 },
+    { date: "2026-12-31", buy_amount: 500, sell_amount: 50, net_amount: 450, events: 1 },
+    { date: "2027-01-01", buy_amount: 300, sell_amount: 0, net_amount: 300, events: 1 },
+    { date: "2027-01-04", buy_amount: 150, sell_amount: 30, net_amount: 120, events: 1 },
+  ]);
+  assert.deepEqual(out.weekly, [
+    { week: "2026-11-30", buy_amount: 1300.12, sell_amount: 20, net_amount: 1280.12, trade_days: 2, events: 3 },
+    { week: "2026-12-28", buy_amount: 800, sell_amount: 50, net_amount: 750, trade_days: 2, events: 2 },
+    { week: "2027-01-04", buy_amount: 150, sell_amount: 30, net_amount: 120, trade_days: 1, events: 1 },
+  ]);
+  assert.deepEqual(out.monthly, [
+    { month: "2026-11", buy_amount: 1000, sell_amount: 0, net_amount: 1000, trade_days: 1, events: 1 },
+    { month: "2026-12", buy_amount: 800.12, sell_amount: 70, net_amount: 730.12, trade_days: 2, events: 3 },
+    { month: "2027-01", buy_amount: 450, sell_amount: 30, net_amount: 420, trade_days: 2, events: 2 },
+  ]);
+
+  // weekly 的 week 必须是真实周一;跨月(11-30 周跨 11/12 月)、跨年(12-28 周跨 2026/2027)
+  for (const w of out.weekly.map((x: any) => x.week)) {
+    assert.equal(new Date(`${w}T00:00:00Z`).getUTCDay(), 1, `week ${w} 应为周一`);
+  }
+  assert.deepEqual(out.monthly.map((m: any) => m.month), ["2026-11", "2026-12", "2027-01"]);
+  // 12-01 两只股票 => events=2;12-01 重复原因行按 max 去重,不叠加金额也不增加 events
+  assert.equal(out.daily[1].events, 2);
+  assert.equal(out.weekly[0].events, 3);
+
+  // 空数据返回空数组
+  assert.deepEqual(aggregateSeatDayRows([]), { daily: [], weekly: [], monthly: [] });
+  // 乱序输入输出仍按日期 / 周 / 月升序
+  const shuffled = aggregateSeatDayRows([
+    { date: "2027-01-01", week_start: "2026-12-28", buy_amount: 300, sell_amount: 0, net_amount: 300, events: 1 },
+    { date: "2026-11-30", week_start: "2026-11-30", buy_amount: 1000, sell_amount: 0, net_amount: 1000, events: 1 },
+    { date: "2026-12-31", week_start: "2026-12-28", buy_amount: 500, sell_amount: 50, net_amount: 450, events: 1 },
+  ]);
+  assert.deepEqual(shuffled.daily.map((d) => d.date), ["2026-11-30", "2026-12-31", "2027-01-01"]);
+  assert.deepEqual(shuffled.weekly.map((w) => w.week), ["2026-11-30", "2026-12-28"]);
+  assert.deepEqual(shuffled.weekly[1], {
+    week: "2026-12-28", buy_amount: 800, sell_amount: 50, net_amount: 750, trade_days: 2, events: 2,
+  });
+  assert.deepEqual(shuffled.monthly.map((m) => m.month), ["2026-11", "2026-12", "2027-01"]);
 });
 
 // ---------------------------------------------------------------- lhb_seat_trades

@@ -187,6 +187,29 @@ function strOf(v: unknown): string {
   return String(v);
 }
 
+// ---------------------------------------------------------------- 股票属性(仅用于列表/图片展示)
+
+const ST_NAME_RE = /^(?:S\*?|\*)?ST|^退市|退$/;
+
+/** 与 candidates.ts 的 isStName 同一口径:去空白后测试;空名为 false。 */
+export function isLhbStName(name: string): boolean {
+  const s = name.replace(/[\s　]+/g, "");
+  if (!s) return false;
+  return ST_NAME_RE.test(s);
+}
+
+const KNOWN_BOARD_FALSE = new Set(["主板", "深市主板", "沪市主板", "北交所", "北证"]);
+
+/** 创业板 / 科创板:优先按 board_type,空或未知时按 6 位代码前缀兜底。 */
+export function isGemOrStarBoard(boardType: string | null | undefined, code: string): boolean {
+  const bt = (boardType ?? "").trim();
+  if (bt === "创业板" || bt === "科创板") return true;
+  if (KNOWN_BOARD_FALSE.has(bt)) return false;
+  const c = code.trim();
+  if (!/^\d{6}$/.test(c)) return false;
+  return /^(?:300|301|688|689)/.test(c);
+}
+
 function textOrNull(v: unknown): string | null {
   if (v === null || v === undefined) return null;
   return typeof v === "string" ? v : String(v);
@@ -544,11 +567,22 @@ export interface LhbDailyCounts {
   total_sell: number | null;
 }
 
+export interface LhbSeatPill {
+  seat_id: string;
+  seat_name: string;
+  short_name: string;
+  buy_amount: number;
+  sell_amount: number;
+  net_amount: number;
+}
+
 export interface LhbDailyStock {
   code: string;
   name: string;
   market: string;
   board_type: string | null;
+  is_st: boolean;
+  is_gem_or_star: boolean;
   close: number | null;
   pct_chg: number | null;
   turnover_rate: number | null;
@@ -569,6 +603,8 @@ export interface LhbDailyStock {
   primary_reason: string | null;
   reasons: ReasonView[];
   institution: InstitutionView | null;
+  top_buy_seats: LhbSeatPill[];
+  top_sell_seats: LhbSeatPill[];
 }
 
 export interface LhbDailyResult {
@@ -609,6 +645,64 @@ async function tradingDayOf(date: string, signal?: AbortSignal): Promise<boolean
     if (isAbort(e, signal)) throw e;
     return null;
   }
+}
+
+function compareSeatNameAsc(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** 当日该股席位按净额方向各取前 4:净额>0 进 top_buy_seats,净额<0 进 top_sell_seats,0 不进。 */
+function selectTopSeatPills(seats: readonly LhbSeatPill[]): { top_buy_seats: LhbSeatPill[]; top_sell_seats: LhbSeatPill[] } {
+  const top_buy_seats = seats
+    .filter((s) => s.net_amount > 0)
+    .sort(
+      (a, b) =>
+        b.net_amount - a.net_amount ||
+        b.buy_amount - a.buy_amount ||
+        compareSeatNameAsc(a.seat_name, b.seat_name),
+    )
+    .slice(0, 4);
+  const top_sell_seats = seats
+    .filter((s) => s.net_amount < 0)
+    .sort(
+      (a, b) =>
+        a.net_amount - b.net_amount ||
+        Math.abs(b.sell_amount) - Math.abs(a.sell_amount) ||
+        compareSeatNameAsc(a.seat_name, b.seat_name),
+    )
+    .slice(0, 4);
+  return { top_buy_seats, top_sell_seats };
+}
+
+async function seatPillsByCodeForDate(date: string, signal?: AbortSignal): Promise<Map<string, LhbSeatPill[]>> {
+  const rows = await query(
+    `WITH ${SEAT_DAYS_CTES}
+SELECT code, seat_name, buy_amount, sell_amount
+  FROM seat_days
+ WHERE trade_date = ?`,
+    [date],
+    signal,
+  );
+  const byCode = new Map<string, LhbSeatPill[]>();
+  for (const r of rows) {
+    const code = strOf(r.code);
+    const seatName = strOf(r.seat_name);
+    if (!seatName) continue;
+    const buy = roundTo(numOrNull(r.buy_amount) ?? 0, 2);
+    const sell = roundTo(numOrNull(r.sell_amount) ?? 0, 2);
+    const pill: LhbSeatPill = {
+      seat_id: seatId(seatName),
+      seat_name: seatName,
+      short_name: shortSeatName(seatName),
+      buy_amount: buy,
+      sell_amount: sell,
+      net_amount: roundTo(buy - sell, 2),
+    };
+    const list = byCode.get(code) ?? [];
+    list.push(pill);
+    byCode.set(code, list);
+  }
+  return byCode;
 }
 
 async function institutionRowsForDate(date: string, signal?: AbortSignal): Promise<DuckRow[]> {
@@ -703,6 +797,7 @@ export async function getLhbDaily(date: string | null, signal?: AbortSignal): Pr
     }
 
     const instRows = await institutionRowsForDate(target, signal);
+    const seatPillsByCode = await seatPillsByCodeForDate(target, signal);
     const instByCode = new Map<string, DuckRow[]>();
     for (const r of instRows) {
       const code = strOf(r.code);
@@ -723,11 +818,14 @@ export async function getLhbDaily(date: string | null, signal?: AbortSignal): Pr
       const sorted = sortEventsPrimaryFirst(group);
       const primary = sorted[0]!;
       const instRow = pickInstitutionRow(instByCode.get(code) ?? [], nonEmptyOrNull(primary.reason_raw));
+      const seatPills = selectTopSeatPills(seatPillsByCode.get(code) ?? []);
       stocks.push({
         code,
         name: primary.name,
         market: primary.market,
         board_type: primary.board_type,
+        is_st: isLhbStName(primary.name),
+        is_gem_or_star: isGemOrStarBoard(primary.board_type, code),
         close: primary.close,
         pct_chg: primary.pct_chg,
         turnover_rate: primary.turnover_rate,
@@ -748,6 +846,8 @@ export async function getLhbDaily(date: string | null, signal?: AbortSignal): Pr
         primary_reason: nonEmptyOrNull(primary.reason_raw),
         reasons: sorted.map(reasonView),
         institution: instRow ? institutionView(instRow) : null,
+        top_buy_seats: seatPills.top_buy_seats,
+        top_sell_seats: seatPills.top_sell_seats,
       });
     }
     stocks.sort((a, b) => {
@@ -772,6 +872,7 @@ export async function getLhbDaily(date: string | null, signal?: AbortSignal): Pr
       "同一 (trade_date, code) 有多条上榜原因时，主记录按「单日类型原因优先 → deal_ratio 最大（null 最后）→ trade_id 字典序最小」选取；reasons 保留全部原因，金额与计数不跨原因相加。",
       "机构统计来自 lhb_institution：优先匹配主记录 reason_raw 的行，否则取 |inst_net_amount| 最大的一行；没有机构席位时为 null。",
       "金额单位为元；d1_chg / d2_chg / d5_chg / d10_chg 为东财“上榜后 N 日涨跌幅”（复权口径、百分比），缺失保持 null 不补 0。",
+      "top_buy_seats / top_sell_seats 为当日该股席位按净额方向取前 4（仅用于列表与图片展示；完整买卖席位见 lhb_stock）。",
       "仅展示已发生的公开龙虎榜数据，不构成投资建议。",
     ];
 
@@ -1126,6 +1227,115 @@ export interface Stat {
   missing: number;
 }
 
+export interface LhbSeatDailyPoint {
+  date: string;
+  buy_amount: number;
+  sell_amount: number;
+  net_amount: number;
+  events: number;
+}
+
+export interface LhbSeatWeeklyPoint {
+  week: string;
+  buy_amount: number;
+  sell_amount: number;
+  net_amount: number;
+  trade_days: number;
+  events: number;
+}
+
+export interface LhbSeatMonthlyPoint {
+  month: string;
+  buy_amount: number;
+  sell_amount: number;
+  net_amount: number;
+  trade_days: number;
+  events: number;
+}
+
+/** `seat_days` 按 `trade_date` 聚合后的单日行;`week_start` 为该日所在自然周(周一起始)的周一。 */
+export interface LhbSeatDayAggregateRow {
+  date: string;
+  week_start: string;
+  buy_amount: number;
+  sell_amount: number;
+  net_amount: number;
+  events: number;
+}
+
+export interface LhbSeatSeries {
+  daily: LhbSeatDailyPoint[];
+  weekly: LhbSeatWeeklyPoint[];
+  monthly: LhbSeatMonthlyPoint[];
+}
+
+interface SeatSeriesBucket {
+  buy: number;
+  sell: number;
+  net: number;
+  days: number;
+  events: number;
+}
+
+function accumulateSeatSeriesBucket(
+  map: Map<string, SeatSeriesBucket>,
+  key: string,
+  row: LhbSeatDayAggregateRow,
+): void {
+  const cur = map.get(key) ?? { buy: 0, sell: 0, net: 0, days: 0, events: 0 };
+  cur.buy += row.buy_amount;
+  cur.sell += row.sell_amount;
+  cur.net += row.net_amount;
+  cur.days += 1;
+  cur.events += row.events;
+  map.set(key, cur);
+}
+
+/**
+ * 由 `seat_days` 按交易日聚合后的行生成 daily / weekly / monthly 序列(同口径)。
+ * - daily 按日期升序;
+ * - weekly 按自然周(周一起始,`week` 为周一 YYYY-MM-DD)升序;
+ * - monthly 按自然月(YYYY-MM)升序;
+ * 金额 round 2 位;events 为该周期内股票-日行数,trade_days 为去重交易日数。
+ */
+export function aggregateSeatDayRows(rows: readonly LhbSeatDayAggregateRow[]): LhbSeatSeries {
+  const sorted = [...rows].sort((a, b) => (a.date === b.date ? 0 : a.date < b.date ? -1 : 1));
+  const daily = sorted.map((r) => ({
+    date: r.date,
+    buy_amount: roundTo(r.buy_amount, 2),
+    sell_amount: roundTo(r.sell_amount, 2),
+    net_amount: roundTo(r.net_amount, 2),
+    events: r.events,
+  }));
+  const weeklyMap = new Map<string, SeatSeriesBucket>();
+  const monthlyMap = new Map<string, SeatSeriesBucket>();
+  for (const r of sorted) {
+    accumulateSeatSeriesBucket(weeklyMap, r.week_start, r);
+    accumulateSeatSeriesBucket(monthlyMap, r.date.slice(0, 7), r);
+  }
+  const weekly = [...weeklyMap.entries()]
+    .sort(([a], [b]) => (a === b ? 0 : a < b ? -1 : 1))
+    .map(([week, v]) => ({
+      week,
+      buy_amount: roundTo(v.buy, 2),
+      sell_amount: roundTo(v.sell, 2),
+      net_amount: roundTo(v.net, 2),
+      trade_days: v.days,
+      events: v.events,
+    }));
+  const monthly = [...monthlyMap.entries()]
+    .sort(([a], [b]) => (a === b ? 0 : a < b ? -1 : 1))
+    .map(([month, v]) => ({
+      month,
+      buy_amount: roundTo(v.buy, 2),
+      sell_amount: roundTo(v.sell, 2),
+      net_amount: roundTo(v.net, 2),
+      trade_days: v.days,
+      events: v.events,
+    }));
+  return { daily, weekly, monthly };
+}
+
 export interface LhbSeatDetailResult {
   seat: SeatRef;
   summary: {
@@ -1151,14 +1361,9 @@ export interface LhbSeatDetailResult {
     labels: Array<{ key: string; label: string; value: string }>;
   };
   premium: { d1: Stat; d2: Stat; d5: Stat; d10: Stat; note: string };
-  monthly: Array<{
-    month: string;
-    buy_amount: number;
-    sell_amount: number;
-    net_amount: number;
-    trade_days: number;
-    events: number;
-  }>;
+  daily: LhbSeatDailyPoint[];
+  weekly: LhbSeatWeeklyPoint[];
+  monthly: LhbSeatMonthlyPoint[];
   top_stocks: Array<{
     code: string;
     name: string;
@@ -1271,13 +1476,13 @@ SELECT COUNT(*) AS total,
       signal,
     );
 
-    const monthlyRows = await query(
+    const dayRows = await query(
       `WITH ${SEAT_DAYS_CTES}
-SELECT substr(trade_date, 1, 7) AS month,
+SELECT trade_date AS date,
+       strftime(date_trunc('week', CAST(trade_date AS DATE)), '%Y-%m-%d') AS week_start,
        SUM(buy_amount) AS buy_amount,
        SUM(sell_amount) AS sell_amount,
        SUM(buy_amount - sell_amount) AS net_amount,
-       COUNT(DISTINCT trade_date) AS trade_days,
        COUNT(*) AS events
   FROM seat_days
  WHERE seat_name = ?
@@ -1355,14 +1560,16 @@ SELECT d.code,
         "赚钱效应按该席位 buy_amount > 0 的股票-日匹配主事件的 d1/d2/d5/d10_chg（东财“上榜后 N 日涨跌幅”，复权口径、百分比）；缺失保持 null 不补 0，sample 为非空数量、missing 为缺失数量，sample=0 时 avg/median/win_rate 为 null。仅统计公开数据，不构成投资建议。",
     };
 
-    const monthly = monthlyRows.map((r) => ({
-      month: strOf(r.month),
-      buy_amount: roundTo(numOrNull(r.buy_amount) ?? 0, 2),
-      sell_amount: roundTo(numOrNull(r.sell_amount) ?? 0, 2),
-      net_amount: roundTo(numOrNull(r.net_amount) ?? 0, 2),
-      trade_days: intOrNull(r.trade_days) ?? 0,
-      events: intOrNull(r.events) ?? 0,
-    }));
+    const { daily, weekly, monthly } = aggregateSeatDayRows(
+      dayRows.map((r) => ({
+        date: strOf(r.date),
+        week_start: strOf(r.week_start),
+        buy_amount: numOrNull(r.buy_amount) ?? 0,
+        sell_amount: numOrNull(r.sell_amount) ?? 0,
+        net_amount: numOrNull(r.net_amount) ?? 0,
+        events: intOrNull(r.events) ?? 0,
+      })),
+    );
 
     const topStocks = topRows.map((r) => {
       const buyCount = intOrNull(r.buy_count) ?? 0;
@@ -1382,6 +1589,7 @@ SELECT d.code,
 
     const notes = [
       "席位按 seat_name 归并；普通营业部同一 (交易日, 股票) 去重取买卖金额最大值（不叠加多条上榜原因），机构专用 / 沪股通专用 / 深股通专用等汇总通道按源端汇总标签去重后求和（非单个营业部）。",
+      "daily / weekly / monthly 均为同一席位去重口径；weekly 按自然周（周一起始）汇总，monthly 按自然月汇总。",
       "赚钱效应按该席位 buy_amount > 0 的股票-日匹配主事件 d1_chg/d2_chg/d5_chg/d10_chg（东财“上榜后 N 日涨跌幅”，复权口径、百分比）；缺失保持 null 不补 0，sample/missing 分别计数，样本为 0 时 avg/median/win_rate 为 null。",
       "金额单位为元；均值与比例四舍五入（金额 2 位、百分比/比率 4 位）。仅统计公开龙虎榜数据，不构成投资建议。",
     ];
@@ -1406,6 +1614,8 @@ SELECT d.code,
       },
       style,
       premium,
+      daily,
+      weekly,
       monthly,
       top_stocks: topStocks,
       notes,
